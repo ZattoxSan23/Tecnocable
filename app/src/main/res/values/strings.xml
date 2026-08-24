@@ -20,4 +20,13 @@
     <string name="pending_login">Inicia sesión</string>
     <string name="pending_home">Inicio</string>
     <string name="pending_player">Reproductor</string>
+    <string name="home_wordmark">TECNOCABLE GO</string>
+    <string name="home_loading">Cargando canales</string>
+    <string name="home_empty">No hay canales disponibles.</string>
+    <string name="home_error">No pudimos cargar los canales. Revisa tu conexión e inténtalo de nuevo.</string>
+    <string name="home_retry">REINTENTAR</string>
+    <string name="home_live">EN VIVO</string>
+    <string name="home_program_unavailable">No hay información del programa actual.</string>
+    <string name="home_schedule">%1$s - %2$s</string>
+    <string name="home_favorites">Favoritos</string>
 </resources>

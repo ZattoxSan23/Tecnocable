@@ -18,6 +18,7 @@ import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.splash.SplashDestination
 import com.tecnocable.go.presentation.screens.splash.SplashRoute
+import com.tecnocable.go.presentation.screens.home.HomeRoute
 import com.tecnocable.go.presentation.screens.login.LoginRoute
 
 @Composable
@@ -50,7 +51,13 @@ fun TecnocableNavHost() {
                 },
             )
         }
-        composable(AppRoute.Home.route) { PendingDestination(stringResource(R.string.pending_home)) }
+        composable(AppRoute.Home.route) {
+            HomeRoute(onPlay = { channelId ->
+                navController.navigate(AppRoute.Player.create(channelId)) {
+                    launchSingleTop = true
+                }
+            })
+        }
         composable(
             route = AppRoute.Player.route,
             arguments = listOf(navArgument(AppRoute.Player.CHANNEL_ID) { type = NavType.StringType }),
