@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -28,10 +30,6 @@ class LoginViewModelTest {
     fun validSubmitMovesFromLoadingToSuccessAndUsesProvidedCredentials() = runTest {
         val repository = FakeAuthRepository { AppResult.Success(session()) }
         val viewModel = LoginViewModel(LoginUseCase(repository))
-        var navigationCount = 0
-        val collector = backgroundScope.launch { viewModel.navigateHome.collect { navigationCount++ } }
-        runCurrent()
-        mainDispatcherRule.dispatcher.scheduler.runCurrent()
 
         viewModel.submit("12345678", "123456")
 
@@ -41,8 +39,7 @@ class LoginViewModelTest {
 
         assertEquals("12345678" to "123456", repository.lastCredentials)
         assertEquals(LoginUiState.Idle, viewModel.uiState.value)
-        assertEquals(1, navigationCount)
-        collector.cancel()
+        assertTrue(viewModel.pendingNavigation.value)
     }
 
     @Test
@@ -84,19 +81,41 @@ class LoginViewModelTest {
     }
 
     @Test
-    fun successfulLoginNavigatesOnlyOnce() = runTest {
-        val viewModel = LoginViewModel(LoginUseCase(FakeAuthRepository { AppResult.Success(session()) }))
-        var navigationCount = 0
-        val collector = backgroundScope.launch { viewModel.navigateHome.collect { navigationCount++ } }
-        runCurrent()
-        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+    fun successfulLoginKeepsNavigationPendingUntilRouteHandlesIt() = runTest {
+        val repository = FakeAuthRepository { AppResult.Success(session()) }
+        val viewModel = LoginViewModel(LoginUseCase(repository))
 
         viewModel.submit("12345678", "123456")
         mainDispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(viewModel.pendingNavigation.value)
+
+        var recreatedRouteObservedPendingNavigation = false
+        val collector = backgroundScope.launch {
+            viewModel.pendingNavigation.collect { pending ->
+                if (pending) recreatedRouteObservedPendingNavigation = true
+            }
+        }
         runCurrent()
 
-        assertEquals(1, navigationCount)
+        assertTrue(recreatedRouteObservedPendingNavigation)
+        viewModel.navigationHandled()
+        assertFalse(viewModel.pendingNavigation.value)
         collector.cancel()
+    }
+
+    @Test
+    fun submitDoesNotDuplicateLoginWhileNavigationIsPending() = runTest {
+        val repository = FakeAuthRepository { AppResult.Success(session()) }
+        val viewModel = LoginViewModel(LoginUseCase(repository))
+
+        viewModel.submit("12345678", "123456")
+        mainDispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+        viewModel.submit("12345678", "123456")
+        mainDispatcherRule.dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, repository.loginCalls)
+        assertTrue(viewModel.pendingNavigation.value)
     }
 
     private fun session() = Session(

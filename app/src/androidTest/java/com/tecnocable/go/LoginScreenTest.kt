@@ -5,6 +5,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -43,7 +44,7 @@ class LoginScreenTest {
     }
 
     @Test
-    fun invalidCredentialsShowLegibleErrorAndFocusedSubmit() {
+    fun invalidCredentialsShowLegibleErrorAndSubmitControl() {
         composeRule.setContent {
             TecnocableTheme {
                 LoginScreen(uiState = LoginUiState.InvalidCredentials, onSubmit = { _, _ -> })
@@ -98,5 +99,30 @@ class LoginScreenTest {
 
         composeRule.onNodeWithTag("login-submit").assertIsFocused()
         composeRule.runOnIdle { assertTrue(submitted.value) }
+    }
+
+    @Test
+    fun dpadOkSubmitsAndKeepsLoadingButtonFocused() {
+        val uiState = mutableStateOf<LoginUiState>(LoginUiState.Idle)
+        composeRule.setContent {
+            TecnocableTheme {
+                LoginScreen(
+                    uiState = uiState.value,
+                    onSubmit = { _, _ -> uiState.value = LoginUiState.Loading },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
+        composeRule.onNodeWithContentDescription("DNI")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+        composeRule.onNodeWithContentDescription("Contraseña").performTextInput("123456")
+        composeRule.onNodeWithContentDescription("Contraseña")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+
+        composeRule.onNodeWithTag("login-submit")
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+
+        composeRule.onNodeWithTag("login-submit").assertIsFocused()
+        composeRule.onNode(hasStateDescription("Iniciando sesión")).assertIsDisplayed()
     }
 }

@@ -41,6 +41,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
@@ -62,14 +64,14 @@ fun LoginRoute(
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var clearSensitiveFields by remember { mutableStateOf(false) }
-    LaunchedEffect(viewModel) {
-        viewModel.navigateHome.collect { clearSensitiveFields = true }
-    }
+    val pendingNavigation by viewModel.pendingNavigation.collectAsStateWithLifecycle()
     LoginScreen(
         uiState = uiState,
-        clearSensitiveFields = clearSensitiveFields,
-        onSensitiveFieldsCleared = onLoginSuccess,
+        clearSensitiveFields = pendingNavigation,
+        onSensitiveFieldsCleared = {
+            viewModel.navigationHandled()
+            onLoginSuccess()
+        },
         onSubmit = viewModel::submit,
     )
 }
@@ -324,6 +326,9 @@ private fun LoginError(uiState: LoginUiState) {
         text = error,
         color = MaterialTheme.colorScheme.error,
         style = MaterialTheme.typography.bodyMedium,
-        modifier = Modifier.semantics { this.error(error) },
+        modifier = Modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            this.error(error)
+        },
     )
 }
