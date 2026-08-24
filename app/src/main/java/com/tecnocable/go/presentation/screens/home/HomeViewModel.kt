@@ -46,6 +46,7 @@ class HomeViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private var favoritesJob: Job? = null
+    private var loadJob: Job? = null
     private var profileName: String = ""
     private var categories: List<Category> = emptyList()
     private var channels: List<Channel> = emptyList()
@@ -66,9 +67,10 @@ class HomeViewModel @Inject constructor(
     }
 
     private fun load() {
+        loadJob?.cancel()
         favoritesJob?.cancel()
         _uiState.value = HomeUiState.Loading
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             val profile = (profileRepository.getActiveProfile() as? AppResult.Success)?.value
                 ?: return@launch showError()
             val loadedCategories = (channelRepository.getCategories(profile.id) as? AppResult.Success)?.value
@@ -108,10 +110,9 @@ class HomeViewModel @Inject constructor(
             return
         }
         val visibleChannelIds = sections.flatMap { it.channels }.mapTo(mutableSetOf()) { it.id }
-        val allChannels = channels.filter { it.id in visibleChannelIds }
         val restoredChannelId = savedStateHandle.get<String>(FOCUSED_CHANNEL_ID_KEY)
-        val focusedChannelId = restoredChannelId?.takeIf { saved -> allChannels.any { it.id == saved } }
-            ?: allChannels.first().id
+        val focusedChannelId = restoredChannelId?.takeIf { it in visibleChannelIds }
+            ?: sections.first().channels.first().id
         savedStateHandle[FOCUSED_CHANNEL_ID_KEY] = focusedChannelId
         _uiState.value = HomeUiState.Success(profileName, sections, focusedChannelId)
     }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +51,7 @@ import com.tecnocable.go.domain.model.Channel
 import com.tecnocable.go.domain.model.Program
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 import java.time.ZoneId
+import java.time.format.FormatStyle
 import java.time.format.DateTimeFormatter
 
 @Composable
@@ -87,12 +89,25 @@ private fun HomeCatalog(
     onChannelFocused: (String) -> Unit,
     onPlay: (String) -> Unit,
 ) {
+    val initialFocusedChannelId = remember { state.focusedChannelId }
+    val focusTarget = remember(state.sections, initialFocusedChannelId) {
+        state.sections.mapIndexedNotNull { sectionIndex, section ->
+            section.channels.indexOfFirst { it.id == initialFocusedChannelId }
+                .takeIf { it >= 0 }
+                ?.let { channelIndex -> FocusTarget(sectionIndex, channelIndex) }
+        }.first()
+    }
+    val columnState = rememberLazyListState()
+    LaunchedEffect(initialFocusedChannelId) {
+        columnState.scrollToItem(focusTarget.sectionIndex + HOME_HEADER_ITEMS)
+    }
     val focusedChannel = state.sections.asSequence()
         .flatMap { it.channels.asSequence() }
         .firstOrNull { it.id == state.focusedChannelId }
         ?: state.sections.first().channels.first()
 
     LazyColumn(
+        state = columnState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -106,7 +121,12 @@ private fun HomeCatalog(
         item(key = "home-detail") {
             LiveDetail(channel = focusedChannel)
         }
-        items(state.sections, key = { it.id }) { section ->
+        items(state.sections.size, key = { state.sections[it].id }) { sectionIndex ->
+            val section = state.sections[sectionIndex]
+            val isFocusTargetSection = sectionIndex == focusTarget.sectionIndex
+            val rowState = rememberLazyListState(
+                initialFirstVisibleItemIndex = if (isFocusTargetSection) focusTarget.channelIndex else 0,
+            )
             Column(verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm)) {
                 Text(
                     text = if (section.isFavorites) stringResource(R.string.home_favorites) else section.title,
@@ -114,13 +134,15 @@ private fun HomeCatalog(
                     style = MaterialTheme.typography.titleLarge,
                 )
                 LazyRow(
+                    state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
                     contentPadding = PaddingValues(horizontal = TecnocableSpacing.sm, vertical = TecnocableSpacing.sm),
                 ) {
                     items(section.channels, key = { it.id }) { channel ->
                         ChannelCard(
                             channel = channel,
-                            shouldRequestFocus = channel.id == state.focusedChannelId,
+                            shouldRequestFocus = isFocusTargetSection &&
+                                section.channels[focusTarget.channelIndex].id == channel.id,
                             onFocused = onChannelFocused,
                             onPlay = onPlay,
                         )
@@ -202,7 +224,7 @@ private fun ProgramDetail(program: Program?) {
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
-    val formatter = remember { DateTimeFormatter.ofPattern("HH:mm") }
+    val formatter = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT) }
     val schedule = stringResource(
         R.string.home_schedule,
         program.startTime.atZone(ZoneId.systemDefault()).format(formatter),
@@ -268,7 +290,7 @@ private fun ChannelLogo(channel: Channel) {
     ) {
         AsyncImage(
             model = if (localDrawableId != 0) localDrawableId else channel.logoKey,
-            contentDescription = channel.name,
+            contentDescription = null,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
             placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceVariant),
@@ -297,6 +319,8 @@ private fun HomeStatus(message: String) {
 
 @Composable
 private fun HomeError(onRetry: () -> Unit) {
+    val retryFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { retryFocusRequester.requestFocus() }
     Column(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -307,7 +331,10 @@ private fun HomeError(onRetry: () -> Unit) {
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyLarge,
         )
-        Button(onClick = onRetry) {
+        Button(
+            onClick = onRetry,
+            modifier = Modifier.focusRequester(retryFocusRequester),
+        ) {
             Text(stringResource(R.string.home_retry))
         }
     }
@@ -315,3 +342,7 @@ private fun HomeError(onRetry: () -> Unit) {
 
 private fun Context.drawableId(logoKey: String): Int =
     resources.getIdentifier(logoKey, "drawable", packageName)
+
+private data class FocusTarget(val sectionIndex: Int, val channelIndex: Int)
+
+private const val HOME_HEADER_ITEMS = 2
