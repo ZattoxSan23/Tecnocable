@@ -18,6 +18,7 @@ import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.splash.SplashDestination
 import com.tecnocable.go.presentation.screens.splash.SplashRoute
+import com.tecnocable.go.presentation.screens.login.LoginRoute
 
 @Composable
 fun TecnocableNavHost() {
@@ -39,7 +40,16 @@ fun TecnocableNavHost() {
                 }
             })
         }
-        composable(AppRoute.Login.route) { PendingDestination(stringResource(R.string.pending_login)) }
+        composable(AppRoute.Login.route) {
+            LoginRoute(
+                onLoginSuccess = {
+                    navController.navigate(AppRoute.Home.route) {
+                        popUpTo(AppRoute.Login.route) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
         composable(AppRoute.Home.route) { PendingDestination(stringResource(R.string.pending_home)) }
         composable(
             route = AppRoute.Player.route,

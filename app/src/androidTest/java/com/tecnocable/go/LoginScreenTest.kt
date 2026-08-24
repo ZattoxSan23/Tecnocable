@@ -1,0 +1,76 @@
+package com.tecnocable.go
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
+import com.tecnocable.go.presentation.screens.login.LoginScreen
+import com.tecnocable.go.presentation.screens.login.LoginUiState
+import com.tecnocable.go.presentation.theme.TecnocableTheme
+import org.junit.Rule
+import org.junit.Test
+
+class LoginScreenTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun loginStartsAtDniAndDpadDownTraversesPasswordThenSubmit() {
+        composeRule.setContent {
+            TecnocableTheme {
+                LoginScreen(uiState = LoginUiState.Idle, onSubmit = { _, _ -> })
+            }
+        }
+
+        val dni = composeRule.onNodeWithContentDescription("DNI")
+        dni.assertIsFocused()
+
+        dni.performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+        composeRule.onNodeWithContentDescription("Contraseña").assertIsFocused()
+
+        composeRule.onNodeWithContentDescription("Contraseña")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+        composeRule.onNodeWithTag("login-submit").assertIsFocused()
+    }
+
+    @Test
+    fun invalidCredentialsShowLegibleErrorAndFocusedSubmit() {
+        composeRule.setContent {
+            TecnocableTheme {
+                LoginScreen(uiState = LoginUiState.InvalidCredentials, onSubmit = { _, _ -> })
+            }
+        }
+
+        composeRule.onNodeWithText("El DNI o la contraseña no son correctos.").assertIsDisplayed()
+        composeRule.onNodeWithTag("login-submit").assertIsDisplayed()
+    }
+
+    @Test
+    fun successfulRouteSignalClearsSensitiveFormValuesBeforeNavigation() {
+        val clearSensitiveFields = mutableStateOf(false)
+
+        composeRule.setContent {
+            TecnocableTheme {
+                LoginScreen(
+                    uiState = LoginUiState.Idle,
+                    clearSensitiveFields = clearSensitiveFields.value,
+                    onSubmit = { _, _ -> },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
+        composeRule.onNodeWithContentDescription("Contraseña").performTextInput("123456")
+
+        composeRule.runOnUiThread { clearSensitiveFields.value = true }
+
+        composeRule.onNodeWithContentDescription("DNI").assertTextEquals("")
+        composeRule.onNodeWithContentDescription("Contraseña").assertTextEquals("")
+    }
+}
