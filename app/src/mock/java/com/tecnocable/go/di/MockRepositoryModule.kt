@@ -2,8 +2,10 @@ package com.tecnocable.go.di
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.tecnocable.go.data.local.FavoritesStore
 import com.tecnocable.go.data.local.PreferencesFavoritesStore
@@ -69,6 +71,7 @@ abstract class MockRepositoryModule {
         @Singleton
         fun provideDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
             PreferenceDataStoreFactory.create(
+                corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
                 produceFile = { context.preferencesDataStoreFile("tecnocable_mock.preferences_pb") },
             )
     }

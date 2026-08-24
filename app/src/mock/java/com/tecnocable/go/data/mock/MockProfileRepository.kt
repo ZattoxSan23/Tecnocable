@@ -5,6 +5,7 @@ import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.local.SessionStore
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.repository.ProfileRepository
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.first
 
@@ -20,7 +21,11 @@ class MockProfileRepository @Inject constructor(
 
     override suspend fun setActiveProfile(profileId: String): AppResult<Unit> {
         if (MockData.profileById(profileId) == null) return AppResult.Failure(AppError.Unauthorized)
-        sessionStore.setActiveProfileId(profileId)
-        return AppResult.Success(Unit)
+        return try {
+            sessionStore.setActiveProfileId(profileId)
+            AppResult.Success(Unit)
+        } catch (error: IOException) {
+            AppResult.Failure(AppError.Unknown(error))
+        }
     }
 }

@@ -57,7 +57,7 @@ object MockData {
         Channel(
             id = id,
             name = "Canal ${index + 1}",
-            logoKey = "logo_$id",
+            logoKey = "channel_logo_placeholder",
             categoryId = categoryId,
             isFavorite = false,
             isAdult = categoryId == "adultos",

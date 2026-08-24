@@ -5,6 +5,7 @@ import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.local.SessionStore
 import com.tecnocable.go.domain.model.Session
 import com.tecnocable.go.domain.repository.AuthRepository
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 
@@ -17,12 +18,20 @@ class MockAuthRepository @Inject constructor(
         if (dni != MockData.MOCK_DNI || password != MockData.MOCK_PASSWORD) {
             return AppResult.Failure(AppError.InvalidCredentials)
         }
-        sessionStore.saveSession(MockData.defaultSession)
-        return AppResult.Success(MockData.defaultSession)
+        return try {
+            sessionStore.saveSession(MockData.defaultSession)
+            AppResult.Success(MockData.defaultSession)
+        } catch (error: IOException) {
+            AppResult.Failure(AppError.Unknown(error))
+        }
     }
 
     override suspend fun logout(): AppResult<Unit> {
-        sessionStore.clearSession()
-        return AppResult.Success(Unit)
+        return try {
+            sessionStore.clearSession()
+            AppResult.Success(Unit)
+        } catch (error: IOException) {
+            AppResult.Failure(AppError.Unknown(error))
+        }
     }
 }

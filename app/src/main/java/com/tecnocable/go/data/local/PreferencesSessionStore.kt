@@ -3,19 +3,26 @@ package com.tecnocable.go.data.local
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.tecnocable.go.domain.model.Plan
 import com.tecnocable.go.domain.model.Session
 import com.tecnocable.go.domain.model.User
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 class PreferencesSessionStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : SessionStore {
-    override fun observeSession(): Flow<Session?> = dataStore.data.map(::sessionFrom)
+    override fun observeSession(): Flow<Session?> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map(::sessionFrom)
 
     override suspend fun saveSession(session: Session) {
         dataStore.edit { preferences ->
