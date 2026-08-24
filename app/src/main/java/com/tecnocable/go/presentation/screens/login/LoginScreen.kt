@@ -37,7 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
@@ -86,9 +86,16 @@ fun LoginScreen(
     val dniFocusRequester = remember { FocusRequester() }
     val passwordFocusRequester = remember { FocusRequester() }
     val submitFocusRequester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
+    val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val isLoading = uiState == LoginUiState.Loading
     val credentialsAreValid = dni.length == 8 && password.isNotBlank()
+    val submitCredentials: () -> Unit = {
+        if (credentialsAreValid && !isLoading) {
+            softwareKeyboardController?.hide()
+            submitFocusRequester.requestFocus()
+            onSubmit(dni, password)
+        }
+    }
 
     LaunchedEffect(Unit) { dniFocusRequester.requestFocus() }
     LaunchedEffect(clearSensitiveFields) {
@@ -158,23 +165,13 @@ fun LoginScreen(
                     focusRequester = passwordFocusRequester,
                     upFocusRequester = dniFocusRequester,
                     downFocusRequester = submitFocusRequester,
-                    onImeAction = {
-                        if (credentialsAreValid && !isLoading) {
-                            focusManager.clearFocus()
-                            onSubmit(dni, password)
-                        }
-                    },
+                    onImeAction = submitCredentials,
                 )
                 LoginSubmitButton(
                     isLoading = isLoading,
                     focusRequester = submitFocusRequester,
                     upFocusRequester = passwordFocusRequester,
-                    onClick = {
-                        if (credentialsAreValid && !isLoading) {
-                            focusManager.clearFocus()
-                            onSubmit(dni, password)
-                        }
-                    },
+                    onClick = submitCredentials,
                 )
                 LoginError(uiState)
             }

@@ -2,18 +2,20 @@ package com.tecnocable.go
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.assertTextEquals
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.tecnocable.go.presentation.screens.login.LoginScreen
 import com.tecnocable.go.presentation.screens.login.LoginUiState
 import com.tecnocable.go.presentation.theme.TecnocableTheme
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -72,5 +74,29 @@ class LoginScreenTest {
 
         composeRule.onNodeWithContentDescription("DNI").assertTextEquals("")
         composeRule.onNodeWithContentDescription("Contraseña").assertTextEquals("")
+    }
+
+    @Test
+    fun submitKeepsDpadFocusOnButtonWhileAuthenticationIsInProgress() {
+        val submitted = mutableStateOf(false)
+        composeRule.setContent {
+            TecnocableTheme {
+                LoginScreen(
+                    uiState = LoginUiState.Idle,
+                    onSubmit = { _, _ -> submitted.value = true },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
+        composeRule.onNodeWithContentDescription("DNI")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+        composeRule.onNodeWithContentDescription("Contraseña").performTextInput("123456")
+        composeRule.onNodeWithContentDescription("Contraseña")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+
+        composeRule.onNodeWithTag("login-submit").performClick()
+
+        composeRule.onNodeWithTag("login-submit").assertIsFocused()
+        composeRule.runOnIdle { assertTrue(submitted.value) }
     }
 }
