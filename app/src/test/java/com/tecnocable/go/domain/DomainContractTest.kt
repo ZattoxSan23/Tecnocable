@@ -1,13 +1,30 @@
 package com.tecnocable.go.domain
 
+import com.tecnocable.go.core.result.AppError
+import com.tecnocable.go.core.result.AppResult
+import com.tecnocable.go.domain.model.Episode
+import com.tecnocable.go.domain.model.Movie
+import com.tecnocable.go.domain.model.Plan
+import com.tecnocable.go.domain.model.PlaybackInfo
+import com.tecnocable.go.domain.model.Season
+import com.tecnocable.go.domain.model.Series
+import com.tecnocable.go.domain.model.Session
+import com.tecnocable.go.domain.model.StreamType
+import com.tecnocable.go.domain.model.User
+import com.tecnocable.go.domain.repository.AuthRepository
+import com.tecnocable.go.domain.usecase.LoginUseCase
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.time.Instant
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.fail
 import org.junit.Test
@@ -74,34 +91,111 @@ class DomainContractTest {
     }
 
     @Test
-    fun loginNormalizesWhitespaceAndRejectsInvalidDniWithoutCallingRepository() {
-        val authRepository = requiredClass("com.tecnocable.go.domain.repository.AuthRepository")
-        val loginUseCase = requiredClass("com.tecnocable.go.domain.usecase.LoginUseCase")
-        var invocations = 0
-        var receivedDni: String? = null
-        val repository = Proxy.newProxyInstance(authRepository.classLoader, arrayOf(authRepository)) { _, method, arguments ->
-            if (method.name == "login") {
-                invocations++
-                receivedDni = arguments!![0] as String
-            }
-            null
-        }
-        val useCase = loginUseCase.constructors.single { it.parameterCount == 1 }.newInstance(repository)
-        val execute = useCase.javaClass.methods.single { it.name == "execute" && it.parameterCount == 3 }
+    fun loginRejectsDniWithLettersWithoutCallingRepository() {
+        val repository = RecordingAuthRepository(AppResult.Success(testSession()))
 
-        val invalidResult = invokeSuspend(execute, useCase, "12 34AB", "secret")!!
+        val result = runSuspend { LoginUseCase(repository).execute("1234AB78", "secret") }
 
-        assertEquals("com.tecnocable.go.core.result.AppResult\$Failure", invalidResult.javaClass.name)
-        assertEquals(
-            "com.tecnocable.go.core.result.AppError\$InvalidCredentials",
-            invalidResult.javaClass.methods.single { it.name == "getError" }.invoke(invalidResult).javaClass.name,
+        assertEquals(AppResult.Failure(AppError.InvalidCredentials), result)
+        assertEquals(0, repository.loginCalls)
+    }
+
+    @Test
+    fun loginRejectsSevenDigitDniWithoutCallingRepository() {
+        val repository = RecordingAuthRepository(AppResult.Success(testSession()))
+
+        val result = runSuspend { LoginUseCase(repository).execute("1234567", "secret") }
+
+        assertEquals(AppResult.Failure(AppError.InvalidCredentials), result)
+        assertEquals(0, repository.loginCalls)
+    }
+
+    @Test
+    fun loginRejectsNineDigitDniWithoutCallingRepository() {
+        val repository = RecordingAuthRepository(AppResult.Success(testSession()))
+
+        val result = runSuspend { LoginUseCase(repository).execute("123456789", "secret") }
+
+        assertEquals(AppResult.Failure(AppError.InvalidCredentials), result)
+        assertEquals(0, repository.loginCalls)
+    }
+
+    @Test
+    fun loginNormalizesWhitespaceAndPropagatesTheRepositorySuccess() {
+        val expected = AppResult.Success(testSession())
+        val repository = RecordingAuthRepository(expected)
+
+        val actual = runSuspend { LoginUseCase(repository).execute(" 1234 5678 ", "secret") }
+
+        assertSame(expected, actual)
+        assertEquals(1, repository.loginCalls)
+        assertEquals("12345678", repository.receivedDni)
+    }
+
+    @Test
+    fun movieAllowsPartialCatalogMetadata() {
+        val movie = Movie(
+            id = "movie-1",
+            title = "Movie",
+            description = null,
+            posterUrl = null,
+            backdropUrl = null,
+            year = null,
+            durationSeconds = null,
+            ageRating = null,
+            genres = emptyList(),
+            cast = emptyList(),
+            director = null,
+            isAdult = false,
         )
-        assertEquals(0, invocations)
 
-        invokeSuspend(execute, useCase, " 1234 5678 ", "secret")
+        assertNull(movie.description)
+        assertNull(movie.posterUrl)
+        assertNull(movie.backdropUrl)
+        assertNull(movie.year)
+        assertNull(movie.durationSeconds)
+        assertNull(movie.ageRating)
+        assertNull(movie.director)
+    }
 
-        assertEquals(1, invocations)
-        assertEquals("12345678", receivedDni)
+    @Test
+    fun seriesAllowsPartialCatalogMetadata() {
+        val series = Series(
+            id = "series-1",
+            title = "Series",
+            description = null,
+            posterUrl = null,
+            backdropUrl = null,
+            year = null,
+            ageRating = null,
+            genres = emptyList(),
+            cast = emptyList(),
+            isAdult = false,
+        )
+
+        assertNull(series.description)
+        assertNull(series.posterUrl)
+        assertNull(series.backdropUrl)
+        assertNull(series.year)
+        assertNull(series.ageRating)
+    }
+
+    @Test
+    fun seasonAndEpisodeAllowPartialCatalogMetadata() {
+        val season = Season("season-1", "series-1", 1, null)
+        val episode = Episode("episode-1", "season-1", 1, "Episode", null, null, null)
+
+        assertNull(season.title)
+        assertNull(episode.description)
+        assertNull(episode.durationSeconds)
+        assertNull(episode.thumbnailUrl)
+    }
+
+    @Test
+    fun playbackInfoAllowsUnknownExpiration() {
+        val playbackInfo = PlaybackInfo("https://example.test/stream", null, StreamType.HLS)
+
+        assertNull(playbackInfo.expiresAt)
     }
 
     @Test
@@ -173,5 +267,41 @@ class DomainContractTest {
         }
         val immediateResult = method.invoke(target, *arguments, continuation)
         return completion?.getOrThrow() ?: immediateResult
+    }
+
+    private fun <T> runSuspend(block: suspend () -> T): T {
+        var completion: Result<T>? = null
+        block.startCoroutine(
+            object : Continuation<T> {
+                override val context = EmptyCoroutineContext
+
+                override fun resumeWith(result: Result<T>) {
+                    completion = result
+                }
+            },
+        )
+        return completion!!.getOrThrow()
+    }
+
+    private fun testSession() = Session(
+        user = User("user-1", "User", Plan("plan-1", "Plan", 1)),
+        activeProfileId = "profile-1",
+    )
+
+    private class RecordingAuthRepository(
+        private val loginResult: AppResult<Session>,
+    ) : AuthRepository {
+        var loginCalls = 0
+        var receivedDni: String? = null
+
+        override fun observeSession(): Flow<Session?> = emptyFlow()
+
+        override suspend fun login(dni: String, password: String): AppResult<Session> {
+            loginCalls++
+            receivedDni = dni
+            return loginResult
+        }
+
+        override suspend fun logout(): AppResult<Unit> = AppResult.Success(Unit)
     }
 }

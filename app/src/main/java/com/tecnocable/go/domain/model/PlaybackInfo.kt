@@ -4,7 +4,7 @@ import java.time.Instant
 
 data class PlaybackInfo(
     val playbackUrl: String,
-    val expiresAt: Instant,
+    val expiresAt: Instant?,
     val streamType: StreamType,
 )
 
