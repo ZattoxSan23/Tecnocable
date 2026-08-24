@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">Tecnocable GO</string>
+    <string name="brand_name">TECNOCABLE</string>
+    <string name="brand_go">GO</string>
+    <string name="splash_checking_session">Comprobando sesión…</string>
+    <string name="splash_accessibility">Tecnocable GO, comprobando sesión</string>
+    <string name="pending_login">Inicia sesión</string>
+    <string name="pending_home">Inicio</string>
+    <string name="pending_player">Reproductor</string>
 </resources>
-
