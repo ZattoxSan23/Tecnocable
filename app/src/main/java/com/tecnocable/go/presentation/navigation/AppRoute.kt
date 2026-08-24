@@ -1,6 +1,5 @@
 package com.tecnocable.go.presentation.navigation
 
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -21,8 +20,5 @@ sealed interface AppRoute {
             val encoded = URLEncoder.encode(channelId, StandardCharsets.UTF_8).replace("+", "%20")
             return "player/$encoded"
         }
-
-        fun channelIdFrom(route: String): String =
-            URLDecoder.decode(route.substringAfter("player/"), StandardCharsets.UTF_8)
     }
 }

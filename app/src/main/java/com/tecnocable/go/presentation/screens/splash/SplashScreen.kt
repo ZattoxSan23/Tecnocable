@@ -1,19 +1,26 @@
 package com.tecnocable.go.presentation.screens.splash
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.MaterialTheme
@@ -36,22 +43,21 @@ fun SplashRoute(
 
 @Composable
 fun SplashScreen() {
-    val accessibilityDescription = stringResource(R.string.splash_accessibility)
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(TecnocableSpacing.xxl)
-            .semantics { contentDescription = accessibilityDescription },
+            .padding(TecnocableSpacing.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = stringResource(R.string.brand_name) + " ",
+                text = stringResource(R.string.brand_name),
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.displayLarge,
             )
+            Spacer(Modifier.width(TecnocableSpacing.xs))
             Text(
                 text = stringResource(R.string.brand_go),
                 color = TecnocableColors.Sky400,
@@ -64,5 +70,22 @@ fun SplashScreen() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
+        val loadingDescription = stringResource(R.string.loading)
+        val indicatorColor = MaterialTheme.colorScheme.primary
+        Canvas(
+            modifier = Modifier
+                .padding(top = TecnocableSpacing.sm)
+                .size(20.dp)
+                .semantics { stateDescription = loadingDescription },
+        ) {
+            drawArc(
+                color = indicatorColor,
+                startAngle = -90f,
+                sweepAngle = 250f,
+                useCenter = false,
+                size = Size(size.width, size.height),
+                style = Stroke(width = 3.dp.toPx()),
+            )
+        }
     }
 }

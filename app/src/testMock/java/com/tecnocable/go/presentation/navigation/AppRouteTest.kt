@@ -1,5 +1,7 @@
 package com.tecnocable.go.presentation.navigation
 
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -10,6 +12,7 @@ class AppRouteTest {
 
         val route = AppRoute.Player.createRoute(channelId)
 
-        assertEquals(channelId, AppRoute.Player.channelIdFrom(route))
+        val encodedChannelId = route.substringAfter("player/")
+        assertEquals(channelId, URLDecoder.decode(encodedChannelId, StandardCharsets.UTF_8))
     }
 }
