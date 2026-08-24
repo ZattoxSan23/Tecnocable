@@ -22,6 +22,7 @@ android {
     productFlavors {
         create("mock") {
             dimension = "environment"
+            buildConfigField("String", "MOCK_HLS_URL", "\"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8\"")
         }
     }
 
