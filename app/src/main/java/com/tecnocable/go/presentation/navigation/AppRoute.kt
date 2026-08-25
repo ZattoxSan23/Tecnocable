@@ -17,7 +17,7 @@ sealed interface AppRoute {
         fun create(channelId: String): String = createRoute(channelId)
 
         fun createRoute(channelId: String): String {
-            val encoded = URLEncoder.encode(channelId, StandardCharsets.UTF_8).replace("+", "%20")
+            val encoded = URLEncoder.encode(channelId, StandardCharsets.UTF_8.name()).replace("+", "%20")
             return "player/$encoded"
         }
     }
