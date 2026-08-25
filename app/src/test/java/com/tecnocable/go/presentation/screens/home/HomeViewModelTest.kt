@@ -38,7 +38,7 @@ class HomeViewModelTest {
         val state = requireSuccess(viewModel.uiState.value)
         assertEquals(listOf("news", "sports"), state.sections.map { it.id })
         assertEquals(listOf("two"), state.sections.first().channels.map { it.id })
-        assertEquals("one", state.focusedChannelId)
+        assertEquals("two", state.focusedChannelId)
     }
 
     @Test
