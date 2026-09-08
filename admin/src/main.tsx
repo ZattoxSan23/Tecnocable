@@ -496,6 +496,16 @@ type ProcessingJob = {
   stage: string;
   error?: string;
 };
+type PreparationResult = {
+  queued_job_types: ProcessingJob["job_type"][];
+  artwork_preserved: boolean;
+};
+type SourceValidationResult = {
+  status: string;
+  http_status?: number;
+  latency_ms?: number;
+  preparation?: PreparationResult;
+};
 
 function ProcessingStatus({
   session,
@@ -518,7 +528,9 @@ function ProcessingStatus({
         `/admin/${entityType}/${entityId}/processing`,
         session,
       );
-      setJobs(result.jobs?.length ? result.jobs : []);
+      const nextJobs = result.jobs?.length ? result.jobs : [];
+      setJobs(nextJobs);
+      setWatching(nextJobs.some((job) => job.status === "PENDING" || job.status === "RUNNING"));
     } catch {}
   };
   useEffect(() => {
@@ -526,28 +538,13 @@ function ProcessingStatus({
   }, [entityId, session.token]);
   useEffect(() => {
     if (!kick) return;
-    setWatching(true);
-    setJobs([
-      { id: "queued-art", job_type: "ARTWORK_CAPTURE", status: "PENDING", progress_percent: 0, stage: "QUEUED" },
-      { id: "queued-scrub", job_type: "SCRUB_PREVIEW", status: "PENDING", progress_percent: 0, stage: "QUEUED" },
-    ]);
+    void load();
   }, [kick]);
   useEffect(() => {
-    const hasActive =
-      watching || jobs.some((j) => j.status === "PENDING" || j.status === "RUNNING");
-    if (!hasActive) return;
-    const timer = window.setInterval(() => void load(), 300);
+    if (!watching) return;
+    const timer = window.setInterval(() => void load(), 1_000);
     return () => window.clearInterval(timer);
   }, [watching, jobs, entityId, session.token]);
-  useEffect(() => {
-    if (
-      jobs.length > 0 &&
-      jobs.every((j) => j.status === "COMPLETED" || j.status === "FAILED") &&
-      !jobs.some((j) => j.id.startsWith("queued-"))
-    ) {
-      setWatching(false);
-    }
-  }, [jobs]);
   const stageText = (stage: string, jobType: string) => {
     const isArtwork = jobType === "ARTWORK_CAPTURE";
     if (stage === "QUEUED") return "En cola...";
@@ -559,14 +556,17 @@ function ProcessingStatus({
     if (stage === "UPLOADING_SPRITES") return "Subiendo fotogramas al servidor...";
     if (stage === "UPLOADING_MANIFEST") return "Creando archivo VTT para la app...";
     if (stage === "SAVING") return "Guardando en base de datos...";
+    if (stage === "ARTWORK_PRESERVED") return "Portada existente conservada.";
     if (stage === "COMPLETED") return "✅ Listo";
     if (stage === "FAILED") return "❌ Incompleto — pulsa Preparar para TV otra vez";
     return stage;
   };
   const retry = async () => {
     try {
-      await request(`/admin/${entityType}/${entityId}/processing/retry`, session, { method: "POST" });
-      onMessage("Reintentando en tiempo real...");
+      const result = await request<PreparationResult>(`/admin/${entityType}/${entityId}/processing/retry`, session, { method: "POST" });
+      onMessage(result.artwork_preserved
+        ? "Portada existente conservada. Generando fotogramas para adelantar."
+        : "Generando portada y fotogramas para adelantar.");
       await load();
     } catch (cause) {
       onMessage(cause instanceof Error ? cause.message : "No se pudo reintentar");
@@ -575,7 +575,7 @@ function ProcessingStatus({
   if (jobs.length === 0) return null;
   return (
     <div className="processing-status" aria-label="Preparación para TV en tiempo real">
-      <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Actualizando en tiempo real...</div>
+      {watching && <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Actualizando en tiempo real...</div>}
       {jobs.map((job) => (
         <div className="processing-job" key={job.id}>
           <div>
@@ -649,17 +649,18 @@ function Movies({
       `Validando la fuente de ${item.title}. Puede tardar unos segundos...`,
     );
     try {
-      const result = await request<{
-        status: string;
-        http_status?: number;
-        latency_ms?: number;
-      }>(`/admin/movies/${item.id}/validate-source`, session, {
+      const result = await request<SourceValidationResult>(`/admin/movies/${item.id}/validate-source`, session, {
         method: "POST",
       });
       await load();
+      if (result.preparation?.queued_job_types.length) {
+        setPrepKick((current) => ({ ...current, [item.id]: (current[item.id] || 0) + 1 }));
+      }
       setMessage(
         result.status === "VALID"
-          ? `Fuente validada. HTTP ${result.http_status ?? "sin dato"}, ${result.latency_ms ?? 0} ms.`
+          ? result.preparation?.artwork_preserved
+            ? "Fuente validada. Portada existente conservada; generando fotogramas para adelantar."
+            : `Fuente validada. HTTP ${result.http_status ?? "sin dato"}, ${result.latency_ms ?? 0} ms. Generando portada y fotogramas.`
           : result.http_status
             ? `La fuente respondió HTTP ${result.http_status}, pero no entregó un archivo MP4 o HLS válido.`
             : "Docker no pudo conectarse a la fuente. Para una prueba local usa una IP accesible desde Docker, no localhost.",
@@ -671,11 +672,13 @@ function Movies({
   const capture = async (item: AdminMovie) => {
     setMessage("Preparando para TV… la barra aparece ahora.");
     try {
-      await request(`/admin/movies/${item.id}/processing/retry`, session, {
+      const result = await request<PreparationResult>(`/admin/movies/${item.id}/processing/retry`, session, {
         method: "POST",
       });
       setPrepKick((current) => ({ ...current, [item.id]: (current[item.id] || 0) + 1 }));
-      setMessage("Procesando en tiempo real. Sigue el avance abajo.");
+      setMessage(result.artwork_preserved
+        ? "Portada existente conservada. Sigue la generación de fotogramas abajo."
+        : "Generando portada y fotogramas. Sigue el avance abajo.");
     } catch (cause) {
       setMessage(
         cause instanceof Error
@@ -2115,11 +2118,13 @@ function SeriesAdmin({ session }: { session: Session }) {
           publish: false,
         }),
       });
-      await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+      const validation = await request<SourceValidationResult>(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
       setEpisodeTitle("");
       setSource("");
       await loadEpisodes(seasonId);
-      setMessage("Episodio guardado y validado. Su imagen y fotogramas se preparan automáticamente.");
+      setMessage(validation.preparation?.artwork_preserved
+        ? "Episodio guardado. Se conserva su portada y se generan fotogramas automáticamente."
+        : "Episodio guardado y validado. Su imagen y fotogramas se preparan automáticamente.");
     } catch (e) {
       setMessage(
         e instanceof Error ? e.message : "No se pudo crear el episodio",
@@ -2140,11 +2145,11 @@ function SeriesAdmin({ session }: { session: Session }) {
         const results = await Promise.allSettled(batch.map(async (url, offset) => {
           const playback = emulatorSourceUrl(url);
           const inferred = episodeFromURL(playback, start + offset + 1);
-          const created = await request<AdminEpisode>(`/admin/seasons/${seasonId}/episodes`, session, {
+        const created = await request<AdminEpisode>(`/admin/seasons/${seasonId}/episodes`, session, {
             method: "POST",
             body: JSON.stringify({ episode_number: inferred.number, title: inferred.title, playback_url: playback, source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4", publish: false, order: inferred.number }),
           });
-          await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+          await request<SourceValidationResult>(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
         }));
         createdCount += results.filter((result) => result.status === "fulfilled").length;
         failedCount += results.filter((result) => result.status === "rejected").length;
@@ -2181,12 +2186,14 @@ function SeriesAdmin({ session }: { session: Session }) {
         body: JSON.stringify(changes),
       });
       if (typeof changes.playback_url === "string" && changes.playback_url) {
-        await request(`/admin/episodes/${x.id}/validate-source`, session, { method: "POST" });
-        await request(`/admin/episodes/${x.id}/processing/retry`, session, { method: "POST" });
+        const validation = await request<SourceValidationResult>(`/admin/episodes/${x.id}/validate-source`, session, { method: "POST" });
         setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+        setMessage(validation.preparation?.artwork_preserved
+          ? "Enlace guardado. Portada existente conservada; se generan fotogramas."
+          : "Enlace guardado. Se están generando portada y fotogramas.");
       }
       await loadEpisodes(seasonId);
-      setMessage(typeof changes.playback_url === "string" && changes.playback_url ? "Enlace guardado. Se están generando portada y fotogramas." : "Episodio actualizado.");
+      if (!(typeof changes.playback_url === "string" && changes.playback_url)) setMessage("Episodio actualizado.");
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -2201,15 +2208,20 @@ function SeriesAdmin({ session }: { session: Session }) {
       `Validando la fuente de ${x.title}. Puede tardar unos segundos...`,
     );
     try {
-      const result = await request<{ status: string }>(
+      const result = await request<SourceValidationResult>(
         `/admin/episodes/${x.id}/validate-source`,
         session,
         { method: "POST" },
       );
       await loadEpisodes(seasonId);
+      if (result.preparation?.queued_job_types.length) {
+        setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+      }
       setMessage(
         result.status === "VALID"
-          ? "Fuente del episodio validada."
+          ? result.preparation?.artwork_preserved
+            ? "Fuente del episodio validada. Portada existente conservada; se generan fotogramas."
+            : "Fuente del episodio validada. Se generan portada y fotogramas."
           : "El backend no pudo acceder o reconocer la fuente del episodio.",
       );
     } catch (e) {
@@ -2219,11 +2231,13 @@ function SeriesAdmin({ session }: { session: Session }) {
   const captureEpisode = async (x: AdminEpisode) => {
     setMessage("Preparando para TV… la barra aparece ahora.");
     try {
-      await request(`/admin/episodes/${x.id}/processing/retry`, session, {
+      const result = await request<PreparationResult>(`/admin/episodes/${x.id}/processing/retry`, session, {
         method: "POST",
       });
       setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
-      setMessage("Procesando en tiempo real. Sigue el avance debajo del episodio.");
+      setMessage(result.artwork_preserved
+        ? "Portada existente conservada. Sigue los fotogramas debajo del episodio."
+        : "Generando portada y fotogramas. Sigue el avance debajo del episodio.");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "No se pudo capturar");
     }
@@ -3437,7 +3451,7 @@ function MovieForm({
           publish: false,
         }),
       });
-      const validation = await request<{ status: string }>(
+      const validation = await request<SourceValidationResult>(
         `/admin/movies/${created.id}/validate-source`,
         session,
         { method: "POST" },

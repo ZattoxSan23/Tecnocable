@@ -71,9 +71,10 @@ type PlaybackSource struct {
 }
 
 type SourceValidation struct {
-	Status     string `json:"status"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	LatencyMS  int64  `json:"latency_ms,omitempty"`
+	Status      string                      `json:"status"`
+	HTTPStatus  int                         `json:"http_status,omitempty"`
+	LatencyMS   int64                       `json:"latency_ms,omitempty"`
+	Preparation *MediaProcessingQueueResult `json:"preparation,omitempty"`
 }
 
 type SourceValidator interface {
@@ -567,9 +568,11 @@ func (service Service) ValidateSource(ctx context.Context, actor Actor, entityTy
 		return SourceValidation{}, err
 	}
 	if result.Status == "VALID" && (strings.EqualFold(entityType, "MOVIE") || strings.EqualFold(entityType, "EPISODE")) {
-		if _, err := service.queuePreparation(ctx, strings.ToUpper(entityType), entityID); err != nil {
+		preparation, err := service.queuePreparation(ctx, strings.ToUpper(entityType), entityID)
+		if err != nil {
 			return SourceValidation{}, err
 		}
+		result.Preparation = &preparation
 	}
 	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "PLAYBACK_SOURCE_VALIDATED", EntityType: strings.ToUpper(entityType), EntityID: entityID, Metadata: map[string]any{"status": result.Status, "http_status": result.HTTPStatus, "latency_ms": result.LatencyMS}, RequestID: actor.RequestID}); err != nil {
 		return SourceValidation{}, err
@@ -588,28 +591,32 @@ func (service Service) ListMediaProcessing(ctx context.Context, actor Actor, ent
 	return service.repository.ListMediaProcessing(ctx, entityType, entityID)
 }
 
-func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, entityType, entityID string) error {
+func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, entityType, entityID string) (MediaProcessingQueueResult, error) {
 	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return ErrForbidden
+		return MediaProcessingQueueResult{}, ErrForbidden
 	}
 	entityType = strings.ToUpper(strings.TrimSpace(entityType))
 	if entityType != "MOVIE" && entityType != "EPISODE" {
-		return ErrUnsupportedContentType
+		return MediaProcessingQueueResult{}, ErrUnsupportedContentType
 	}
 	status, err := service.repository.PlaybackSourceStatus(ctx, entityType, entityID)
 	if err != nil {
-		return err
+		return MediaProcessingQueueResult{}, err
 	}
 	if status != "VALID" {
-		return ErrSourceNotValid
+		return MediaProcessingQueueResult{}, ErrSourceNotValid
 	}
-	if _, err := service.queuePreparation(ctx, entityType, entityID); err != nil {
-		return err
+	preparation, err := service.queuePreparation(ctx, entityType, entityID)
+	if err != nil {
+		return MediaProcessingQueueResult{}, err
 	}
 	if entityType == "EPISODE" {
 		_ = service.repository.QueueIntroDetectionForEpisode(ctx, entityID)
 	}
-	return service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MEDIA_PROCESSING_QUEUED", EntityType: entityType, EntityID: entityID, Metadata: map[string]any{}, RequestID: actor.RequestID})
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MEDIA_PROCESSING_QUEUED", EntityType: entityType, EntityID: entityID, Metadata: map[string]any{}, RequestID: actor.RequestID}); err != nil {
+		return MediaProcessingQueueResult{}, err
+	}
+	return preparation, nil
 }
 
 func preparationJobs(hasArtwork bool) []string {

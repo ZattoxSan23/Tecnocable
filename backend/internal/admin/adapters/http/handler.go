@@ -43,7 +43,7 @@ type contentUseCase interface {
 	ValidateSource(context.Context, application.Actor, string, string) (application.SourceValidation, error)
 	RecaptureThumbnail(context.Context, application.Actor, string, string) (string, error)
 	ListMediaProcessing(context.Context, application.Actor, string, string) ([]application.MediaProcessingJob, error)
-	RetryMediaProcessing(context.Context, application.Actor, string, string) error
+	RetryMediaProcessing(context.Context, application.Actor, string, string) (application.MediaProcessingQueueResult, error)
 	PreviewSource(context.Context, application.Actor, string, string) (application.PlaybackSource, error)
 	ArchiveContent(context.Context, application.Actor, string, string) error
 	DeleteMovie(context.Context, application.Actor, string) error
@@ -97,11 +97,12 @@ func (handler Handler) ListMediaProcessing(w nethttp.ResponseWriter, r *nethttp.
 func (handler Handler) RetryMediaProcessing(w nethttp.ResponseWriter, r *nethttp.Request) {
 	actor := Actor(r.Context())
 	actor.RequestID = httpapi.RequestIDFromContext(r.Context())
-	if err := handler.content.RetryMediaProcessing(r.Context(), actor, processingEntityType(r), r.PathValue("entity_id")); err != nil {
+	result, err := handler.content.RetryMediaProcessing(r.Context(), actor, processingEntityType(r), r.PathValue("entity_id"))
+	if err != nil {
 		writeUseCaseError(w, err)
 		return
 	}
-	writeJSON(w, nethttp.StatusAccepted, map[string]string{"status": "QUEUED"})
+	writeJSON(w, nethttp.StatusAccepted, result)
 }
 
 func processingEntityType(r *nethttp.Request) string {

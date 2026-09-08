@@ -128,11 +128,15 @@ func TestValidateEpisodeSourceWithMetadataImageQueuesOnlyScrubPreview(t *testing
 	}
 	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "VALID"}})
 
-	if _, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "EPISODE", "episode-1"); err != nil {
+	result, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "EPISODE", "episode-1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(repository.queuedProcessing) != 1 || repository.queuedProcessing[0] != ProcessingJobScrubPreview {
 		t.Fatalf("queued processing=%v, want scrub preview only", repository.queuedProcessing)
+	}
+	if result.Preparation == nil || !result.Preparation.ArtworkPreserved {
+		t.Fatalf("validation result=%#v err=%v", result, err)
 	}
 }
 
@@ -156,7 +160,7 @@ func TestListAndRetryMediaProcessingRequireCatalogPermission(t *testing.T) {
 	if err != nil || len(result) != 1 || result[0].ProgressPercent != 42 {
 		t.Fatalf("ListMediaProcessing()=%#v,%v", result, err)
 	}
-	if err := service.RetryMediaProcessing(context.Background(), actor, "MOVIE", "movie-1"); err != nil {
+	if _, err := service.RetryMediaProcessing(context.Background(), actor, "MOVIE", "movie-1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(repository.queuedProcessing) != 2 {
@@ -171,11 +175,15 @@ func TestRetryMediaProcessingPreservesExistingMovieArtwork(t *testing.T) {
 	repository := &repositorySpy{sourceStatus: "VALID", artworkPresent: true}
 	service := NewService(repository, metadataStub{})
 
-	if err := service.RetryMediaProcessing(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+	result, err := service.RetryMediaProcessing(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(repository.queuedProcessing) != 1 || repository.queuedProcessing[0] != ProcessingJobScrubPreview {
 		t.Fatalf("queued processing=%v, want scrub preview only", repository.queuedProcessing)
+	}
+	if !result.ArtworkPreserved || len(result.QueuedJobTypes) != 1 || result.QueuedJobTypes[0] != ProcessingJobScrubPreview {
+		t.Fatalf("retry result=%#v", result)
 	}
 }
 
