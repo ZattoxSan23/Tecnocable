@@ -45,6 +45,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -203,6 +204,34 @@ class PlayerViewModelTest {
         assertEquals(null, state.detail)
         assertEquals(null, state.selectedSeason)
         assertEquals("Continuar película", state.primaryActionLabel)
+    }
+
+    @Test
+    fun exitDetailsUsesCurrentSeasonAndCurrentEpisodeThumbnail() {
+        val state = buildPlayerExitDetails(
+            content = episodeFour(),
+            detail = detailWithSeasonTwo(),
+            progress = progressAt(420),
+            similar = emptyList(),
+        )
+
+        assertEquals("season-2", state.selectedSeason?.season?.id)
+        assertEquals("episode-4", state.currentEpisode?.episode?.id)
+        assertEquals("thumb-4.jpg", state.currentEpisode?.episode?.thumbnailUrl)
+        assertEquals(420f / 1_200f, state.currentEpisode?.progress)
+    }
+
+    @Test
+    fun movieExitDetailsDoNotCreateEpisodeRailState() {
+        val state = buildPlayerExitDetails(
+            content = movieContent(),
+            detail = null,
+            progress = progressAt(20),
+            similar = emptyList(),
+        )
+
+        assertNull(state.currentEpisode)
+        assertTrue(state.seasonEpisodes.isEmpty())
     }
 
     @Test
@@ -569,6 +598,83 @@ class PlayerViewModelTest {
         id = "movie-one", title = "Película real", description = "Sinopsis", posterUrl = null,
         backdropUrl = null, year = 2026, durationSeconds = 120, ageRating = "ATP",
         genres = listOf("Drama"), cast = emptyList(), director = null, isAdult = false,
+    )
+
+    private fun episodeFour() = PlayerContent(
+        id = "episode-4",
+        title = "El episodio cuatro",
+        description = "Descripción",
+        ageRating = "+16",
+        rating = null,
+        artworkUrl = "thumb-4.jpg",
+        logoUrl = null,
+        currentProgram = null,
+        isLive = false,
+        seriesId = "series-1",
+        seriesTitle = "La serie",
+        seasonNumber = 2,
+        episodeNumber = 4,
+        durationSeconds = 1_200,
+    )
+
+    private fun movieContent() = PlayerContent(
+        id = "movie-1",
+        title = "La película",
+        description = "Una película",
+        ageRating = "+16",
+        rating = null,
+        artworkUrl = null,
+        logoUrl = null,
+        currentProgram = null,
+        isLive = false,
+        durationSeconds = 1_200,
+    )
+
+    private fun progressAt(positionSeconds: Long) = PlaybackProgress(
+        profileId = "profile-1",
+        contentType = ContentType.EPISODE,
+        contentId = "episode-4",
+        positionSeconds = positionSeconds,
+        durationSeconds = 1_200,
+        updatedAt = Instant.EPOCH,
+        completed = false,
+    )
+
+    private fun detailWithSeasonTwo() = SeriesDetail(
+        series = Series(
+            id = "series-1",
+            title = "La serie",
+            description = "Descripción",
+            posterUrl = "poster.jpg",
+            backdropUrl = "backdrop.jpg",
+            year = 2026,
+            ageRating = "+16",
+            genres = listOf("Comedia"),
+            cast = emptyList(),
+            isAdult = false,
+        ),
+        seasons = listOf(
+            SeasonEpisodes(
+                season = Season("season-1", "series-1", 1, "Temporada 1"),
+                episodes = emptyList(),
+            ),
+            SeasonEpisodes(
+                season = Season("season-2", "series-1", 2, "Temporada 2"),
+                episodes = listOf(
+                    Episode(
+                        id = "episode-4",
+                        seasonId = "season-2",
+                        number = 4,
+                        title = "El episodio cuatro",
+                        description = "Descripción",
+                        durationSeconds = 1_200,
+                        thumbnailUrl = "thumb-4.jpg",
+                        seriesTitle = "La serie",
+                        seasonNumber = 2,
+                    ),
+                ),
+            ),
+        ),
     )
 
     private fun seriesDetail() = SeriesDetail(

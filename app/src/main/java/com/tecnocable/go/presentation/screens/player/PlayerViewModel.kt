@@ -97,6 +97,7 @@ class PlayerViewModel @Inject constructor(
     private val _exitDetails = MutableStateFlow<PlayerExitDetailsState?>(null)
     val exitDetails = _exitDetails.asStateFlow()
     private var authorizationJob: Job? = null
+    private var exitDetailsJob: Job? = null
     private var pendingProfileId: String? = null
     private var currentContentType: ContentType? = null
     private var currentContentId: String? = null
@@ -162,38 +163,48 @@ class PlayerViewModel @Inject constructor(
         val profileId = currentProfileId ?: return
         val content = ready.content
         if (!content.chromeCapabilities().showExitDetails) return
-        viewModelScope.launch {
-            val detail = content.seriesId?.takeIf(String::isNotBlank)
-                ?.let { seriesId -> (seriesRepository.getSeriesDetail(profileId, seriesId) as? AppResult.Success)?.value }
-            val storedProgress = currentContentType?.let { type ->
+        exitDetailsJob?.cancel()
+        exitDetailsJob = null
+        val currentProgress = currentContentType
+            ?.takeIf { currentDurationSec > 0 }
+            ?.let { type ->
+                PlaybackProgress(
+                    profileId = profileId,
+                    contentType = type,
+                    contentId = content.id,
+                    positionSeconds = currentPositionSec.coerceIn(0L, currentDurationSec),
+                    durationSeconds = currentDurationSec,
+                    updatedAt = Instant.now(),
+                    completed = currentPositionSec * 10 >= currentDurationSec * 9,
+                )
+            }
+        _exitDetails.value = buildPlayerExitDetails(
+            content = content,
+            detail = null,
+            progress = currentProgress,
+            similar = emptyList(),
+        )
+        val seriesId = content.seriesId?.takeIf(String::isNotBlank) ?: return
+        exitDetailsJob = viewModelScope.launch {
+            val detail = (seriesRepository.getSeriesDetail(profileId, seriesId) as? AppResult.Success)?.value
+            val storedProgress = currentProgress ?: currentContentType?.let { type ->
                 (progressRepository.getProgress(profileId, type, content.id) as? AppResult.Success)?.value
             }
-            val currentProgress = currentContentType
-                ?.takeIf { currentDurationSec > 0 }
-                ?.let { type ->
-                    PlaybackProgress(
-                        profileId = profileId,
-                        contentType = type,
-                        contentId = content.id,
-                        positionSeconds = currentPositionSec.coerceIn(0L, currentDurationSec),
-                        durationSeconds = currentDurationSec,
-                        updatedAt = Instant.now(),
-                        completed = currentPositionSec * 10 >= currentDurationSec * 9,
-                    )
-                }
-            val similar = content.seriesId?.takeIf(String::isNotBlank)
-                ?.let { seriesId -> (seriesRepository.getSimilarSeries(profileId, seriesId) as? AppResult.Success)?.value }
-                .orEmpty()
+            val currentState = _exitDetails.value ?: return@launch
             _exitDetails.value = buildPlayerExitDetails(
                 content = content,
                 detail = detail,
-                progress = currentProgress ?: storedProgress,
-                similar = similar,
+                progress = currentState.progress ?: storedProgress,
+                similar = currentState.similar,
             )
+            val similar = (seriesRepository.getSimilarSeries(profileId, seriesId) as? AppResult.Success)?.value.orEmpty()
+            _exitDetails.value = _exitDetails.value?.copy(similar = similar)
         }
     }
 
     fun clearExitDetails() {
+        exitDetailsJob?.cancel()
+        exitDetailsJob = null
         _exitDetails.value = null
     }
 
