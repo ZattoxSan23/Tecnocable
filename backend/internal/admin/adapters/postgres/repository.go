@@ -645,6 +645,19 @@ func (repository Repository) UpdatePlaybackSourceValidation(ctx context.Context,
 	return tx.Commit(ctx)
 }
 
+func playbackSourceContentUpdateSQL(table string, isAttach bool) string {
+	if table == "episodes" {
+		if isAttach {
+			return `UPDATE episodes SET playback_source_id=$2,published=FALSE WHERE id=$1`
+		}
+		return `UPDATE episodes SET published=FALSE WHERE id=$1`
+	}
+	if isAttach {
+		return `UPDATE ` + table + ` SET playback_source_id=$2,published=FALSE,updated_at=now() WHERE id=$1`
+	}
+	return `UPDATE ` + table + ` SET published=FALSE,updated_at=now() WHERE id=$1`
+}
+
 func (repository Repository) ReplacePlaybackSource(ctx context.Context, entityType, entityID string, item application.PlaybackSource) error {
 	encryptedURL, err := repository.cipher.Encrypt(item.URL)
 	if err != nil {
@@ -668,14 +681,14 @@ func (repository Repository) ReplacePlaybackSource(ctx context.Context, entityTy
 		if err := tx.QueryRow(ctx, `INSERT INTO playback_sources(source_type,source_url_encrypted,source_host,active,validation_status,priority) VALUES($1,$2,$3,TRUE,'PENDING',0) RETURNING id::text`, item.Type, encryptedURL, parsed.Hostname()).Scan(&sourceID); err != nil {
 			return fmt.Errorf("create playback source: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE `+table+` SET playback_source_id=$2,published=FALSE,updated_at=now() WHERE id=$1`, entityID, sourceID); err != nil {
+		if _, err := tx.Exec(ctx, playbackSourceContentUpdateSQL(table, true), entityID, sourceID); err != nil {
 			return fmt.Errorf("attach playback source: %w", err)
 		}
 	} else {
 		if _, err := tx.Exec(ctx, `UPDATE playback_sources SET source_type=$2,source_url_encrypted=$3,source_host=$4,active=$5,validation_status='PENDING',validation_http_status=NULL,validation_latency_ms=NULL,last_validated_at=NULL,updated_at=now() WHERE id=$1`, item.ID, item.Type, encryptedURL, parsed.Hostname(), item.Enabled); err != nil {
 			return fmt.Errorf("replace playback source: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE `+table+` SET published=FALSE,updated_at=now() WHERE id=$1`, entityID); err != nil {
+		if _, err := tx.Exec(ctx, playbackSourceContentUpdateSQL(table, false), entityID); err != nil {
 			return fmt.Errorf("unpublish content after source replacement: %w", err)
 		}
 	}
