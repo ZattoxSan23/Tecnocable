@@ -254,6 +254,26 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun movieExitDetailsUsesStoredProgressUntilPlayerReportsDuration() = runTest {
+        val movie = movie()
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            movieRepository = MovieResultRepository(movie),
+            progressRepository = FakeProgressRepository(
+                PlaybackProgress("profile-one", ContentType.MOVIE, movie.id, 45, 120, Instant.EPOCH, false),
+            ),
+        )
+        advanceUntilIdle()
+
+        viewModel.loadExitDetails()
+        advanceUntilIdle()
+
+        assertEquals("Continuar película", viewModel.exitDetails.value?.primaryActionLabel)
+    }
+
+    @Test
     fun missingEpisodeAndMovieAgeRatingsRemainAbsent() = runTest {
         val episodeViewModel = playerViewModel(
             channelId = "episode-one",

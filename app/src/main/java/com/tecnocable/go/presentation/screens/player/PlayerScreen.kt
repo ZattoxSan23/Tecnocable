@@ -674,7 +674,7 @@ private fun PlayerReady(
             }
             .focusable(),
     ) {
-        content.artworkUrl?.let { artworkUrl ->
+        if (player == null) content.artworkUrl?.let { artworkUrl ->
             val context = LocalContext.current
             val localDrawableId = remember(artworkUrl) {
                 context.resources.getIdentifier(artworkUrl, "drawable", context.packageName)
@@ -769,7 +769,6 @@ private fun PlayerReady(
                         viewModel.onExit { onPlayNextEpisode(episodeId) }
                     },
                     onOpenSimilar = { series -> viewModel.onExit { onOpenSeries(series.id) } },
-                    onBack = { viewModel.onExit(onBack) },
                 )
             } ?: PlayerLoading(stringResource(R.string.player_exit_loading), transparentBackground = true)
         }

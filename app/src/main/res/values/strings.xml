@@ -136,7 +136,10 @@
     <string name="player_exit_series">SERIE</string>
     <string name="player_exit_see_season">Ver temporada</string>
     <string name="player_exit_current_episode">Episodio actual</string>
+    <string name="player_exit_current_episode_details">T%1$d:E%2$d · Episodio actual</string>
     <string name="player_exit_episode_number">E%1$d</string>
+    <string name="player_exit_episode_rail_title">Episodios de %1$s</string>
+    <string name="player_exit_episode_card_description">T%1$d:E%2$d · %3$s</string>
     <string name="player_exit_season_fallback">Temporada %1$d</string>
     <string name="player_exit_similar_titles">Más títulos similares</string>
     <string name="player_metadata_series_episode">%1$s · T%2$d:E%3$d</string>
