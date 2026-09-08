@@ -34,6 +34,39 @@ func TestMediaProcessingWorkerStoresPreviewManifest(t *testing.T) {
 	}
 }
 
+func TestMediaProcessingWorkerSkipsArtworkCaptureWhenImageAlreadyExists(t *testing.T) {
+	captureCalls := 0
+	repository := &processingRepositorySpy{
+		jobs:           []MediaProcessingJob{{ID: "job-3", EntityType: "EPISODE", EntityID: "episode-1", JobType: ProcessingJobArtwork}},
+		source:         PlaybackSource{ID: "source-1", URL: "https://vod.example/episode.mp4", Type: "MP4", Enabled: true},
+		artworkPresent: true,
+	}
+	worker := NewMediaProcessingWorker(repository, processingCaptureStub{artworkURL: "/assets/new.jpg", artworkCalls: &captureCalls})
+
+	result, err := worker.RunBatch(context.Background(), 1)
+
+	if err != nil || result.Completed != 1 || captureCalls != 0 || repository.setArtworkCalls != 0 || repository.sourceReads != 0 {
+		t.Fatalf("RunBatch()=%#v,%v source=%d capture=%d writes=%d", result, err, repository.sourceReads, captureCalls, repository.setArtworkCalls)
+	}
+}
+
+func TestMediaProcessingWorkerDoesNotReplaceArtworkWrittenDuringCapture(t *testing.T) {
+	captureCalls := 0
+	stored := false
+	repository := &processingRepositorySpy{
+		jobs:               []MediaProcessingJob{{ID: "job-4", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork}},
+		source:             PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true},
+		storeArtworkResult: &stored,
+	}
+	worker := NewMediaProcessingWorker(repository, processingCaptureStub{artworkURL: "/assets/new.jpg", artworkCalls: &captureCalls})
+
+	result, err := worker.RunBatch(context.Background(), 1)
+
+	if err != nil || result.Completed != 1 || captureCalls != 1 || repository.setArtworkCalls != 1 || repository.storedArtwork {
+		t.Fatalf("RunBatch()=%#v,%v capture=%d writes=%d stored=%t", result, err, captureCalls, repository.setArtworkCalls, repository.storedArtwork)
+	}
+}
+
 func TestMediaProcessingWorkerRecordsSafeFailure(t *testing.T) {
 	repository := &processingRepositorySpy{
 		jobs:   []MediaProcessingJob{{ID: "job-3", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork}},
@@ -47,20 +80,29 @@ func TestMediaProcessingWorkerRecordsSafeFailure(t *testing.T) {
 }
 
 type processingRepositorySpy struct {
-	jobs       []MediaProcessingJob
-	source     PlaybackSource
-	progress   []int
-	completed  string
-	failed     string
-	artworkURL string
-	preview    PreviewThumbnails
+	jobs               []MediaProcessingJob
+	source             PlaybackSource
+	progress           []int
+	completed          string
+	failed             string
+	artworkURL         string
+	preview            PreviewThumbnails
+	artworkPresent     bool
+	storeArtworkResult *bool
+	setArtworkCalls    int
+	storedArtwork      bool
+	sourceReads        int
 }
 
 func (spy *processingRepositorySpy) ClaimMediaProcessing(context.Context, int) ([]MediaProcessingJob, error) {
 	return spy.jobs, nil
 }
 func (spy *processingRepositorySpy) GetPlaybackSource(context.Context, string, string) (PlaybackSource, error) {
+	spy.sourceReads++
 	return spy.source, nil
+}
+func (spy *processingRepositorySpy) ArtworkPresence(context.Context, string, string) (bool, error) {
+	return spy.artworkPresent, nil
 }
 func (spy *processingRepositorySpy) UpdateMediaProcessingProgress(_ context.Context, _ string, percent int, _ string) error {
 	spy.progress = append(spy.progress, percent)
@@ -74,9 +116,11 @@ func (spy *processingRepositorySpy) FailMediaProcessing(_ context.Context, _ str
 	spy.failed = safeError
 	return nil
 }
-func (spy *processingRepositorySpy) UpdateArtworkURL(_ context.Context, _, _, artworkURL string) error {
+func (spy *processingRepositorySpy) SetArtworkIfMissing(_ context.Context, _, _, artworkURL string) (bool, error) {
+	spy.setArtworkCalls++
 	spy.artworkURL = artworkURL
-	return nil
+	spy.storedArtwork = spy.storeArtworkResult == nil || *spy.storeArtworkResult
+	return spy.storedArtwork, nil
 }
 func (spy *processingRepositorySpy) SavePreviewThumbnails(_ context.Context, _, _ string, preview PreviewThumbnails) error {
 	spy.preview = preview
@@ -84,12 +128,16 @@ func (spy *processingRepositorySpy) SavePreviewThumbnails(_ context.Context, _, 
 }
 
 type processingCaptureStub struct {
-	artworkURL string
-	preview    PreviewThumbnails
-	err        error
+	artworkURL   string
+	preview      PreviewThumbnails
+	err          error
+	artworkCalls *int
 }
 
 func (stub processingCaptureStub) CaptureArtwork(context.Context, string, string, PlaybackSource, ProcessingProgress) (string, error) {
+	if stub.artworkCalls != nil {
+		*stub.artworkCalls++
+	}
 	return stub.artworkURL, stub.err
 }
 func (stub processingCaptureStub) CapturePreviewWithProgress(context.Context, string, string, PlaybackSource, ProcessingProgress) (PreviewThumbnails, error) {

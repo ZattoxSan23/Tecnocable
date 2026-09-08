@@ -263,6 +263,7 @@ type Repository interface {
 	PlaybackSourceStatus(ctx context.Context, entityType, entityID string) (string, error)
 	UpdatePlaybackSourceValidation(ctx context.Context, sourceID string, result SourceValidation) error
 	ReplacePlaybackSource(ctx context.Context, entityType, entityID string, source PlaybackSource) error
+	ArtworkPresence(ctx context.Context, entityType, entityID string) (bool, error)
 	UpdateArtworkURL(ctx context.Context, entityType, entityID, artworkURL string) error
 	SavePreviewThumbnails(ctx context.Context, entityType, entityID string, preview PreviewThumbnails) error
 	QueueMediaProcessing(ctx context.Context, entityType, entityID string, jobTypes ...string) error
@@ -566,7 +567,7 @@ func (service Service) ValidateSource(ctx context.Context, actor Actor, entityTy
 		return SourceValidation{}, err
 	}
 	if result.Status == "VALID" && (strings.EqualFold(entityType, "MOVIE") || strings.EqualFold(entityType, "EPISODE")) {
-		if err := service.repository.QueueMediaProcessing(ctx, strings.ToUpper(entityType), entityID, ProcessingJobArtwork, ProcessingJobScrubPreview); err != nil {
+		if _, err := service.queuePreparation(ctx, strings.ToUpper(entityType), entityID); err != nil {
 			return SourceValidation{}, err
 		}
 	}
@@ -602,13 +603,32 @@ func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, en
 	if status != "VALID" {
 		return ErrSourceNotValid
 	}
-	if err := service.repository.QueueMediaProcessing(ctx, entityType, entityID, ProcessingJobArtwork, ProcessingJobScrubPreview); err != nil {
+	if _, err := service.queuePreparation(ctx, entityType, entityID); err != nil {
 		return err
 	}
 	if entityType == "EPISODE" {
 		_ = service.repository.QueueIntroDetectionForEpisode(ctx, entityID)
 	}
 	return service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MEDIA_PROCESSING_QUEUED", EntityType: entityType, EntityID: entityID, Metadata: map[string]any{}, RequestID: actor.RequestID})
+}
+
+func preparationJobs(hasArtwork bool) []string {
+	if hasArtwork {
+		return []string{ProcessingJobScrubPreview}
+	}
+	return []string{ProcessingJobArtwork, ProcessingJobScrubPreview}
+}
+
+func (service Service) queuePreparation(ctx context.Context, entityType, entityID string) (MediaProcessingQueueResult, error) {
+	hasArtwork, err := service.repository.ArtworkPresence(ctx, entityType, entityID)
+	if err != nil {
+		return MediaProcessingQueueResult{}, err
+	}
+	jobTypes := preparationJobs(hasArtwork)
+	if err := service.repository.QueueMediaProcessing(ctx, entityType, entityID, jobTypes...); err != nil {
+		return MediaProcessingQueueResult{}, err
+	}
+	return MediaProcessingQueueResult{QueuedJobTypes: jobTypes, ArtworkPreserved: hasArtwork}, nil
 }
 
 func NewService(repository Repository, metadata MetadataProvider, policies ...SourcePolicy) Service {

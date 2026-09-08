@@ -33,6 +33,11 @@ type MediaProcessingJob struct {
 	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
+type MediaProcessingQueueResult struct {
+	QueuedJobTypes   []string `json:"queued_job_types"`
+	ArtworkPreserved bool     `json:"artwork_preserved"`
+}
+
 type ProcessingProgress func(percent int, stage string)
 
 type MediaProcessor interface {
@@ -43,10 +48,11 @@ type MediaProcessor interface {
 type MediaProcessingRepository interface {
 	ClaimMediaProcessing(context.Context, int) ([]MediaProcessingJob, error)
 	GetPlaybackSource(context.Context, string, string) (PlaybackSource, error)
+	ArtworkPresence(context.Context, string, string) (bool, error)
 	UpdateMediaProcessingProgress(context.Context, string, int, string) error
 	CompleteMediaProcessing(context.Context, string) error
 	FailMediaProcessing(context.Context, string, string) error
-	UpdateArtworkURL(context.Context, string, string, string) error
+	SetArtworkIfMissing(context.Context, string, string, string) (bool, error)
 	SavePreviewThumbnails(context.Context, string, string, PreviewThumbnails) error
 }
 
@@ -92,10 +98,6 @@ func (worker MediaProcessingWorker) RunBatch(ctx context.Context, limit int) (Me
 }
 
 func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessingJob) error {
-	source, err := worker.repository.GetPlaybackSource(ctx, job.EntityType, job.EntityID)
-	if err != nil {
-		return err
-	}
 	report := func(percent int, stage string) {
 		if percent < 0 {
 			percent = 0
@@ -107,14 +109,30 @@ func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessing
 	report(2, "PREPARING")
 	switch job.JobType {
 	case ProcessingJobArtwork:
+		hasArtwork, err := worker.repository.ArtworkPresence(ctx, job.EntityType, job.EntityID)
+		if err != nil {
+			return err
+		}
+		if hasArtwork {
+			report(99, "ARTWORK_PRESERVED")
+			break
+		}
+		source, err := worker.repository.GetPlaybackSource(ctx, job.EntityType, job.EntityID)
+		if err != nil {
+			return err
+		}
 		artworkURL, err := worker.processor.CaptureArtwork(ctx, job.EntityType, job.EntityID, source, report)
 		if err != nil {
 			return err
 		}
-		if err := worker.repository.UpdateArtworkURL(ctx, job.EntityType, job.EntityID, artworkURL); err != nil {
+		if _, err := worker.repository.SetArtworkIfMissing(ctx, job.EntityType, job.EntityID, artworkURL); err != nil {
 			return err
 		}
 	case ProcessingJobScrubPreview:
+		source, err := worker.repository.GetPlaybackSource(ctx, job.EntityType, job.EntityID)
+		if err != nil {
+			return err
+		}
 		preview, err := worker.processor.CapturePreviewWithProgress(ctx, job.EntityType, job.EntityID, source, report)
 		if err != nil {
 			return err

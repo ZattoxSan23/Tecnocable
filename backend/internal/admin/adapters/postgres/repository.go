@@ -700,6 +700,58 @@ func (repository Repository) ReplacePlaybackSource(ctx context.Context, entityTy
 	return tx.Commit(ctx)
 }
 
+func (repository Repository) ArtworkPresence(ctx context.Context, entityType, entityID string) (bool, error) {
+	var query string
+	switch entityType {
+	case "MOVIE":
+		query = `SELECT EXISTS(SELECT 1 FROM movies WHERE id=$1 AND COALESCE(NULLIF(BTRIM(artwork_url),''),NULLIF(BTRIM(poster_url),'')) IS NOT NULL)`
+	case "EPISODE":
+		query = `SELECT EXISTS(SELECT 1 FROM episodes WHERE id=$1 AND COALESCE(NULLIF(BTRIM(artwork_url),''),NULLIF(BTRIM(thumbnail_url),'')) IS NOT NULL)`
+	default:
+		return false, errors.New("unsupported artwork entity")
+	}
+	var present bool
+	if err := repository.database.QueryRow(ctx, query, entityID).Scan(&present); err != nil {
+		return false, fmt.Errorf("check artwork presence: %w", err)
+	}
+	return present, nil
+}
+
+func (repository Repository) SetArtworkIfMissing(ctx context.Context, entityType, entityID, artworkURL string) (bool, error) {
+	switch entityType {
+	case "MOVIE":
+		tag, err := repository.database.Exec(ctx, `
+			UPDATE movies SET artwork_url=$2,updated_at=now()
+			WHERE id=$1
+			  AND COALESCE(NULLIF(BTRIM(artwork_url),''),NULLIF(BTRIM(poster_url),'')) IS NULL`, entityID, artworkURL)
+		if err != nil {
+			return false, fmt.Errorf("set missing artwork URL: %w", err)
+		}
+		return tag.RowsAffected() == 1, nil
+	case "EPISODE":
+		tag, err := repository.database.Exec(ctx, `
+			UPDATE episodes SET artwork_url=$2,thumbnail_url=$2
+			WHERE id=$1
+			  AND COALESCE(NULLIF(BTRIM(artwork_url),''),NULLIF(BTRIM(thumbnail_url),'')) IS NULL`, entityID, artworkURL)
+		if err != nil {
+			return false, fmt.Errorf("set missing artwork URL: %w", err)
+		}
+		stored := tag.RowsAffected() == 1
+		if !stored {
+			return false, nil
+		}
+		if _, err := repository.database.Exec(ctx, `
+			UPDATE series SET backdrop_url=$2,updated_at=now()
+			WHERE (backdrop_url IS NULL OR BTRIM(backdrop_url)='')
+			  AND id=(SELECT sn.series_id FROM episodes e JOIN seasons sn ON sn.id=e.season_id WHERE e.id=$1)`, entityID, artworkURL); err != nil {
+			return false, fmt.Errorf("fill series backdrop: %w", err)
+		}
+		return true, nil
+	default:
+		return false, errors.New("unsupported artwork entity")
+	}
+}
+
 func (repository Repository) UpdateArtworkURL(ctx context.Context, entityType, entityID, artworkURL string) error {
 	table := map[string]string{"MOVIE": "movies", "CHANNEL": "channels", "EPISODE": "episodes"}[entityType]
 	if table == "" {

@@ -121,6 +121,21 @@ func TestValidateMovieSourceRecordsValidResult(t *testing.T) {
 	}
 }
 
+func TestValidateEpisodeSourceWithMetadataImageQueuesOnlyScrubPreview(t *testing.T) {
+	repository := &repositorySpy{
+		source:         PlaybackSource{ID: "source-1", URL: "https://vod.example/episode.mp4", Type: "MP4", Enabled: true},
+		artworkPresent: true,
+	}
+	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "VALID"}})
+
+	if _, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "EPISODE", "episode-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedProcessing) != 1 || repository.queuedProcessing[0] != ProcessingJobScrubPreview {
+		t.Fatalf("queued processing=%v, want scrub preview only", repository.queuedProcessing)
+	}
+}
+
 func TestInvalidSourceDoesNotQueueMediaProcessing(t *testing.T) {
 	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}}
 	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "INVALID", HTTPStatus: 404}})
@@ -149,6 +164,18 @@ func TestListAndRetryMediaProcessingRequireCatalogPermission(t *testing.T) {
 	}
 	if _, err := service.ListMediaProcessing(context.Background(), Actor{Role: domain.RoleSupport}, "MOVIE", "movie-1"); err != ErrForbidden {
 		t.Fatalf("support list error=%v", err)
+	}
+}
+
+func TestRetryMediaProcessingPreservesExistingMovieArtwork(t *testing.T) {
+	repository := &repositorySpy{sourceStatus: "VALID", artworkPresent: true}
+	service := NewService(repository, metadataStub{})
+
+	if err := service.RetryMediaProcessing(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedProcessing) != 1 || repository.queuedProcessing[0] != ProcessingJobScrubPreview {
+		t.Fatalf("queued processing=%v, want scrub preview only", repository.queuedProcessing)
 	}
 }
 
@@ -406,6 +433,7 @@ type repositorySpy struct {
 	queuedIntroSeason string
 	queuedProcessing  []string
 	processingJobs    []MediaProcessingJob
+	artworkPresent    bool
 }
 
 func (spy *repositorySpy) QueueIntroDetection(_ context.Context, seasonID string) error {
@@ -428,6 +456,9 @@ func (spy *repositorySpy) ListMediaProcessing(context.Context, string, string) (
 
 func (spy *repositorySpy) GetPlaybackSource(context.Context, string, string) (PlaybackSource, error) {
 	return spy.source, nil
+}
+func (spy *repositorySpy) ArtworkPresence(context.Context, string, string) (bool, error) {
+	return spy.artworkPresent, nil
 }
 func (spy *repositorySpy) PlaybackSourceStatus(context.Context, string, string) (string, error) {
 	return spy.sourceStatus, nil
