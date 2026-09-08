@@ -1,0 +1,11 @@
+package com.tecnocable.go.data.remote.tv
+
+import com.tecnocable.go.core.result.AppError
+import com.tecnocable.go.core.result.AppResult
+import com.tecnocable.go.domain.model.ParentalGrant
+import com.tecnocable.go.domain.repository.ParentalRepository
+import javax.inject.Inject
+
+class UnavailableParentalRepository @Inject constructor() : ParentalRepository {
+    override suspend fun validatePin(profileId: String, pin: String): AppResult<ParentalGrant> = AppResult.Failure(AppError.PlaybackFailed)
+}

@@ -1,0 +1,882 @@
+openapi: 3.1.0
+info:
+  title: Tecnocable GO API
+  version: 1.0.0
+  description: API independiente de plataforma para clientes Tecnocable GO.
+servers:
+  - url: /v1
+security:
+  - bearerAuth: []
+paths:
+  /auth/login:
+    post:
+      security: []
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Sesión creada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/device/authorizations:
+    post:
+      security: []
+      operationId: beginDeviceAuthorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceAuthorizationRequest'
+      responses:
+        '201':
+          description: Código temporal creado para el televisor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceAuthorization'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/device/authorizations/{user_code}/approve:
+    post:
+      security: []
+      operationId: approveDeviceAuthorization
+      parameters:
+        - name: user_code
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Z2-9]{4}-[A-Z2-9]{4}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '204':
+          description: Televisor autorizado; no entrega tokens al navegador
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '410':
+          description: Código vencido
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/device/token:
+    post:
+      security: []
+      operationId: exchangeDeviceAuthorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_code]
+              properties:
+                device_code:
+                  type: string
+                  minLength: 32
+                  maxLength: 128
+      responses:
+        '200':
+          description: Sesión entregada una sola vez al televisor autorizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '428':
+          description: Autorización aún pendiente
+        '410':
+          description: Código vencido
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/refresh:
+    post:
+      security: []
+      operationId: refreshSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+                  minLength: 32
+      responses:
+        '200':
+          description: Tokens rotados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/logout:
+    post:
+      operationId: logout
+      responses:
+        '204':
+          description: Sesión revocada
+  /me:
+    get:
+      operationId: getCurrentCustomer
+      responses:
+        '200':
+          description: Estado comercial vigente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+  /channels:
+    get:
+      operationId: listChannels
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+      responses:
+        '200':
+          description: Canales autorizados sin fuentes internas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Channel'
+  /movies:
+    get:
+      operationId: listMovies
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+      responses:
+        '200':
+          description: Películas autorizadas para el perfil.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CatalogMovie'
+  /movies/{movie_id}:
+    get:
+      operationId: getMovie
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/MovieID'
+      responses:
+        '200':
+          description: Película autorizada para el perfil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogMovie'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /series:
+    get:
+      operationId: listSeries
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+      responses:
+        '200':
+          description: Series autorizadas para el perfil.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CatalogSeries'
+  /series/{series_id}:
+    get:
+      operationId: getSeries
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/SeriesID'
+      responses:
+        '200':
+          description: Serie y temporadas autorizadas para el perfil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogSeries'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /series/{series_id}/similar:
+    get:
+      operationId: listSimilarSeries
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/SeriesID'
+      responses:
+        '200':
+          description: Series similares autorizadas para el perfil, sin incluir la serie solicitada.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 6
+                    items:
+                      $ref: '#/components/schemas/CatalogSeries'
+  /episodes/{episode_id}:
+    get:
+      operationId: getEpisode
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/EpisodeID'
+      responses:
+        '200':
+          description: Episodio autorizado para el perfil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogEpisode'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /playbacks:
+    post:
+      operationId: createPlayback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlaybackRequest'
+      responses:
+        '201':
+          description: Playback autorizado y lease reservado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackInfo'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Límite de reproducciones alcanzado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /playbacks/{playback_id}/heartbeat:
+    put:
+      operationId: heartbeatPlayback
+      parameters:
+        - $ref: '#/components/parameters/PlaybackID'
+      responses:
+        '204':
+          description: Lease renovado
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /playbacks/{playback_id}:
+    delete:
+      operationId: releasePlayback
+      parameters:
+        - $ref: '#/components/parameters/PlaybackID'
+      responses:
+        '204':
+          description: Lease liberado
+  /progress/{profile_id}/{content_type}/{content_id}:
+    get:
+      operationId: getProgress
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: profile_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: content_type
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [MOVIE, EPISODE]
+        - name: content_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Progreso de reproducción
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackProgress'
+        '204':
+          description: Sin progreso guardado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /progress:
+    post:
+      operationId: saveProgress
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveProgressRequest'
+      responses:
+        '204':
+          description: Progreso guardado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /progress/{profile_id}:
+    get:
+      operationId: listProgress
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: profile_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Lista de progreso por perfil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlaybackProgress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /profiles:
+    get:
+      operationId: listProfiles
+      responses:
+        '200':
+          description: Perfiles del cliente autenticado
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Profile'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ProfileID:
+      name: X-Profile-ID
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PlaybackID:
+      name: playback_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    MovieID:
+      name: movie_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SeriesID:
+      name: series_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EpisodeID:
+      name: episode_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Unauthorized:
+      description: Credenciales o token inválido
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: Operación no autorizada
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: Recurso inexistente
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    TooManyRequests:
+      description: Límite temporal de intentos alcanzado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    BadRequest:
+      description: Solicitud inválida
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  schemas:
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [dni, password]
+      properties:
+        dni:
+          type: string
+          pattern: '^[0-9]{8,12}$'
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+    DeviceAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [device_name, platform]
+      properties:
+        device_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        platform:
+          type: string
+          enum: [ANDROID_TV]
+    DeviceAuthorization:
+      type: object
+      required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in_seconds, interval_seconds]
+      properties:
+        device_code:
+          type: string
+          minLength: 32
+        user_code:
+          type: string
+        verification_uri:
+          type: string
+          format: uri
+        verification_uri_complete:
+          type: string
+          format: uri
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+        interval_seconds:
+          type: integer
+          minimum: 1
+    AuthSession:
+      type: object
+      required: [access_token, refresh_token, expires_in_seconds, customer, profiles]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in_seconds:
+          type: integer
+          minimum: 1
+        customer:
+          $ref: '#/components/schemas/Customer'
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Profile'
+    Customer:
+      type: object
+      required: [customer_ref, display_name, service_status, plan]
+      properties:
+        customer_ref:
+          type: string
+        display_name:
+          type: string
+        service_status:
+          type: string
+          enum: [ACTIVE, SUSPENDED, CANCELLED]
+        plan:
+          type: object
+          required: [code, name, max_concurrent_streams]
+          properties:
+            code:
+              type: string
+            name:
+              type: string
+            max_concurrent_streams:
+              type: integer
+              minimum: 1
+    Profile:
+      type: object
+      required: [id, name, type, avatar_url, principal]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          type: string
+          enum: [ADULT, KIDS]
+        avatar_url:
+          type: [string, 'null']
+          format: uri
+        principal:
+          type: boolean
+    Channel:
+      type: object
+      required: [id, name, slug, category, age_rating, adult, featured]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        category:
+          type: object
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+        logo_url:
+          type: [string, 'null']
+          format: uri
+        age_rating:
+          type: string
+        adult:
+          type: boolean
+        featured:
+          type: boolean
+    CatalogMovie:
+      type: object
+      required: [id, title, age_rating, genres, cast, featured, content_advisories]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        age_rating:
+          type: string
+        genres:
+          type: array
+          items: { type: string }
+        cast:
+          type: array
+          items: { type: string }
+        content_advisories:
+          type: array
+          description: Avisos de contenido; una lista vacía indica que no hay avisos declarados.
+          items: { type: string }
+        video_presentation:
+          oneOf:
+            - $ref: '#/components/schemas/VideoPresentation'
+            - type: 'null'
+        featured:
+          type: boolean
+    CatalogSeries:
+      type: object
+      required: [id, title, age_rating, genres, cast, featured, content_advisories]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        age_rating:
+          type: string
+        genres:
+          type: array
+          items: { type: string }
+        cast:
+          type: array
+          items: { type: string }
+        content_advisories:
+          type: array
+          description: Avisos aplicables a la serie y usados como fallback por los episodios sin avisos propios.
+          items: { type: string }
+        video_presentation:
+          oneOf:
+            - $ref: '#/components/schemas/VideoPresentation'
+            - type: 'null'
+        featured:
+          type: boolean
+        seasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogSeason'
+    CatalogSeason:
+      type: object
+      required: [id, season_number, episodes]
+      properties:
+        id:
+          type: string
+          format: uuid
+        season_number:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+        episodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogEpisode'
+    CatalogEpisode:
+      type: object
+      required: [id, series_id, series_title, season_number, episode_number, title, playable, content_advisories]
+      properties:
+        id:
+          type: string
+          format: uuid
+        series_id:
+          type: string
+          format: uuid
+        series_title:
+          type: string
+        season_number:
+          type: integer
+          minimum: 0
+        episode_number:
+          type: integer
+          minimum: 0
+        title:
+          type: string
+        playable:
+          type: boolean
+        content_advisories:
+          type: array
+          items: { type: string }
+        video_presentation:
+          oneOf:
+            - $ref: '#/components/schemas/VideoPresentation'
+            - type: 'null'
+    CreatePlaybackRequest:
+      type: object
+      additionalProperties: false
+      required: [profile_id, content]
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+        content:
+          type: object
+          required: [type, id]
+          properties:
+            type:
+              type: string
+              enum: [CHANNEL, MOVIE, EPISODE]
+            id:
+              type: string
+              format: uuid
+        parental_grant:
+          type: [string, 'null']
+    PlaybackInfo:
+      type: object
+      required: [playback_id, url, protocol, expires_at, heartbeat_interval_seconds]
+      properties:
+        playback_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        protocol:
+          type: string
+          enum: [HLS, MP4]
+        expires_at:
+          type: string
+          format: date-time
+        heartbeat_interval_seconds:
+          type: integer
+          minimum: 1
+        preview_thumbnails:
+          oneOf:
+            - $ref: '#/components/schemas/PreviewThumbnails'
+            - type: 'null'
+        video_presentation:
+          oneOf:
+            - $ref: '#/components/schemas/VideoPresentation'
+            - type: 'null'
+        subtitle_tracks:
+          type: array
+          description: Pistas externas habilitadas para este contenido. Si no existen, se omite el campo.
+          items:
+            $ref: '#/components/schemas/SubtitleTrack'
+    VideoPresentation:
+      description: Capacidad opcional declarada por catálogo o por la sesión de playback.
+      type: object
+      properties:
+        resolution:
+          type: [string, 'null']
+          examples: [4K]
+        dynamic_range:
+          type: [string, 'null']
+          examples: [Dolby Vision]
+    PreviewThumbnails:
+      type: object
+      required: [vtt_url, interval_seconds, tile_width, tile_height]
+      properties:
+        vtt_url:
+          type: string
+          format: uri-reference
+        interval_seconds:
+          type: integer
+          minimum: 1
+        tile_width:
+          type: integer
+          minimum: 1
+        tile_height:
+          type: integer
+          minimum: 1
+    SubtitleTrack:
+      type: object
+      required: [id, label, url, mime_type, default, forced]
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+          examples: [Español (Latinoamérica)]
+        language:
+          type: [string, 'null']
+          examples: [es-419]
+        url:
+          type: string
+          format: uri
+        mime_type:
+          type: string
+          enum: [text/vtt, application/ttml+xml]
+        default:
+          type: boolean
+        forced:
+          type: boolean
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: [string, 'null']
+    SaveProgressRequest:
+      type: object
+      additionalProperties: false
+      required: [profile_id, content_type, content_id, position_seconds, duration_seconds]
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+        content_type:
+          type: string
+          enum: [MOVIE, EPISODE]
+        content_id:
+          type: string
+          format: uuid
+        position_seconds:
+          type: integer
+          minimum: 0
+        duration_seconds:
+          type: integer
+          minimum: 1
+    PlaybackProgress:
+      type: object
+      required: [profile_id, content_type, content_id, position_seconds, duration_seconds, updated_at, completed, progress_pct]
+      properties:
+        profile_id:
+          type: string
+          format: uuid
+        content_type:
+          type: string
+          enum: [MOVIE, EPISODE]
+        content_id:
+          type: string
+          format: uuid
+        position_seconds:
+          type: integer
+          minimum: 0
+        duration_seconds:
+          type: integer
+          minimum: 1
+        updated_at:
+          type: string
+          format: date-time
+        completed:
+          type: boolean
+        progress_pct:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1

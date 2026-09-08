@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import com.tecnocable.go.presentation.screens.player.PlayerScreen
+import com.tecnocable.go.presentation.screens.player.PlayerContent
 import com.tecnocable.go.presentation.screens.player.PlayerUiMessage
 import com.tecnocable.go.presentation.screens.player.PlayerUiState
 import com.tecnocable.go.presentation.theme.TecnocableTheme
@@ -46,4 +47,34 @@ class PlayerScreenTest {
             .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
         composeRule.runOnIdle { assertEquals(1, retries) }
     }
+
+    @Test
+    fun parentalUnlockShowsMaskedPinControlsAndInvalidFeedback() {
+        composeRule.setContent {
+            TecnocableTheme {
+                PlayerScreen(
+                    uiState = PlayerUiState.ParentalUnlock(channel(), invalidPin = true),
+                    onRetry = {},
+                    onSubmitParentalPin = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Contenido protegido").assertIsDisplayed()
+        composeRule.onNodeWithTag("parental-pin").assertIsDisplayed()
+        composeRule.onNodeWithText("El PIN no es correcto.").assertIsDisplayed()
+        composeRule.onNodeWithTag("parental-submit").assertIsDisplayed()
+    }
+
+    private fun channel() = PlayerContent(
+        id = "adult-one",
+        title = "Canal Adulto",
+        description = null,
+        ageRating = "+18",
+        rating = 8.2,
+        artworkUrl = null,
+        logoUrl = "channel_logo_placeholder",
+        currentProgram = null,
+        isLive = true,
+    )
 }

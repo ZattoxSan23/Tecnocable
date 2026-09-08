@@ -11,4 +11,8 @@ class RequestPlaybackUseCase(private val playbackRepository: PlaybackRepository)
 
     suspend operator fun invoke(content: PlayableContent, profileId: String): AppResult<PlaybackInfo> =
         execute(content, profileId)
+
+    suspend fun heartbeat(playbackId: String) = playbackRepository.heartbeat(playbackId)
+
+    suspend fun release(playbackId: String) = playbackRepository.release(playbackId)
 }

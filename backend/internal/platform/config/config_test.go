@@ -1,0 +1,87 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDemoCatalogIsDisabledByDefault(t *testing.T) {
+	t.Setenv("APP_ENV", EnvironmentDevelopment)
+	t.Setenv("SEED_DEMO_CATALOG", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SeedDemoCatalog {
+		t.Fatal("demo catalog must require explicit opt-in")
+	}
+}
+
+func TestDevelopmentPlaybackSourceAlias(t *testing.T) {
+	t.Setenv("DEV_PLAYBACK_SOURCE_ALIAS", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DevelopmentPlaybackSourceAlias != "host.docker.internal" {
+		t.Fatalf("default alias = %q", cfg.DevelopmentPlaybackSourceAlias)
+	}
+
+	t.Setenv("DEV_PLAYBACK_SOURCE_ALIAS", "local-media")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DevelopmentPlaybackSourceAlias != "local-media" {
+		t.Fatalf("configured alias = %q", cfg.DevelopmentPlaybackSourceAlias)
+	}
+}
+
+func TestThumbnailWorkerDefaults(t *testing.T) {
+	for _, name := range []string{"THUMBNAIL_WORKER_TICK", "THUMBNAIL_CAPTURE_TIMEOUT", "PREVIEW_CAPTURE_TIMEOUT", "THUMBNAIL_RETRY_DELAY", "THUMBNAIL_FAILURE_BACKOFF", "THUMBNAIL_GLOBAL_PAUSE", "THUMBNAIL_BATCH_SIZE", "THUMBNAIL_CONCURRENCY", "THUMBNAIL_FAILURE_THRESHOLD", "MEDIA_PROCESSING_WORKER_ENABLED", "MEDIA_PROCESSING_WORKER_TICK", "MEDIA_PROCESSING_BATCH_SIZE"} {
+		t.Setenv(name, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ThumbnailWorkerTick.String() != "1m0s" || cfg.ThumbnailCaptureTimeout.String() != "25s" || cfg.PreviewCaptureTimeout.String() != "30m0s" || cfg.ThumbnailBatchSize != 5 || cfg.ThumbnailConcurrency != 2 || cfg.ThumbnailFailureThreshold != 3 {
+		t.Fatalf("unexpected thumbnail defaults: %#v", cfg)
+	}
+	if !cfg.MediaProcessingWorkerEnabled || cfg.MediaProcessingWorkerTick != 2*time.Second || cfg.MediaProcessingBatchSize != 2 {
+		t.Fatalf("unexpected media processing defaults: %#v", cfg)
+	}
+}
+
+func TestDeviceAuthorizationDefaults(t *testing.T) {
+	t.Setenv("APP_ENV", EnvironmentDevelopment)
+	t.Setenv("DEVICE_AUTH_ENABLED", "")
+	t.Setenv("DEVICE_AUTH_VERIFICATION_URL", "")
+	t.Setenv("DEVICE_AUTH_TTL", "")
+	t.Setenv("DEVICE_AUTH_POLL_INTERVAL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DeviceAuthEnabled || cfg.DeviceAuthTTL != 10*time.Minute || cfg.DeviceAuthPollInterval != 3*time.Second {
+		t.Fatalf("unexpected device auth defaults: %#v", cfg)
+	}
+}
+
+func TestProductionDeviceAuthorizationRequiresHTTPSVerificationURL(t *testing.T) {
+	t.Setenv("APP_ENV", EnvironmentProduction)
+	t.Setenv("CUSTOMER_PROVIDER", CustomerProviderPHP)
+	t.Setenv("PHP_CUSTOMER_BASE_URL", "https://php.tecnocable.pe")
+	t.Setenv("TOKEN_SIGNING_SECRET", "production-token-secret")
+	t.Setenv("PLAYBACK_SOURCE_ENCRYPTION_SECRET", "production-playback-secret")
+	t.Setenv("DEVICE_AUTH_ENABLED", "true")
+	t.Setenv("DEVICE_AUTH_VERIFICATION_URL", "http://go.tecnocable.pe/activate")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "DEVICE_AUTH_VERIFICATION_URL") {
+		t.Fatalf("Load() error = %v, want secure verification URL error", err)
+	}
+}

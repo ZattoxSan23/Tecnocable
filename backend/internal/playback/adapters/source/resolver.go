@@ -1,0 +1,72 @@
+package source
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"tecnocable-go/backend/internal/playback/domain"
+)
+
+type FixedURLResolver struct {
+	database *pgxpool.Pool
+	cipher   Cipher
+	policy   URLPolicy
+}
+
+type URLPolicy struct {
+	AllowHTTPHosts   []string
+	AllowPrivateHTTP bool
+}
+
+func (policy URLPolicy) Allows(rawURL string) bool {
+	parsed, err := url.ParseRequestURI(rawURL)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Scheme == "https" {
+		return true
+	}
+	if parsed.Scheme != "http" {
+		return false
+	}
+	host := parsed.Hostname()
+	for _, allowed := range policy.AllowHTTPHosts {
+		if strings.EqualFold(strings.TrimSpace(allowed), host) {
+			return true
+		}
+	}
+	if policy.AllowPrivateHTTP {
+		if ip := net.ParseIP(host); ip != nil && ip.IsPrivate() && !ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
+func NewFixedURLResolver(database *pgxpool.Pool, cipher Cipher, policies ...URLPolicy) FixedURLResolver {
+	resolver := FixedURLResolver{database: database, cipher: cipher}
+	if len(policies) > 0 {
+		resolver.policy = policies[0]
+	}
+	return resolver
+}
+
+func (resolver FixedURLResolver) Resolve(ctx context.Context, sourceID string) (domain.ResolvedURL, error) {
+	var encrypted []byte
+	var protocol string
+	if err := resolver.database.QueryRow(ctx, `SELECT source_url_encrypted, source_type FROM playback_sources WHERE id = $1 AND active = TRUE AND validation_status = 'VALID'`, sourceID).Scan(&encrypted, &protocol); err != nil {
+		return domain.ResolvedURL{}, fmt.Errorf("load playback source: %w", err)
+	}
+	playbackURL, err := resolver.cipher.Decrypt(encrypted)
+	if err != nil {
+		return domain.ResolvedURL{}, err
+	}
+	if !resolver.policy.Allows(playbackURL) {
+		return domain.ResolvedURL{}, fmt.Errorf("playback source URL is not allowed")
+	}
+	return domain.ResolvedURL{URL: playbackURL, Protocol: protocol}, nil
+}

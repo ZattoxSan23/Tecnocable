@@ -1,0 +1,65 @@
+-- +goose Up
+UPDATE admin_users SET role = CASE role WHEN 'ADMIN' THEN 'SUPER_ADMIN' WHEN 'EDITOR' THEN 'CONTENT_MANAGER' ELSE role END;
+ALTER TABLE admin_users DROP CONSTRAINT IF EXISTS admin_users_role_check;
+ALTER TABLE admin_users ADD CONSTRAINT admin_users_role_check CHECK (role IN ('SUPER_ADMIN', 'CONTENT_MANAGER', 'SUPPORT'));
+ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+ALTER TABLE playback_sources ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_id TEXT UNIQUE;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS original_title TEXT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS trailer_url TEXT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS poster_url TEXT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS backdrop_url TEXT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_rating NUMERIC(3,1);
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_vote_count BIGINT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS imdb_last_synced_at TIMESTAMPTZ;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS intro_start_seconds BIGINT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS intro_end_seconds BIGINT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS credits_start_seconds BIGINT;
+
+ALTER TABLE series ADD COLUMN IF NOT EXISTS imdb_id TEXT UNIQUE;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS original_title TEXT;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS trailer_url TEXT;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS poster_url TEXT;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS backdrop_url TEXT;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS imdb_rating NUMERIC(3,1);
+ALTER TABLE series ADD COLUMN IF NOT EXISTS imdb_vote_count BIGINT;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS imdb_last_synced_at TIMESTAMPTZ;
+ALTER TABLE series ADD COLUMN IF NOT EXISTS director TEXT;
+
+ALTER TABLE episodes ADD COLUMN IF NOT EXISTS thumbnail_url TEXT;
+ALTER TABLE episodes ADD COLUMN IF NOT EXISTS intro_start_seconds BIGINT;
+ALTER TABLE episodes ADD COLUMN IF NOT EXISTS intro_end_seconds BIGINT;
+ALTER TABLE episodes ADD COLUMN IF NOT EXISTS credits_start_seconds BIGINT;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS logo_url TEXT;
+
+-- +goose Down
+ALTER TABLE channels DROP COLUMN IF EXISTS logo_url;
+ALTER TABLE episodes DROP COLUMN IF EXISTS credits_start_seconds;
+ALTER TABLE episodes DROP COLUMN IF EXISTS intro_end_seconds;
+ALTER TABLE episodes DROP COLUMN IF EXISTS intro_start_seconds;
+ALTER TABLE episodes DROP COLUMN IF EXISTS thumbnail_url;
+ALTER TABLE series DROP COLUMN IF EXISTS director;
+ALTER TABLE series DROP COLUMN IF EXISTS imdb_last_synced_at;
+ALTER TABLE series DROP COLUMN IF EXISTS imdb_vote_count;
+ALTER TABLE series DROP COLUMN IF EXISTS imdb_rating;
+ALTER TABLE series DROP COLUMN IF EXISTS backdrop_url;
+ALTER TABLE series DROP COLUMN IF EXISTS poster_url;
+ALTER TABLE series DROP COLUMN IF EXISTS trailer_url;
+ALTER TABLE series DROP COLUMN IF EXISTS original_title;
+ALTER TABLE series DROP COLUMN IF EXISTS imdb_id;
+ALTER TABLE movies DROP COLUMN IF EXISTS credits_start_seconds;
+ALTER TABLE movies DROP COLUMN IF EXISTS intro_end_seconds;
+ALTER TABLE movies DROP COLUMN IF EXISTS intro_start_seconds;
+ALTER TABLE movies DROP COLUMN IF EXISTS imdb_last_synced_at;
+ALTER TABLE movies DROP COLUMN IF EXISTS imdb_vote_count;
+ALTER TABLE movies DROP COLUMN IF EXISTS imdb_rating;
+ALTER TABLE movies DROP COLUMN IF EXISTS backdrop_url;
+ALTER TABLE movies DROP COLUMN IF EXISTS poster_url;
+ALTER TABLE movies DROP COLUMN IF EXISTS trailer_url;
+ALTER TABLE movies DROP COLUMN IF EXISTS original_title;
+ALTER TABLE movies DROP COLUMN IF EXISTS imdb_id;
+ALTER TABLE playback_sources DROP COLUMN IF EXISTS priority;
+ALTER TABLE admin_users DROP COLUMN IF EXISTS updated_at;
+ALTER TABLE admin_users DROP CONSTRAINT IF EXISTS admin_users_role_check;
+ALTER TABLE admin_users ADD CONSTRAINT admin_users_role_check CHECK (role IN ('ADMIN', 'EDITOR'));

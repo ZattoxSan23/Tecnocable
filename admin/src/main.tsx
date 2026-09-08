@@ -1,0 +1,3643 @@
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import "./styles.css";
+import "./logo.css";
+import { ConfirmDialog, PreviewDialog } from "./components/Dialogs";
+import type { PreviewSource } from "./components/Dialogs";
+
+const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/v1";
+type MetadataMovie = {
+  provider: string;
+  provider_id: string;
+  imdb_id?: string;
+  title: string;
+  original_title?: string;
+  description: string;
+  year: number;
+  runtime_minutes: number;
+  age_rating?: string;
+  genres: string[];
+  cast?: string[];
+  director?: string;
+  poster_url?: string;
+  backdrop_url?: string;
+  provider_rating?: number;
+  provider_vote_count?: number;
+};
+type Session = { token: string; username: string; role: string };
+
+async function request<T>(
+  path: string,
+  session?: Session,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await fetch(`${apiBase}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
+      ...init?.headers,
+    },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error?.message ?? "No se pudo completar la acción");
+  }
+  return response.status === 204 ? (undefined as T) : response.json();
+}
+function emulatorSourceUrl(value: string) {
+  return value
+    .replace("://localhost:8081/", "://10.0.2.2:8081/")
+    .replace("://0.0.0.0:8081/", "://10.0.2.2:8081/");
+}
+
+function App() {
+  const [session, setSession] = useState<Session | null>(() => {
+    const raw = localStorage.getItem("tcgo-admin");
+    return raw ? JSON.parse(raw) : null;
+  });
+  const [page, setPage] = useState("dashboard");
+  const logout = () => {
+    localStorage.removeItem("tcgo-admin");
+    setSession(null);
+  };
+  if (!session)
+    return (
+      <Login
+        onSession={(next) => {
+          localStorage.setItem("tcgo-admin", JSON.stringify(next));
+          setSession(next);
+        }}
+      />
+    );
+  return (
+    <>
+      <a className="skip-link" href="#main-content">
+        Ir al contenido principal
+      </a>
+      <div className="shell">
+        <aside aria-label="Navegación administrativa">
+          <div className="brand">
+            <img
+              src={`${import.meta.env.BASE_URL}tecnocable-logo.png`}
+              alt="Tecnocable"
+            />{" "}
+            <span>
+              TECNOCABLE <b>GO</b>
+              <small>ADMIN</small>
+            </span>
+          </div>
+          <Nav role={session.role} page={page} onPage={setPage} />
+          <button className="logout" onClick={logout}>
+            Cerrar sesión
+          </button>
+        </aside>
+        <main id="main-content">
+          <header>
+            <div>
+              <p className="eyebrow">OPERACIONES DE CONTENIDO</p>
+              <h1>{title(page)}</h1>
+            </div>
+            <div className="identity">
+              {session.username}
+              <span>{session.role}</span>
+            </div>
+          </header>
+          {page === "dashboard" ? (
+            <Dashboard
+              session={session}
+              onNewMovie={() => setPage("movies-new")}
+              onMovies={() => setPage("movies")}
+            />
+          ) : page === "movies-new" ? (
+            <MovieForm session={session} onDone={() => setPage("movies")} />
+          ) : page === "movies" ? (
+            <Movies
+              session={session}
+              onNewMovie={() => setPage("movies-new")}
+            />
+          ) : page === "series" ? (
+            <SeriesAdmin session={session} />
+          ) : page === "channels" ? (
+            <Channels session={session} />
+          ) : page === "categories" ? (
+            <Categories session={session} />
+          ) : page === "featured" ? (
+            <Featured session={session} />
+          ) : page === "administrators" ? (
+            <Administrators session={session} />
+          ) : (
+            <Placeholder page={page} onNewMovie={() => setPage("movies-new")} />
+          )}
+        </main>
+      </div>
+    </>
+  );
+}
+
+function Login({ onSession }: { onSession: (session: Session) => void }) {
+  const [username, setUsername] = useState("admin"),
+    [password, setPassword] = useState(""),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(false);
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+    try {
+      const result = await request<{
+        access_token: string;
+        admin: { username: string; role: string };
+      }>("/admin/auth/login", undefined, {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+      });
+      onSession({
+        token: result.access_token,
+        username: result.admin.username,
+        role: result.admin.role,
+      });
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "No se pudo iniciar sesión",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="login">
+      <form onSubmit={submit}>
+        <div className="brand">
+          <img
+            src={`${import.meta.env.BASE_URL}tecnocable-logo.png`}
+            alt="Tecnocable"
+          />{" "}
+          <span>
+            TECNOCABLE <b>GO</b>
+            <small>ADMIN</small>
+          </span>
+        </div>
+        <h1>Administración de contenido</h1>
+        <p>Gestiona catálogo, señales y metadata desde un solo lugar.</p>
+        <label>
+          Usuario
+          <input
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+          />
+        </label>
+        <label>
+          Contraseña
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+          />
+        </label>
+        {error && <div className="error">{error}</div>}
+        <button disabled={loading}>
+          {loading ? "Ingresando…" : "Ingresar"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function DeviceActivation() {
+  const initialCode = new URLSearchParams(window.location.search)
+    .get("code")
+    ?.toUpperCase() ?? "";
+  const [code, setCode] = useState(initialCode);
+  const [dni, setDni] = useState("");
+  const [password, setPassword] = useState("");
+  const [status, setStatus] = useState<"idle" | "loading" | "approved">("idle");
+  const [error, setError] = useState("");
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError("");
+    setStatus("loading");
+    try {
+      await request<void>(
+        `/auth/device/authorizations/${encodeURIComponent(code.trim().toUpperCase())}/approve`,
+        undefined,
+        { method: "POST", body: JSON.stringify({ dni, password }) },
+      );
+      setStatus("approved");
+    } catch (cause) {
+      setStatus("idle");
+      setError(cause instanceof Error ? cause.message : "No se pudo vincular el televisor");
+    }
+  };
+
+  return (
+    <main className="activation-page">
+      <section className="activation-card" aria-labelledby="activation-title">
+        <div className="activation-brand">
+          <img src={`${import.meta.env.BASE_URL}tecnocable-logo.png`} alt="Tecnocable GO" />
+        </div>
+        {status === "approved" ? (
+          <div className="activation-success" role="status">
+            <span aria-hidden="true">✓</span>
+            <h1 id="activation-title">Televisor vinculado</h1>
+            <p>Regresa a tu TV. Tecnocable GO iniciará automáticamente.</p>
+          </div>
+        ) : (
+          <>
+            <p className="eyebrow">ACTIVAR TELEVISOR</p>
+            <h1 id="activation-title">Inicia sesión desde tu celular</h1>
+            <p className="activation-help">Confirma el código que aparece en tu TV e ingresa los datos de tu cuenta.</p>
+            <form onSubmit={submit}>
+              <label>
+                Código de la TV
+                <input
+                  value={code}
+                  onChange={(event) => setCode(event.target.value.toUpperCase())}
+                  placeholder="ABCD-EFGH"
+                  autoComplete="one-time-code"
+                  maxLength={9}
+                  required
+                />
+              </label>
+              <label>
+                DNI
+                <input
+                  value={dni}
+                  onChange={(event) => setDni(event.target.value.replace(/\D/g, ""))}
+                  inputMode="numeric"
+                  autoComplete="username"
+                  minLength={8}
+                  maxLength={12}
+                  required
+                />
+              </label>
+              <label>
+                Contraseña
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="current-password"
+                  required
+                />
+              </label>
+              {error && <div className="activation-error" role="alert">{error}</div>}
+              <button disabled={status === "loading"}>
+                {status === "loading" ? "Vinculando…" : "Vincular televisor"}
+              </button>
+            </form>
+            <small>El código vence pronto y solo puede usarse una vez.</small>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function Nav({
+  role,
+  page,
+  onPage,
+}: {
+  role: string;
+  page: string;
+  onPage: (page: string) => void;
+}) {
+  const catalog = [
+    ["Películas", "movies"],
+    ["Series", "series"],
+    ["Canales", "channels"],
+    ["Categorías", "categories"],
+    ["Destacados", "featured"],
+  ];
+  const items = [
+    ["Dashboard", "dashboard"],
+    ...(role === "SUPPORT" ? [] : catalog),
+    ...(role === "SUPER_ADMIN" || role === "SUPPORT"
+      ? [["Clientes", "customers"]]
+      : []),
+    ...(role === "SUPER_ADMIN" ? [["Administración", "administrators"]] : []),
+  ];
+  return (
+    <nav aria-label="Secciones">
+      {items.map(([label, key]) => (
+        <button
+          key={key}
+          aria-current={page === key ? "page" : undefined}
+          className={page === key ? "active" : ""}
+          onClick={() => onPage(key)}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+function Dashboard({
+  session,
+  onNewMovie,
+  onMovies,
+}: {
+  session: Session;
+  onNewMovie: () => void;
+  onMovies: () => void;
+}) {
+  const [metrics, setMetrics] = useState<{
+    movies: number;
+    channels: number;
+    categories: number;
+  } | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    Promise.all([
+      request<{ items: AdminMovie[] }>("/admin/movies", session),
+      request<{ items: { active: boolean; published: boolean }[] }>(
+        "/admin/channels",
+        session,
+      ),
+      request<{ items: Category[] }>("/admin/categories", session),
+    ])
+      .then(([movies, channels, categories]) =>
+        setMetrics({
+          movies: movies.items.filter((item) => item.published).length,
+          channels: channels.items.filter(
+            (item) => item.active && item.published,
+          ).length,
+          categories: categories.items.filter((item) => item.published).length,
+        }),
+      )
+      .catch((cause) =>
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "No se pudieron cargar las métricas",
+        ),
+      );
+  }, [session]);
+  return (
+    <section className="dashboard">
+      <Metric
+        label="Películas publicadas"
+        value={metrics ? String(metrics.movies) : "…"}
+      />
+      <Metric
+        label="Canales activos"
+        value={metrics ? String(metrics.channels) : "…"}
+      />
+      <Metric
+        label="Categorías visibles"
+        value={metrics ? String(metrics.categories) : "…"}
+      />
+      <article className="notice">
+        <h2>Gestiona contenido desde aquí</h2>
+        <p>
+          Películas, canales y categorías se guardan en PostgreSQL y alimentan
+          la misma API de las TVs.
+        </p>
+        {error && <p className="error">{error}</p>}
+        <div className="actions">
+          <button className="secondary" onClick={onMovies}>
+            Ver películas
+          </button>
+          <button onClick={onNewMovie}>+ Nueva película</button>
+        </div>
+      </article>
+    </section>
+  );
+}
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <article className="metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </article>
+  );
+}
+function Status({ active, label }: { active: boolean; label: string }) {
+  return <span className={`status ${active ? "active" : ""}`}>{label}</span>;
+}
+function sourceStatusLabel(status: string) {
+  if (status === "VALID") return "Fuente lista";
+  if (status === "INVALID") return "Fuente inválida";
+  if (status === "UNSUPPORTED") return "Formato no compatible";
+  if (status === "MISSING") return "Sin enlace";
+  return "Fuente por validar";
+}
+function EmptyState({
+  title,
+  copy,
+  action,
+  onAction,
+}: {
+  title: string;
+  copy: string;
+  action?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <div className="empty-state">
+      <h3>{title}</h3>
+      <p>{copy}</p>
+      {action && onAction && (
+        <button className="button primary" onClick={onAction}>
+          {action}
+        </button>
+      )}
+    </div>
+  );
+}
+function Field({
+  label,
+  hint,
+  wide,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  wide?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label className={wide ? "field wide" : "field"}>
+      <span>{label}</span>
+      {children}
+      {hint && <small>{hint}</small>}
+    </label>
+  );
+}
+type AdminMovie = {
+  id: string;
+  title: string;
+  description?: string;
+  year: number;
+  runtime_minutes?: number;
+  age_rating?: string;
+  genres?: string[];
+  poster_url?: string;
+  backdrop_url?: string;
+  trailer_url?: string;
+  published: boolean;
+  featured: boolean;
+  priority: number;
+  artwork_url?: string;
+  provider_rating?: number;
+  imdb_rating?: number;
+  source_status: string;
+};
+type ProcessingJob = {
+  id: string;
+  job_type: "ARTWORK_CAPTURE" | "SCRUB_PREVIEW";
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  progress_percent: number;
+  stage: string;
+  error?: string;
+};
+
+function ProcessingStatus({
+  session,
+  entityType,
+  entityId,
+  onMessage,
+  kick = 0,
+}: {
+  session: Session;
+  entityType: "movies" | "episodes";
+  entityId: string;
+  onMessage: (message: string) => void;
+  kick?: number;
+}) {
+  const [jobs, setJobs] = useState<ProcessingJob[]>([]);
+  const [watching, setWatching] = useState(false);
+  const load = async () => {
+    try {
+      const result = await request<{ jobs: ProcessingJob[] }>(
+        `/admin/${entityType}/${entityId}/processing`,
+        session,
+      );
+      setJobs(result.jobs?.length ? result.jobs : []);
+    } catch {}
+  };
+  useEffect(() => {
+    void load();
+  }, [entityId, session.token]);
+  useEffect(() => {
+    if (!kick) return;
+    setWatching(true);
+    setJobs([
+      { id: "queued-art", job_type: "ARTWORK_CAPTURE", status: "PENDING", progress_percent: 0, stage: "QUEUED" },
+      { id: "queued-scrub", job_type: "SCRUB_PREVIEW", status: "PENDING", progress_percent: 0, stage: "QUEUED" },
+    ]);
+  }, [kick]);
+  useEffect(() => {
+    const hasActive =
+      watching || jobs.some((j) => j.status === "PENDING" || j.status === "RUNNING");
+    if (!hasActive) return;
+    const timer = window.setInterval(() => void load(), 300);
+    return () => window.clearInterval(timer);
+  }, [watching, jobs, entityId, session.token]);
+  useEffect(() => {
+    if (
+      jobs.length > 0 &&
+      jobs.every((j) => j.status === "COMPLETED" || j.status === "FAILED") &&
+      !jobs.some((j) => j.id.startsWith("queued-"))
+    ) {
+      setWatching(false);
+    }
+  }, [jobs]);
+  const stageText = (stage: string, jobType: string) => {
+    const isArtwork = jobType === "ARTWORK_CAPTURE";
+    if (stage === "QUEUED") return "En cola...";
+    if (stage === "PREPARING") return "Conectando con el video...";
+    if (stage === "CAPTURING_FRAME") return isArtwork ? "Capturando portada (5s)..." : "Extrayendo fotogramas cada 10s...";
+    if (stage === "UPLOADING_ARTWORK") return "Guardando portada en servidor...";
+    if (stage === "GENERATING_PREVIEWS") return "Generando fotogramas (esto puede tomar 30-90 segundos)...";
+    if (stage === "COMPOSING_SPRITES") return "Armando tira de imágenes (sprite)...";
+    if (stage === "UPLOADING_SPRITES") return "Subiendo fotogramas al servidor...";
+    if (stage === "UPLOADING_MANIFEST") return "Creando archivo VTT para la app...";
+    if (stage === "SAVING") return "Guardando en base de datos...";
+    if (stage === "COMPLETED") return "✅ Listo";
+    if (stage === "FAILED") return "❌ Incompleto — pulsa Preparar para TV otra vez";
+    return stage;
+  };
+  const retry = async () => {
+    try {
+      await request(`/admin/${entityType}/${entityId}/processing/retry`, session, { method: "POST" });
+      onMessage("Reintentando en tiempo real...");
+      await load();
+    } catch (cause) {
+      onMessage(cause instanceof Error ? cause.message : "No se pudo reintentar");
+    }
+  };
+  if (jobs.length === 0) return null;
+  return (
+    <div className="processing-status" aria-label="Preparación para TV en tiempo real">
+      <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Actualizando en tiempo real...</div>
+      {jobs.map((job) => (
+        <div className="processing-job" key={job.id}>
+          <div>
+            <span>{job.job_type === "ARTWORK_CAPTURE" ? "Portada automática" : "Fotogramas al adelantar"}</span>
+            <strong>{stageText(job.stage || job.status, job.job_type)}</strong>
+            {job.progress_percent > 0 && <span style={{marginLeft:8}}>{job.progress_percent}%</span>}
+          </div>
+          <progress max="100" value={job.progress_percent || 0} style={{width:"100%"}} />
+        </div>
+      ))}
+      {jobs.some((job) => job.status === "FAILED") && (
+        <>
+          <div className="error" style={{marginTop:8,fontSize:13}}>
+            {jobs.find(j => j.status === "FAILED")?.error || "Error desconocido en fotogramas. Revisa los logs del servidor."}
+          </div>
+          <button className="processing-retry" onClick={() => void retry()}>Reintentar preparación</button>
+        </>
+      )}
+    </div>
+  );
+}
+function Movies({
+  session,
+  onNewMovie,
+}: {
+  session: Session;
+  onNewMovie: () => void;
+}) {
+  const [items, setItems] = useState<AdminMovie[]>([]),
+    [message, setMessage] = useState("Cargando películas..."),
+    [editing, setEditing] = useState<AdminMovie | null>(null),
+    [preview, setPreview] = useState<{
+      item: AdminMovie;
+      source: PreviewSource;
+    } | null>(null),
+    [deleting, setDeleting] = useState<AdminMovie | null>(null),
+    [hardDeleting, setHardDeleting] = useState<AdminMovie | null>(null),
+    [prepKick, setPrepKick] = useState<Record<string, number>>({});
+  const load = () =>
+    request<{ items: AdminMovie[] }>("/admin/movies", session)
+      .then((result) => {
+        setItems(result.items);
+        setMessage("");
+      })
+      .catch((cause) =>
+        setMessage(
+          cause instanceof Error
+            ? cause.message
+            : "No se pudieron cargar las películas",
+        ),
+      );
+  useEffect(() => {
+    void load();
+  }, [session]);
+  const update = async (item: AdminMovie, changes: Record<string, unknown>) => {
+    try {
+      await request(`/admin/movies/${item.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await load();
+      setMessage("Cambios guardados.");
+    } catch (cause) {
+      setMessage(
+        cause instanceof Error ? cause.message : "No se pudo actualizar",
+      );
+    }
+  };
+  const validate = async (item: AdminMovie) => {
+    setMessage(
+      `Validando la fuente de ${item.title}. Puede tardar unos segundos...`,
+    );
+    try {
+      const result = await request<{
+        status: string;
+        http_status?: number;
+        latency_ms?: number;
+      }>(`/admin/movies/${item.id}/validate-source`, session, {
+        method: "POST",
+      });
+      await load();
+      setMessage(
+        result.status === "VALID"
+          ? `Fuente validada. HTTP ${result.http_status ?? "sin dato"}, ${result.latency_ms ?? 0} ms.`
+          : result.http_status
+            ? `La fuente respondió HTTP ${result.http_status}, pero no entregó un archivo MP4 o HLS válido.`
+            : "Docker no pudo conectarse a la fuente. Para una prueba local usa una IP accesible desde Docker, no localhost.",
+      );
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "No se pudo validar");
+    }
+  };
+  const capture = async (item: AdminMovie) => {
+    setMessage("Preparando para TV… la barra aparece ahora.");
+    try {
+      await request(`/admin/movies/${item.id}/processing/retry`, session, {
+        method: "POST",
+      });
+      setPrepKick((current) => ({ ...current, [item.id]: (current[item.id] || 0) + 1 }));
+      setMessage("Procesando en tiempo real. Sigue el avance abajo.");
+    } catch (cause) {
+      setMessage(
+        cause instanceof Error
+          ? cause.message
+          : "No se pudo iniciar la preparación",
+      );
+    }
+  };
+  const openPreview = async (item: AdminMovie) => {
+    try {
+      const source = await request<PreviewSource>(
+        `/admin/movies/${item.id}/preview`,
+        session,
+        { method: "POST" },
+      );
+      setPreview({ item, source });
+    } catch (cause) {
+      setMessage(
+        cause instanceof Error
+          ? cause.message
+          : "Valida la fuente antes de verla",
+      );
+    }
+  };
+  const archive = async (item: AdminMovie) => {
+    await request(`/admin/movies/${item.id}`, session, { method: "DELETE" });
+    await load();
+    setMessage("Película archivada.");
+  };
+  const remove = async (item: AdminMovie) => {
+    await request(`/admin/movies/${item.id}/permanent`, session, {
+      method: "DELETE",
+    });
+    await load();
+    setMessage("Película eliminada definitivamente.");
+  };
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Biblioteca de películas</h2>
+          <p>
+            Crea, revisa y publica películas para todas las aplicaciones de
+            Tecnocable GO.
+          </p>
+        </div>
+        <button className="button primary" onClick={onNewMovie}>
+          Crear película
+        </button>
+      </div>
+      <div className="list-summary">
+        <strong>{items.length}</strong> películas registradas
+      </div>
+      <p className="feedback" aria-live="polite">
+        {message}
+      </p>
+      {items.length === 0 && !message ? (
+        <EmptyState
+          title="Aún no hay películas"
+          copy="Crea la primera película y agrega su fuente HLS o MP4."
+          action="Crear película"
+          onAction={onNewMovie}
+        />
+      ) : (
+        <div className="content-list">
+          {items.map((item) => (
+            <article className="content-row" key={item.id}>
+              {item.artwork_url || item.poster_url ? (
+                <img
+                  className="thumb"
+                  src={item.artwork_url || item.poster_url}
+                  alt=""
+                />
+              ) : (
+                <div className="thumb placeholder" aria-hidden="true">
+                  TG
+                </div>
+              )}
+              <div className="row-main">
+                <strong>{item.title}</strong>
+                <span>
+                  {item.year || "Año pendiente"} · Rating{" "}
+                  {item.provider_rating ?? item.imdb_rating ?? "pendiente"} ·
+                  Orden {item.priority}
+                </span>
+                <div className="status-line">
+                  <Status
+                    active={item.published}
+                    label={item.published ? "Publicada" : "Borrador"}
+                  />
+                  <Status
+                    active={item.source_status === "VALID"}
+                    label={sourceStatusLabel(item.source_status)}
+                  />
+                  {item.featured && <Status active label="Destacada" />}
+                </div>
+                <ProcessingStatus session={session} entityType="movies" entityId={item.id} onMessage={setMessage} kick={prepKick[item.id] || 0} />
+              </div>
+              <div className="row-actions">
+                <button onClick={() => setEditing(item)}>Editar</button>
+                <button
+                  disabled={item.source_status !== "VALID"}
+                  title={
+                    item.source_status === "VALID"
+                      ? "Abrir reproductor"
+                      : "Primero valida la fuente"
+                  }
+                  onClick={() => void openPreview(item)}
+                >
+                  Vista previa
+                </button>
+                <button onClick={() => void validate(item)}>
+                  Validar fuente
+                </button>
+                <button
+                  disabled={item.source_status !== "VALID"}
+                  title={
+                    item.source_status === "VALID"
+                      ? "Generar portada y fotogramas para adelantar"
+                      : "Primero valida la fuente"
+                  }
+                  onClick={() => void capture(item)}
+                >
+                  Preparar para TV
+                </button>
+                <button
+                  onClick={() =>
+                    void update(item, { featured: !item.featured })
+                  }
+                >
+                  {item.featured ? "Quitar destacado" : "Destacar"}
+                </button>
+                <button
+                  className="primary-action"
+                  onClick={() =>
+                    void update(item, { published: !item.published })
+                  }
+                >
+                  {item.published ? "Despublicar" : "Publicar"}
+                </button>
+                <button
+                  className="danger-action"
+                  onClick={() => setDeleting(item)}
+                >
+                  Archivar
+                </button>
+                {session.role === "SUPER_ADMIN" && (
+                  <button
+                    className="danger-action"
+                    onClick={() => setHardDeleting(item)}
+                  >
+                    Eliminar
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+      {editing && (
+        <MovieEditDialog
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSave={async (changes) => {
+            await update(editing, changes);
+            setEditing(null);
+          }}
+        />
+      )}
+      {preview && (
+        <PreviewDialog
+          title={preview.item.title}
+          source={preview.source}
+          onClose={() => setPreview(null)}
+        />
+      )}{" "}
+      {deleting && (
+        <ConfirmDialog
+          title={`Archivar ${deleting.title}`}
+          message="La película dejará de aparecer en el Admin y en las aplicaciones TV. La operación conserva los datos en la base."
+          onClose={() => setDeleting(null)}
+          onConfirm={() => archive(deleting)}
+        />
+      )}
+      {hardDeleting && (
+        <ConfirmDialog
+          title={`Eliminar ${hardDeleting.title}`}
+          message="Esta acción es definitiva. Se eliminarán la película, su fuente de reproducción y el progreso o favoritos relacionados."
+          confirmLabel="Eliminar definitivamente"
+          onClose={() => setHardDeleting(null)}
+          onConfirm={() => remove(hardDeleting)}
+        />
+      )}
+    </section>
+  );
+}
+
+function MovieEditDialog({
+  item,
+  onSave,
+  onClose,
+}: {
+  item: AdminMovie;
+  onSave: (changes: Record<string, unknown>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [title, setTitle] = useState(item.title),
+    [description, setDescription] = useState(item.description ?? ""),
+    [year, setYear] = useState(item.year || 0),
+    [runtime, setRuntime] = useState(item.runtime_minutes || 0),
+    [age, setAge] = useState(item.age_rating || "ATP"),
+    [genres, setGenres] = useState((item.genres ?? []).join(", ")),
+    [poster, setPoster] = useState(item.poster_url ?? ""),
+    [backdrop, setBackdrop] = useState(item.backdrop_url ?? ""),
+    [trailer, setTrailer] = useState(item.trailer_url ?? ""),
+    [source, setSource] = useState(""),
+    [busy, setBusy] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const changes: Record<string, unknown> = {
+        title,
+        description,
+        year,
+        runtime_minutes: runtime,
+        age_rating: age,
+        genres: genres
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean),
+        poster_url: poster,
+        backdrop_url: backdrop,
+        trailer_url: trailer,
+      };
+      if (source) {
+        changes.playback_url = emulatorSourceUrl(source);
+        changes.source_type = source.toLowerCase().endsWith(".m3u8")
+          ? "HLS"
+          : "MP4";
+      }
+      await onSave(changes);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog
+      ref={dialog}
+      className="modal edit-modal"
+      onClose={onClose}
+      aria-labelledby="edit-movie-title"
+    >
+      <div className="modal-head">
+        <div>
+          <p className="section-label">Editar película</p>
+          <h2 id="edit-movie-title">{item.title}</h2>
+        </div>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid">
+        <Field label="Título">
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+        <Field label="Año">
+          <input
+            type="number"
+            value={year || ""}
+            onChange={(e) => setYear(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Duración en minutos">
+          <input
+            type="number"
+            min="0"
+            value={runtime || ""}
+            onChange={(e) => setRuntime(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Clasificación">
+          <input value={age} onChange={(e) => setAge(e.target.value)} />
+        </Field>
+        <Field label="Sinopsis" wide>
+          <textarea
+            rows={4}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Field label="Géneros, separados por coma" wide>
+          <input value={genres} onChange={(e) => setGenres(e.target.value)} />
+        </Field>
+        <Field label="Poster URL" wide>
+          <input
+            type="url"
+            value={poster}
+            onChange={(e) => setPoster(e.target.value)}
+          />
+        </Field>
+        <Field label="Backdrop URL" wide>
+          <input
+            type="url"
+            value={backdrop}
+            onChange={(e) => setBackdrop(e.target.value)}
+          />
+        </Field>
+        <Field label="Trailer URL" wide>
+          <input
+            type="url"
+            value={trailer}
+            onChange={(e) => setTrailer(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Reemplazar fuente (opcional)"
+          hint="Déjalo vacío para conservar la fuente protegida actual."
+          wide
+        >
+          <input
+            type="url"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            placeholder="https://servidor/video.mp4"
+          />
+        </Field>
+      </div>
+      <div className="modal-actions">
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button
+          className="button primary"
+          disabled={busy || !title.trim()}
+          onClick={() => void save()}
+        >
+          {busy ? "Guardando..." : "Guardar cambios"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+type Category = {
+  id: string;
+  name: string;
+  published: boolean;
+  adult: boolean;
+  order: number;
+};
+function Categories({ session }: { session: Session }) {
+  const [items, setItems] = useState<Category[]>([]),
+    [name, setName] = useState(""),
+    [adult, setAdult] = useState(false),
+    [order, setOrder] = useState(0),
+    [creating, setCreating] = useState(false),
+    [message, setMessage] = useState(""),
+    [editing, setEditing] = useState<Category | null>(null),
+    [deleting, setDeleting] = useState<Category | null>(null),
+    [hardDeleting, setHardDeleting] = useState<Category | null>(null);
+  const load = () =>
+    request<{ items: Category[] }>("/admin/categories", session)
+      .then((x) => {
+        setItems(x.items);
+        setMessage("");
+      })
+      .catch((e) =>
+        setMessage(
+          e instanceof Error
+            ? e.message
+            : "No se pudieron cargar las categorías",
+        ),
+      );
+  useEffect(() => {
+    void load();
+  }, [session]);
+  const save = async () => {
+    if (!name.trim()) return setMessage("Escribe un nombre para la categoría.");
+    try {
+      await request("/admin/categories", session, {
+        method: "POST",
+        body: JSON.stringify({ name, publish: true, adult, order }),
+      });
+      setName("");
+      setAdult(false);
+      setOrder(0);
+      setCreating(false);
+      await load();
+      setMessage("Categoría creada.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo crear");
+    }
+  };
+  const update = async (x: Category, changes: Partial<Category>) => {
+    try {
+      await request(`/admin/categories/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await load();
+      setMessage("Categoría actualizada.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar la categoría",
+      );
+    }
+  };
+  const archive = async (x: Category) => {
+    try {
+      await request(`/admin/categories/${x.id}`, session, { method: "DELETE" });
+      await load();
+      setMessage("Categoría archivada.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo archivar la categoría",
+      );
+    }
+  };
+  const remove = async (x: Category) => {
+    try {
+      await request(`/admin/categories/${x.id}/permanent`, session, {
+        method: "DELETE",
+      });
+      setHardDeleting(null);
+      await load();
+      setMessage("Categoría eliminada definitivamente.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo eliminar la categoría",
+      );
+    }
+  };
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Categorías</h2>
+          <p>
+            Organiza canales y contenido. Las categorías ocultas no aparecen en
+            las TVs.
+          </p>
+        </div>
+        <button className="button primary" onClick={() => setCreating(true)}>
+          Crear categoría
+        </button>
+      </div>
+      {creating && <article className="form-panel">
+        <h3>Crear categoría</h3>
+        <div className="form-grid compact">
+          <Field label="Nombre">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ej. Nacionales"
+            />
+          </Field>
+          <Field label="Orden">
+            <input
+              type="number"
+              value={order}
+              onChange={(e) => setOrder(Number(e.target.value))}
+            />
+          </Field>
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={adult}
+              onChange={(e) => setAdult(e.target.checked)}
+            />
+            <span>Contenido para adultos</span>
+          </label>
+        </div>
+        <button className="button primary" onClick={() => void save()}>
+          Crear categoría
+        </button>
+        <button className="button secondary" onClick={() => setCreating(false)}>
+          Cancelar
+        </button>
+      </article>}
+      <p className="feedback" aria-live="polite">
+        {message}
+      </p>
+      {items.length === 0 && (
+        <EmptyState
+          title="Aún no hay categorías"
+          copy="Crea una categoría antes de registrar canales."
+          action="Crear categoría"
+          onAction={() => setCreating(true)}
+        />
+      )}
+      <div className="content-list">
+        {items.map((x) => (
+          <article className="content-row" key={x.id}>
+            <div className="row-main">
+              <strong>{x.name}</strong>
+              <span>
+                {x.adult ? "Contenido adulto" : "Contenido general"} · Orden{" "}
+                {x.order}
+              </span>
+              <Status
+                active={x.published}
+                label={x.published ? "Visible" : "Oculta"}
+              />
+            </div>
+            <div className="row-actions">
+              <button onClick={() => setEditing(x)}>Editar</button>
+              <button
+                className="primary-action"
+                onClick={() => void update(x, { published: !x.published })}
+              >
+                {x.published ? "Ocultar" : "Publicar"}
+              </button>
+              <button className="danger-action" onClick={() => setDeleting(x)}>
+                Archivar
+              </button>
+              {session.role === "SUPER_ADMIN" && (
+                <button className="danger-action" onClick={() => setHardDeleting(x)}>
+                  Eliminar
+                </button>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+      {editing && (
+        <CategoryEditDialog
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSave={async (changes) => {
+            await update(editing, changes);
+            setEditing(null);
+          }}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Archivar ${deleting.name}`}
+          message="La categoría dejará de mostrarse. Sus canales se conservan, pero quedarán ocultos en las aplicaciones TV."
+          onClose={() => setDeleting(null)}
+          onConfirm={() => archive(deleting)}
+        />
+      )}
+      {hardDeleting && (
+        <ConfirmDialog
+          title={`Eliminar ${hardDeleting.name}`}
+          message="Solo puede eliminarse si no contiene canales. Esta acción es definitiva."
+          confirmLabel="Eliminar definitivamente"
+          onClose={() => setHardDeleting(null)}
+          onConfirm={() => remove(hardDeleting)}
+        />
+      )}
+    </section>
+  );
+}
+function CategoryEditDialog({
+  item,
+  onSave,
+  onClose,
+}: {
+  item: Category;
+  onSave: (changes: Partial<Category>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [name, setName] = useState(item.name),
+    [order, setOrder] = useState(item.order),
+    [adult, setAdult] = useState(item.adult);
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  return (
+    <dialog ref={dialog} className="modal" onClose={onClose}>
+      <div className="modal-head">
+        <h2>Editar categoría</h2>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid">
+        <Field label="Nombre" wide>
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Orden">
+          <input
+            type="number"
+            value={order}
+            onChange={(e) => setOrder(Number(e.target.value))}
+          />
+        </Field>
+        <label className="check-field">
+          <input
+            type="checkbox"
+            checked={adult}
+            onChange={(e) => setAdult(e.target.checked)}
+          />
+          <span>Contenido para adultos</span>
+        </label>
+      </div>
+      <div className="modal-actions">
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button
+          className="button primary"
+          onClick={() => void onSave({ name, order, adult })}
+        >
+          Guardar cambios
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+type AdminChannel = {
+  id: string;
+  category_id: string;
+  name: string;
+  age_rating: string;
+  adult: boolean;
+  published: boolean;
+  active: boolean;
+  featured: boolean;
+  priority: number;
+  artwork_url?: string;
+  logo_url?: string;
+  source_status: string;
+  thumbnail_interval_minutes: number;
+};
+function Channels({ session }: { session: Session }) {
+  const [items, setItems] = useState<AdminChannel[]>([]),
+    [categories, setCategories] = useState<Category[]>([]),
+    [name, setName] = useState(""),
+    [category, setCategory] = useState(""),
+    [url, setURL] = useState(""),
+    [logo, setLogo] = useState(""),
+    [thumbnailInterval, setThumbnailInterval] = useState(30),
+    [creating, setCreating] = useState(false),
+    [message, setMessage] = useState(""),
+    [editing, setEditing] = useState<AdminChannel | null>(null),
+    [preview, setPreview] = useState<{
+      item: AdminChannel;
+      source: PreviewSource;
+    } | null>(null),
+    [deleting, setDeleting] = useState<AdminChannel | null>(null),
+    [hardDeleting, setHardDeleting] = useState<AdminChannel | null>(null);
+  const load = async () => {
+    try {
+      const [cats, channels] = await Promise.all([
+        request<{ items: Category[] }>("/admin/categories", session),
+        request<{ items: AdminChannel[] }>("/admin/channels", session),
+      ]);
+      setCategories(cats.items);
+      setCategory((current) => current || cats.items[0]?.id || "");
+      setItems(channels.items);
+      setMessage("");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo cargar");
+    }
+  };
+  useEffect(() => {
+    void load();
+  }, [session]);
+  const save = async () => {
+    if (!name.trim() || !category || !url.trim())
+      return setMessage("Completa nombre, categoría y URL HLS.");
+    try {
+	  const created = await request<AdminChannel>("/admin/channels", session, {
+        method: "POST",
+        body: JSON.stringify({
+          category_id: category,
+          name,
+          logo_url: logo,
+          playback_url: url,
+          thumbnail_interval_minutes: thumbnailInterval,
+          publish: false,
+        }),
+      });
+	  const validation = await request<{ status: string }>(`/admin/channels/${created.id}/validate-source`, session, { method: "POST" });
+      setName("");
+      setURL("");
+      setLogo("");
+      setCreating(false);
+      await load();
+	  setMessage(validation.status === "VALID" ? "Canal guardado y señal validada. Ya puedes publicarlo." : "Canal guardado como borrador; revisa la URL porque la señal no pudo validarse.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo crear el canal");
+    }
+  };
+  const update = async (x: AdminChannel, changes: Record<string, unknown>) => {
+    try {
+      await request(`/admin/channels/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await load();
+      setMessage("Canal actualizado.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar el canal",
+      );
+    }
+  };
+  const validate = async (x: AdminChannel) => {
+    setMessage(
+      `Validando la señal de ${x.name}. Puede tardar unos segundos...`,
+    );
+    try {
+      const result = await request<{
+        status: string;
+        http_status?: number;
+        latency_ms?: number;
+      }>(`/admin/channels/${x.id}/validate-source`, session, {
+        method: "POST",
+      });
+      await load();
+      setMessage(
+        result.status === "VALID"
+          ? `Fuente validada. HTTP ${result.http_status ?? "sin dato"}, ${result.latency_ms ?? 0} ms.`
+          : result.http_status
+            ? `La señal respondió HTTP ${result.http_status}, pero no entregó un manifiesto HLS válido.`
+            : "Docker no pudo conectarse a la señal. Revisa que la URL sea accesible desde el backend.",
+      );
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo validar");
+    }
+  };
+  const capture = async (x: AdminChannel) => {
+    try {
+      await request(`/admin/channels/${x.id}/recapture-thumbnail`, session, {
+        method: "POST",
+      });
+      await load();
+      setMessage("Imagen capturada desde la señal.");
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "Valida la fuente antes de capturar",
+      );
+    }
+  };
+  const openPreview = async (x: AdminChannel) => {
+    try {
+      const source = await request<PreviewSource>(
+        `/admin/channels/${x.id}/preview`,
+        session,
+        { method: "POST" },
+      );
+      setPreview({ item: x, source });
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "Valida la señal antes de verla",
+      );
+    }
+  };
+  const archive = async (x: AdminChannel) => {
+    await request(`/admin/channels/${x.id}`, session, { method: "DELETE" });
+    await load();
+    setMessage("Canal archivado.");
+  };
+  const remove = async (x: AdminChannel) => {
+    await request(`/admin/channels/${x.id}/permanent`, session, {
+      method: "DELETE",
+    });
+    await load();
+    setMessage("Canal eliminado definitivamente.");
+  };
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Canales en vivo</h2>
+          <p>
+            Configura cada señal HLS y comprueba que funciona antes de
+            publicarla.
+          </p>
+        </div>
+        <button className="button primary" onClick={() => setCreating(true)}>
+          Crear canal
+        </button>
+      </div>
+      {creating && <article className="form-panel">
+        <h3>Crear canal</h3>
+		<p className="form-help">Solo necesitas nombre, categoría y señal HLS. Al guardar comprobaremos la transmisión automáticamente.</p>
+		<ol className="guided-steps compact-steps"><li className={name ? "done" : "active"}><b>1</b><span>Identificar<small>Nombre y categoría</small></span></li><li className={url ? "done" : ""}><b>2</b><span>Agregar señal<small>Enlace .m3u8</small></span></li><li><b>3</b><span>Validar y publicar<small>Comprobación automática</small></span></li></ol>
+        <div className="form-grid">
+          <Field label="Nombre del canal">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Ej. América TV"
+            />
+          </Field>
+          <Field label="Categoría">
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            >
+              {categories.map((x) => (
+                <option value={x.id} key={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="URL HLS" hint="Debe terminar en .m3u8" wide>
+            <input
+              type="url"
+              value={url}
+              onChange={(e) => setURL(e.target.value)}
+              placeholder="https://servidor/canal/master.m3u8"
+            />
+          </Field>
+          <Field label="Logo URL (opcional)" wide>
+            <input
+              type="url"
+              value={logo}
+              onChange={(e) => setLogo(e.target.value)}
+            />
+          </Field>
+          <Field label="Actualizar miniatura cada">
+            <select value={thumbnailInterval} onChange={(e) => setThumbnailInterval(Number(e.target.value))}>
+              <option value={15}>15 minutos</option>
+              <option value={30}>30 minutos</option>
+              <option value={60}>60 minutos</option>
+            </select>
+          </Field>
+        </div>
+        <button className="button primary" onClick={() => void save()}>
+		  Guardar y validar
+        </button>
+        <button className="button secondary" onClick={() => setCreating(false)}>
+          Cancelar
+        </button>
+      </article>}
+      <p className="feedback" aria-live="polite">
+        {message}
+      </p>
+      {items.length === 0 && (
+        <EmptyState
+          title="Aún no hay canales"
+          copy="Crea el primer canal, valida su señal HLS y publícalo para mostrarlo en TV."
+          action="Crear canal"
+          onAction={() => setCreating(true)}
+        />
+      )}
+      <div className="content-list">
+        {items.map((x) => (
+          <article className="content-row" key={x.id}>
+            {x.artwork_url || x.logo_url ? (
+              <img className="thumb" src={x.artwork_url || x.logo_url} alt="" />
+            ) : (
+              <div className="thumb placeholder" aria-hidden="true">
+                TV
+              </div>
+            )}
+            <div className="row-main">
+              <strong>{x.name}</strong>
+              <span>
+                {categories.find((c) => c.id === x.category_id)?.name ??
+                  "Sin categoría"}{" "}
+                · Orden {x.priority} · Miniatura cada {x.thumbnail_interval_minutes} min
+              </span>
+              <div className="status-line">
+                <Status
+                  active={x.published}
+                  label={x.published ? "Publicado" : "Borrador"}
+                />
+                <Status
+                  active={x.active}
+                  label={x.active ? "Activo" : "Inactivo"}
+                />
+                  <Status active={x.source_status === "VALID"} label={sourceStatusLabel(x.source_status)} />
+              </div>
+            </div>
+            <div className="row-actions">
+              <button onClick={() => setEditing(x)}>Editar</button>
+              <button onClick={() => void openPreview(x)}>Vista previa</button>
+              <button onClick={() => void validate(x)}>Validar fuente</button>
+              <button onClick={() => void capture(x)}>Capturar imagen</button>
+              <button onClick={() => void update(x, { featured: !x.featured })}>
+                {x.featured ? "Quitar destacado" : "Destacar"}
+              </button>
+              <button
+                className="primary-action"
+                onClick={() => void update(x, { published: !x.published })}
+              >
+                {x.published ? "Despublicar" : "Publicar"}
+              </button>
+              <button onClick={() => void update(x, { active: !x.active })}>
+                {x.active ? "Desactivar" : "Activar"}
+              </button>
+              <button className="danger-action" onClick={() => setDeleting(x)}>
+                Archivar
+              </button>
+              {session.role === "SUPER_ADMIN" && (
+                <button className="danger-action" onClick={() => setHardDeleting(x)}>
+                  Eliminar
+                </button>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+      {editing && (
+        <ChannelEditDialog
+          item={editing}
+          categories={categories}
+          onClose={() => setEditing(null)}
+          onSave={async (changes) => {
+            await update(editing, changes);
+            setEditing(null);
+          }}
+        />
+      )}
+      {preview && (
+        <PreviewDialog
+          title={preview.item.name}
+          source={preview.source}
+          onClose={() => setPreview(null)}
+        />
+      )}{" "}
+      {deleting && (
+        <ConfirmDialog
+          title={`Archivar ${deleting.name}`}
+          message="El canal dejará de aparecer en el Admin y en las aplicaciones TV."
+          onClose={() => setDeleting(null)}
+          onConfirm={() => archive(deleting)}
+        />
+      )}
+      {hardDeleting && (
+        <ConfirmDialog
+          title={`Eliminar ${hardDeleting.name}`}
+          message="Esta acción es definitiva. Se eliminarán el canal, su fuente y favoritos relacionados."
+          confirmLabel="Eliminar definitivamente"
+          onClose={() => setHardDeleting(null)}
+          onConfirm={() => remove(hardDeleting)}
+        />
+      )}
+    </section>
+  );
+}
+function ChannelEditDialog({
+  item,
+  categories,
+  onSave,
+  onClose,
+}: {
+  item: AdminChannel;
+  categories: Category[];
+  onSave: (changes: Record<string, unknown>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [name, setName] = useState(item.name),
+    [category, setCategory] = useState(item.category_id),
+    [age, setAge] = useState(item.age_rating),
+    [adult, setAdult] = useState(item.adult),
+    [logo, setLogo] = useState(item.logo_url ?? ""),
+    [priority, setPriority] = useState(item.priority),
+    [thumbnailInterval, setThumbnailInterval] = useState(item.thumbnail_interval_minutes || 30),
+    [source, setSource] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  const save = () => {
+    const changes: Record<string, unknown> = {
+      name,
+      category_id: category,
+      age_rating: age,
+      adult,
+      logo_url: logo,
+      priority,
+      thumbnail_interval_minutes: thumbnailInterval,
+    };
+    if (source) changes.playback_url = source;
+    return onSave(changes);
+  };
+  return (
+    <dialog ref={dialog} className="modal edit-modal" onClose={onClose}>
+      <div className="modal-head">
+        <h2>Editar canal</h2>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid">
+        <Field label="Nombre">
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="Categoría">
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+          >
+            {categories.map((x) => (
+              <option value={x.id} key={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Clasificación">
+          <input value={age} onChange={(e) => setAge(e.target.value)} />
+        </Field>
+        <Field label="Orden">
+          <input
+            type="number"
+            value={priority}
+            onChange={(e) => setPriority(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Actualizar miniatura cada">
+          <select value={thumbnailInterval} onChange={(e) => setThumbnailInterval(Number(e.target.value))}>
+            <option value={15}>15 minutos</option>
+            <option value={30}>30 minutos</option>
+            <option value={60}>60 minutos</option>
+          </select>
+        </Field>
+        <Field label="Logo URL" wide>
+          <input
+            type="url"
+            value={logo}
+            onChange={(e) => setLogo(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Reemplazar URL HLS (opcional)"
+          hint="Al cambiarla, el canal vuelve a borrador hasta validarla."
+          wide
+        >
+          <input
+            type="url"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+          />
+        </Field>
+        <label className="check-field">
+          <input
+            type="checkbox"
+            checked={adult}
+            onChange={(e) => setAdult(e.target.checked)}
+          />
+          <span>Contenido para adultos</span>
+        </label>
+      </div>
+      <div className="modal-actions">
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button className="button primary" onClick={() => void save()}>
+          Guardar cambios
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+type AdminSeries = {
+  id: string;
+  title: string;
+  description: string;
+  year: number;
+  age_rating: string;
+  poster_url?: string;
+  backdrop_url?: string;
+  published: boolean;
+  featured: boolean;
+  priority: number;
+  metadata_provider_id?: string;
+  genres?: string[];
+  cast?: string[];
+  director?: string;
+  provider_rating?: number;
+  provider_vote_count?: number;
+};
+type MetadataSeries = MetadataMovie & {
+  seasons?: Array<{
+    season_number: number;
+    title: string;
+    episodes: Array<{
+      episode_number: number;
+      title: string;
+      description: string;
+      thumbnail_url?: string;
+      runtime_minutes?: number;
+    }>;
+  }>;
+};
+type AdminSeason = {
+  id: string;
+  season_number: number;
+  title: string;
+  order: number;
+};
+type AdminEpisode = {
+  id: string;
+  episode_number: number;
+  title: string;
+  description: string;
+  runtime_minutes: number;
+  thumbnail_url?: string;
+  artwork_url?: string;
+  published: boolean;
+  intro_start_seconds: number;
+  intro_end_seconds: number;
+  credits_start_seconds: number;
+  order: number;
+  source_status: string;
+  intro_detection_method: "NONE" | "AUTOMATIC" | "MANUAL";
+  intro_detection_status:
+    | "NOT_ANALYZED"
+    | "PENDING"
+    | "DETECTED"
+    | "REVIEW"
+    | "NOT_FOUND"
+    | "FAILED"
+    | "CONFIRMED";
+  intro_detection_confidence?: number;
+  intro_suggested_start_seconds?: number;
+  intro_suggested_end_seconds?: number;
+};
+function introDetectionLabel(episode: AdminEpisode) {
+  switch (episode.intro_detection_status) {
+    case "PENDING":
+      return "Intro: análisis pendiente";
+    case "DETECTED":
+      return "Intro: detectada automáticamente";
+    case "CONFIRMED":
+      return "Intro: confirmada manualmente";
+    case "REVIEW":
+      return "Intro: sugerencia para revisar";
+    case "NOT_FOUND":
+      return "Intro: no se encontró un patrón común";
+    case "FAILED":
+      return "Intro: el análisis falló; puedes reintentarlo";
+    default:
+      return "Intro: aún no analizada";
+  }
+}
+function episodeFromURL(value: string, fallbackNumber: number) {
+  const decoded = decodeURIComponent(value.split("/").pop() || "");
+  const match = decoded.match(/S\d{1,2}E(\d{1,3})/i);
+  const number = match ? Number(match[1]) : fallbackNumber;
+  const title = decoded
+    .replace(/\.[a-z0-9]+$/i, "")
+    .replace(/^\d+[-_. ]*/, "")
+    .replace(/S\d{1,2}E\d{1,3}/i, "")
+    .replace(/[-_.]+/g, " ")
+    .trim();
+  return { number, title: title || `Episodio ${number}` };
+}
+function SeriesAdmin({ session }: { session: Session }) {
+  const [series, setSeries] = useState<AdminSeries[]>([]),
+    [seriesId, setSeriesId] = useState(""),
+    [seasons, setSeasons] = useState<AdminSeason[]>([]),
+    [seasonId, setSeasonId] = useState(""),
+    [episodes, setEpisodes] = useState<AdminEpisode[]>([]),
+    [seriesTitle, setSeriesTitle] = useState(""),
+    [seriesDescription, setSeriesDescription] = useState(""),
+    [seriesMetadataQuery, setSeriesMetadataQuery] = useState(""),
+    [seriesMetadataResults, setSeriesMetadataResults] = useState<MetadataSeries[]>([]),
+    [selectedSeriesMetadata, setSelectedSeriesMetadata] = useState<MetadataSeries | null>(null),
+    [seriesYear, setSeriesYear] = useState(0),
+    [seriesGenres, setSeriesGenres] = useState(""),
+    [seriesCast, setSeriesCast] = useState(""),
+    [seriesDirector, setSeriesDirector] = useState(""),
+    [seriesPoster, setSeriesPoster] = useState(""),
+    [seriesBackdrop, setSeriesBackdrop] = useState(""),
+    [creatingSeries, setCreatingSeries] = useState(false),
+    [seasonNumber, setSeasonNumber] = useState(1),
+    [episodeNumber, setEpisodeNumber] = useState(1),
+    [episodeTitle, setEpisodeTitle] = useState(""),
+    [source, setSource] = useState(""),
+    [introStart, setIntroStart] = useState(0),
+    [introEnd, setIntroEnd] = useState(0),
+    [credits, setCredits] = useState(0),
+    [bulkSources, setBulkSources] = useState(""),
+    [bulkBusy, setBulkBusy] = useState(false),
+    [message, setMessage] = useState(""),
+    [editingSeries, setEditingSeries] = useState<AdminSeries | null>(null),
+    [editingSeason, setEditingSeason] = useState<AdminSeason | null>(null),
+    [editingEpisode, setEditingEpisode] = useState<AdminEpisode | null>(null),
+    [prepKick, setPrepKick] = useState<Record<string, number>>({}),
+    [preview, setPreview] = useState<{
+      item: AdminEpisode;
+      source: PreviewSource;
+    } | null>(null),
+    [deleting, setDeleting] = useState<{
+      kind: "series" | "seasons" | "episodes";
+      id: string;
+      title: string;
+    } | null>(null),
+    [hardDeleting, setHardDeleting] = useState<{
+      kind: "series" | "seasons" | "episodes";
+      id: string;
+      title: string;
+    } | null>(null);
+  const loadSeries = () =>
+    request<{ items: AdminSeries[] }>("/admin/series", session)
+      .then((x) => {
+        setSeries(x.items);
+        setSeriesId((current) =>
+          x.items.some((s) => s.id === current)
+            ? current
+            : x.items[0]?.id || "",
+        );
+      })
+      .catch((e) =>
+        setMessage(
+          e instanceof Error ? e.message : "No se cargaron las series",
+        ),
+      );
+  const loadSeasons = (id: string) =>
+    id
+      ? request<{ items: AdminSeason[] }>(
+          `/admin/series/${id}/seasons`,
+          session,
+        ).then((x) => {
+          setSeasons(x.items);
+          setSeasonId((current) =>
+            x.items.some((s) => s.id === current)
+              ? current
+              : x.items[0]?.id || "",
+          );
+        })
+      : Promise.resolve();
+  const loadEpisodes = (id: string) =>
+    id
+      ? request<{ items: AdminEpisode[] }>(
+          `/admin/seasons/${id}/episodes`,
+          session,
+        ).then((x) => setEpisodes(x.items))
+      : Promise.resolve();
+  useEffect(() => {
+    void loadSeries();
+  }, [session]);
+  useEffect(() => {
+    void loadSeasons(seriesId);
+  }, [seriesId]);
+  useEffect(() => {
+    void loadEpisodes(seasonId);
+  }, [seasonId]);
+  useEffect(() => {
+    if (!seasonId || !episodes.some((episode) => episode.intro_detection_status === "PENDING"))
+      return;
+    const timer = window.setInterval(() => void loadEpisodes(seasonId), 5000);
+    return () => window.clearInterval(timer);
+  }, [seasonId, episodes]);
+  const searchSeriesMetadata = async () => {
+    if (!seriesMetadataQuery.trim()) {
+      setMessage("Escribe el nombre de la serie para buscar su ficha.");
+      return;
+    }
+    setMessage("Buscando ficha de la serie…");
+    try {
+      const result = await request<{ items: MetadataSeries[] }>(`/admin/metadata/series?q=${encodeURIComponent(seriesMetadataQuery)}`, session);
+      setSeriesMetadataResults(result.items);
+      setMessage(result.items.length ? "Elige la ficha correcta." : "No encontramos esa serie. Puedes llenar los datos manualmente.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo buscar metadata");
+    }
+  };
+  const chooseSeriesMetadata = async (item: MetadataSeries) => {
+    setSelectedSeriesMetadata(item);
+    try {
+      const detail = await request<MetadataSeries>(`/admin/metadata/series/${encodeURIComponent(item.provider_id)}`, session);
+      setSelectedSeriesMetadata(detail);
+      setSeriesTitle(detail.title);
+      setSeriesDescription(detail.description || "");
+      setSeriesYear(detail.year || 0);
+      setSeriesGenres(detail.genres.join(", "));
+      setSeriesCast(detail.cast?.join(", ") || "");
+      setSeriesDirector(detail.director || "");
+      setSeriesPoster(detail.poster_url || "");
+      setSeriesBackdrop(detail.backdrop_url || "");
+      const episodeCount = (detail.seasons || []).reduce((total, season) => total + season.episodes.length, 0);
+      setMessage(
+        episodeCount
+          ? `Ficha cargada: ${detail.seasons?.length} temporadas y ${episodeCount} episodios. Al crear la serie se armará el catálogo; luego solo pegas los enlaces.`
+          : "Ficha cargada. Revísala antes de crear la serie.",
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "No se pudo cargar la ficha");
+    }
+  };
+  const createSeries = async () => {
+    if (!seriesTitle.trim())
+      return setMessage("Escribe el título de la serie.");
+    try {
+      const created = await request<AdminSeries>("/admin/series", session, {
+        method: "POST",
+        body: JSON.stringify({
+          metadata_id: selectedSeriesMetadata?.provider_id,
+          title: seriesTitle,
+          description: seriesDescription,
+          year: seriesYear,
+          genres: seriesGenres.split(",").map((value) => value.trim()).filter(Boolean),
+          cast: seriesCast.split(",").map((value) => value.trim()).filter(Boolean),
+          director: seriesDirector,
+          poster_url: seriesPoster,
+          backdrop_url: seriesBackdrop,
+          publish: false,
+        }),
+      });
+      const catalog = selectedSeriesMetadata?.seasons || [];
+      let episodeCount = 0;
+      for (const season of catalog) {
+        const savedSeason = await request<AdminSeason>(`/admin/series/${created.id}/seasons`, session, {
+          method: "POST",
+          body: JSON.stringify({
+            season_number: season.season_number,
+            title: season.title || `Temporada ${season.season_number}`,
+            order: season.season_number,
+          }),
+        });
+        for (const episode of season.episodes) {
+          await request(`/admin/seasons/${savedSeason.id}/episodes`, session, {
+            method: "POST",
+            body: JSON.stringify({
+              episode_number: episode.episode_number,
+              title: episode.title,
+              description: episode.description || "",
+              thumbnail_url: episode.thumbnail_url || "",
+              runtime_minutes: episode.runtime_minutes || 0,
+              order: episode.episode_number,
+              publish: false,
+            }),
+          });
+          episodeCount += 1;
+        }
+      }
+      setSeriesTitle("");
+      setSeriesDescription("");
+      setSelectedSeriesMetadata(null);
+      setSeriesMetadataResults([]);
+      setCreatingSeries(false);
+      await loadSeries();
+      setSeriesId(created.id);
+      setMessage(
+        episodeCount
+          ? `Serie creada con ${catalog.length} temporadas y ${episodeCount} episodios. Abre una temporada y pega los enlaces.`
+          : "Serie creada como borrador.",
+      );
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo crear");
+    }
+  };
+  const updateSeries = async (
+    x: AdminSeries,
+    changes: Record<string, unknown>,
+  ) => {
+    try {
+      await request(`/admin/series/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await loadSeries();
+      setMessage("Serie actualizada.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar la serie",
+      );
+      throw error;
+    }
+  };
+  const createSeason = async () => {
+    if (!seriesId) return;
+    try {
+      const result = await request<AdminSeason>(`/admin/series/${seriesId}/seasons`, session, {
+        method: "POST",
+        body: JSON.stringify({
+          season_number: seasonNumber,
+          title: `Temporada ${seasonNumber}`,
+          order: seasonNumber,
+        }),
+      });
+      await loadSeasons(seriesId);
+      setSeasonId(result.id); // auto-select new season and show editor
+      setMessage(`Temporada ${seasonNumber} creada. Ahora agrega episodios.`);
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "No se pudo crear la temporada",
+      );
+    }
+  };
+  const updateSeason = async (
+    item: AdminSeason,
+    changes: Record<string, unknown>,
+  ) => {
+    try {
+      await request(`/admin/seasons/${item.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await loadSeasons(seriesId);
+      setMessage("Temporada actualizada.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar la temporada",
+      );
+      throw error;
+    }
+  };
+  const createEpisode = async () => {
+    if (!seasonId || !episodeTitle.trim() || !source.trim())
+      return setMessage("Completa temporada, título y URL del episodio.");
+    try {
+      const playback = emulatorSourceUrl(source);
+      const created = await request<AdminEpisode>(`/admin/seasons/${seasonId}/episodes`, session, {
+        method: "POST",
+        body: JSON.stringify({
+          episode_number: episodeNumber,
+          title: episodeTitle,
+          playback_url: playback,
+          source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4",
+          intro_start_seconds: introStart,
+          intro_end_seconds: introEnd,
+          credits_start_seconds: credits,
+          order: episodeNumber,
+          publish: false,
+        }),
+      });
+      await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+      setEpisodeTitle("");
+      setSource("");
+      await loadEpisodes(seasonId);
+      setMessage("Episodio guardado y validado. Su imagen y fotogramas se preparan automáticamente.");
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "No se pudo crear el episodio",
+      );
+    }
+  };
+  const createEpisodesBulk = async () => {
+    if (!seasonId) return;
+    const urls = bulkSources.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+    if (!urls.length) return setMessage("Pega al menos una URL, una por línea.");
+    setBulkBusy(true);
+    setMessage(`Preparando ${urls.length} episodios…`);
+    let createdCount = 0;
+    let failedCount = 0;
+    try {
+      for (let start = 0; start < urls.length; start += 3) {
+        const batch = urls.slice(start, start + 3);
+        const results = await Promise.allSettled(batch.map(async (url, offset) => {
+          const playback = emulatorSourceUrl(url);
+          const inferred = episodeFromURL(playback, start + offset + 1);
+          const created = await request<AdminEpisode>(`/admin/seasons/${seasonId}/episodes`, session, {
+            method: "POST",
+            body: JSON.stringify({ episode_number: inferred.number, title: inferred.title, playback_url: playback, source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4", publish: false, order: inferred.number }),
+          });
+          await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+        }));
+        createdCount += results.filter((result) => result.status === "fulfilled").length;
+        failedCount += results.filter((result) => result.status === "rejected").length;
+        setMessage(`Procesados ${Math.min(start + batch.length, urls.length)} de ${urls.length}…`);
+      }
+      setBulkSources("");
+      await loadEpisodes(seasonId);
+      setMessage(`${createdCount} episodios agregados${failedCount ? `; ${failedCount} necesitan revisión` : " y enviados a preparación"}.`);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const detectSeasonIntros = async () => {
+    if (!seasonId) return;
+    setMessage("Análisis de intros en cola. Puedes seguir trabajando mientras se procesa.");
+    try {
+      await request(`/admin/seasons/${seasonId}/detect-intros`, session, {
+        method: "POST",
+      });
+      await loadEpisodes(seasonId);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "No se pudo iniciar el análisis",
+      );
+    }
+  };
+  const updateEpisode = async (
+    x: AdminEpisode,
+    changes: Record<string, unknown>,
+  ) => {
+    try {
+      await request(`/admin/episodes/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      if (typeof changes.playback_url === "string" && changes.playback_url) {
+        await request(`/admin/episodes/${x.id}/validate-source`, session, { method: "POST" });
+        await request(`/admin/episodes/${x.id}/processing/retry`, session, { method: "POST" });
+        setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+      }
+      await loadEpisodes(seasonId);
+      setMessage(typeof changes.playback_url === "string" && changes.playback_url ? "Enlace guardado. Se están generando portada y fotogramas." : "Episodio actualizado.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo actualizar el episodio",
+      );
+      throw error;
+    }
+  };
+  const validateEpisode = async (x: AdminEpisode) => {
+    setMessage(
+      `Validando la fuente de ${x.title}. Puede tardar unos segundos...`,
+    );
+    try {
+      const result = await request<{ status: string }>(
+        `/admin/episodes/${x.id}/validate-source`,
+        session,
+        { method: "POST" },
+      );
+      await loadEpisodes(seasonId);
+      setMessage(
+        result.status === "VALID"
+          ? "Fuente del episodio validada."
+          : "El backend no pudo acceder o reconocer la fuente del episodio.",
+      );
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo validar");
+    }
+  };
+  const captureEpisode = async (x: AdminEpisode) => {
+    setMessage("Preparando para TV… la barra aparece ahora.");
+    try {
+      await request(`/admin/episodes/${x.id}/processing/retry`, session, {
+        method: "POST",
+      });
+      setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+      setMessage("Procesando en tiempo real. Sigue el avance debajo del episodio.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo capturar");
+    }
+  };
+  const openPreview = async (x: AdminEpisode) => {
+    try {
+      const src = await request<PreviewSource>(
+        `/admin/episodes/${x.id}/preview`,
+        session,
+        { method: "POST" },
+      );
+      setPreview({ item: x, source: src });
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "Valida la fuente antes de verla",
+      );
+    }
+  };
+  const archive = async (x: { kind: string; id: string }) => {
+    try {
+      await request(`/admin/${x.kind}/${x.id}`, session, { method: "DELETE" });
+      await loadSeries();
+      await loadSeasons(seriesId);
+      await loadEpisodes(seasonId);
+      setMessage("Contenido archivado.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo archivar el contenido",
+      );
+      throw error;
+    }
+  };
+  const remove = async (x: {
+    kind: "series" | "seasons" | "episodes";
+    id: string;
+  }) => {
+    try {
+      await request(`/admin/${x.kind}/${x.id}/permanent`, session, {
+        method: "DELETE",
+      });
+      setHardDeleting(null);
+      if (x.kind === "series") {
+        setSeriesId("");
+        setSeasonId("");
+        setSeasons([]);
+        setEpisodes([]);
+        await loadSeries();
+      } else if (x.kind === "seasons") {
+        setSeasonId("");
+        setEpisodes([]);
+        await loadSeasons(seriesId);
+      } else {
+        await loadEpisodes(seasonId);
+      }
+      setMessage("Contenido eliminado definitivamente.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "No se pudo eliminar el contenido",
+      );
+    }
+  };
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Series y episodios</h2>
+          <p>
+            Administra la serie, sus temporadas y cada episodio desde un solo
+            lugar.
+          </p>
+        </div>
+        <button className="button primary" onClick={() => setCreatingSeries(true)}>
+          Crear serie
+        </button>
+      </div>
+      {creatingSeries && <article className="form-panel">
+        <h3>Crear serie</h3>
+        <p className="form-help">Busca el nombre para cargar descripción, valoración, reparto e imágenes. Todo puede corregirse antes de guardar.</p>
+        <div className="search">
+          <Field label="Buscar ficha de la serie">
+            <input value={seriesMetadataQuery} onChange={(event) => setSeriesMetadataQuery(event.target.value)} placeholder="Ejemplo: Dark" />
+          </Field>
+          <button onClick={() => void searchSeriesMetadata()}>Buscar</button>
+        </div>
+        {seriesMetadataResults.length > 0 && (
+          <div className="metadata-search-results">
+            {seriesMetadataResults.map((item) => (
+              <button key={item.provider_id} className={selectedSeriesMetadata?.provider_id === item.provider_id ? "selected" : ""} onClick={() => void chooseSeriesMetadata(item)}>
+                {item.poster_url ? <img src={item.poster_url} alt="" /> : <span className="result-poster">TV</span>}
+                <span><strong>{item.title}</strong><small>{item.year || "Año pendiente"} · {item.provider_rating ?? "sin valoración"}</small></span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="form-grid">
+          <Field label="Título">
+            <input
+              value={seriesTitle}
+              onChange={(e) => setSeriesTitle(e.target.value)}
+            />
+          </Field>
+          <Field label="Descripción" wide>
+            <textarea
+              rows={3}
+              value={seriesDescription}
+              onChange={(e) => setSeriesDescription(e.target.value)}
+            />
+          </Field>
+          <Field label="Año">
+            <input type="number" min="1888" value={seriesYear || ""} onChange={(event) => setSeriesYear(Number(event.target.value))} />
+          </Field>
+          <Field label="Creadores / dirección">
+            <input value={seriesDirector} onChange={(event) => setSeriesDirector(event.target.value)} />
+          </Field>
+          <Field label="Géneros" hint="Sepáralos con comas">
+            <input value={seriesGenres} onChange={(event) => setSeriesGenres(event.target.value)} />
+          </Field>
+          <Field label="Reparto" hint="Nombres separados por comas">
+            <input value={seriesCast} onChange={(event) => setSeriesCast(event.target.value)} />
+          </Field>
+          <Field label="Poster URL">
+            <input type="url" value={seriesPoster} onChange={(event) => setSeriesPoster(event.target.value)} />
+          </Field>
+          <Field label="Backdrop URL">
+            <input type="url" value={seriesBackdrop} onChange={(event) => setSeriesBackdrop(event.target.value)} />
+          </Field>
+        </div>
+        {selectedSeriesMetadata && <div className="metadata-inline-summary"><strong>{selectedSeriesMetadata.provider_rating ?? "—"}</strong><span>valoración · {selectedSeriesMetadata.provider_vote_count?.toLocaleString() ?? "sin"} votos</span></div>}
+        <button className="button primary" onClick={() => void createSeries()}>
+          Crear serie
+        </button>
+        <button className="button secondary" onClick={() => setCreatingSeries(false)}>
+          Cancelar
+        </button>
+      </article>}
+      <p className="feedback" aria-live="polite">
+        {message}
+      </p>
+      <div className="workspace-grid">
+        <section className="workspace-panel">
+          <h3>1. Elige una serie</h3>
+          {series.length === 0 && (
+            <EmptyState
+              title="Aún no hay series"
+              copy="Crea una serie para añadir temporadas y episodios."
+              action="Crear serie"
+              onAction={() => setCreatingSeries(true)}
+            />
+          )}
+          <div className="selection-list">
+            {series.map((x) => (
+              <button
+                className={`series-choice ${seriesId === x.id ? "selected" : ""}`}
+                onClick={() => setSeriesId(x.id)}
+                key={x.id}
+              >
+                {x.poster_url ? <img src={x.poster_url} alt="" /> : <span className="series-choice-placeholder">TV</span>}
+                <span><strong>{x.title}</strong><small>{x.year || "Año pendiente"} · {x.provider_rating ?? "sin valoración"}</small></span>
+                <Status
+                  active={x.published}
+                  label={x.published ? "Publicada" : "Borrador"}
+                />
+              </button>
+            ))}
+          </div>
+          {seriesId && (() => {
+            const selectedItem = series.find((item) => item.id === seriesId);
+            if (!selectedItem) return null;
+            return <div className="selected-series-summary">
+              <p>{selectedItem.description || "Sin sinopsis todavía."}</p>
+              <span>{selectedItem.genres?.join(" · ") || "Géneros pendientes"}</span>
+              <small>{selectedItem.cast?.slice(0, 4).join(", ") || "Reparto pendiente"}</small>
+            </div>;
+          })()}
+          {seriesId && (
+            <div className="panel-actions">
+              <button
+                onClick={() =>
+                  setEditingSeries(
+                    series.find((x) => x.id === seriesId) ?? null,
+                  )
+                }
+              >
+                Editar serie
+              </button>
+              <button
+                onClick={() => {
+                  const x = series.find((s) => s.id === seriesId);
+                  if (x) void updateSeries(x, { published: !x.published });
+                }}
+              >
+                {series.find((x) => x.id === seriesId)?.published
+                  ? "Despublicar"
+                  : "Publicar serie"}
+              </button>
+              <button
+                className="danger-action"
+                onClick={() => {
+                  const x = series.find((s) => s.id === seriesId);
+                  if (x)
+                    setDeleting({ kind: "series", id: x.id, title: x.title });
+                }}
+              >
+                Archivar
+              </button>
+              {session.role === "SUPER_ADMIN" && (
+                <button
+                  className="danger-action"
+                  onClick={() => {
+                    const x = series.find((s) => s.id === seriesId);
+                    if (x)
+                      setHardDeleting({ kind: "series", id: x.id, title: x.title });
+                  }}
+                >
+                  Eliminar
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+        <section className="workspace-panel">
+          <h3>2. Temporadas</h3>
+          <div className="inline-create">
+            <Field label="Número">
+              <input
+                type="number"
+                min="0"
+                value={seasonNumber}
+                onChange={(e) => setSeasonNumber(Number(e.target.value))}
+              />
+            </Field>
+            <button
+              className="button secondary"
+              disabled={!seriesId}
+              onClick={() => void createSeason()}
+            >
+              Añadir temporada
+            </button>
+          </div>
+          <div className="selection-list">
+            {seasons.map((x) => (
+              <button
+                className={seasonId === x.id ? "selected" : ""}
+                onClick={() => setSeasonId(x.id)}
+                key={x.id}
+              >
+                <span>{x.title || `Temporada ${x.season_number}`}</span>
+                <small>{episodes.length} episodios visibles</small>
+              </button>
+            ))}
+          </div>
+          {seasonId && (
+            <div className="panel-actions">
+              <button
+                onClick={() =>
+                  setEditingSeason(
+                    seasons.find((season) => season.id === seasonId) ?? null,
+                  )
+                }
+              >
+                Editar temporada
+              </button>
+              <button onClick={() => void detectSeasonIntros()}>
+                Detectar intros automáticamente
+              </button>
+              <button
+                className="danger-action"
+                onClick={() => {
+                  const x = seasons.find((s) => s.id === seasonId);
+                  if (x)
+                    setDeleting({
+                      kind: "seasons",
+                      id: x.id,
+                      title: x.title || `Temporada ${x.season_number}`,
+                    });
+                }}
+              >
+                Archivar temporada
+              </button>
+              {session.role === "SUPER_ADMIN" && (
+                <button
+                  className="danger-action"
+                  onClick={() => {
+                    const x = seasons.find((s) => s.id === seasonId);
+                    if (x)
+                      setHardDeleting({
+                        kind: "seasons",
+                        id: x.id,
+                        title: x.title || `Temporada ${x.season_number}`,
+                      });
+                  }}
+                >
+                  Eliminar temporada
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+      {seasonId && (
+        <div className="content-list">
+          {episodes.map((x) => (
+              <article className="content-row" key={x.id}>
+                <div className="episode-still">
+                  {x.artwork_url || x.thumbnail_url ? (
+                    <img src={x.artwork_url || x.thumbnail_url} alt="" />
+                  ) : (
+                    <div className="episode-still-placeholder" />
+                  )}
+                  <strong>{x.episode_number}. {x.title}</strong>
+                </div>
+                <div className="row-main">
+                  <strong>
+                    {x.episode_number}. {x.title}
+                  </strong>
+                  <span>
+                    Intro: {x.intro_start_seconds}s a {x.intro_end_seconds}s ·
+                    Créditos: {x.credits_start_seconds || "pendiente"}s
+                  </span>
+                  <span>
+                    {introDetectionLabel(x)}
+                    {x.intro_detection_confidence !== undefined
+                      ? ` · ${Math.round(x.intro_detection_confidence * 100)}% confianza`
+                      : ""}
+                    {x.intro_detection_status === "REVIEW" &&
+                    x.intro_suggested_start_seconds !== undefined
+                      ? ` · sugerencia ${x.intro_suggested_start_seconds}s–${x.intro_suggested_end_seconds}s`
+                      : ""}
+                  </span>
+                  <div className="status-line">
+                    <Status
+                      active={x.published}
+                      label={x.published ? "Publicado" : "Borrador"}
+                    />
+                    <Status active={x.source_status === "VALID"} label={sourceStatusLabel(x.source_status)} />
+                  </div>
+                  <ProcessingStatus session={session} entityType="episodes" entityId={x.id} onMessage={setMessage} kick={prepKick[x.id] || 0} />
+                </div>
+                <div className="row-actions">
+                  <button onClick={() => setEditingEpisode(x)}>Editar</button>
+                  <button onClick={() => void openPreview(x)}>
+                    Vista previa
+                  </button>
+                  <button onClick={() => void validateEpisode(x)}>
+                    Validar fuente
+                  </button>
+                  <button onClick={() => void captureEpisode(x)}>
+                    Preparar para TV
+                  </button>
+                  <button
+                    className="primary-action"
+                    onClick={() =>
+                      void updateEpisode(x, { published: !x.published })
+                    }
+                  >
+                    {x.published ? "Despublicar" : "Publicar"}
+                  </button>
+                  <button
+                    className="danger-action"
+                    onClick={() =>
+                      setDeleting({
+                        kind: "episodes",
+                        id: x.id,
+                        title: x.title,
+                      })
+                    }
+                  >
+                    Archivar
+                  </button>
+                  {session.role === "SUPER_ADMIN" && (
+                    <button
+                      className="danger-action"
+                      onClick={() =>
+                        setHardDeleting({
+                          kind: "episodes",
+                          id: x.id,
+                          title: x.title,
+                        })
+                      }
+                    >
+                      Eliminar
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+      )}
+      {editingSeries && (
+        <SeriesEditDialog
+          item={editingSeries}
+          onClose={() => setEditingSeries(null)}
+          onSave={async (changes) => {
+            await updateSeries(editingSeries, changes);
+            setEditingSeries(null);
+          }}
+        />
+      )}
+      {editingSeason && (
+        <SeasonEditDialog
+          item={editingSeason}
+          session={session}
+          episodes={episodes}
+          onClose={() => setEditingSeason(null)}
+          onSave={async (changes) => {
+            await updateSeason(editingSeason, changes);
+            setEditingSeason(null);
+          }}
+          onEpisodeSave={async (episode, changes) => {
+            await updateEpisode(episode, changes);
+          }}
+          onMessage={setMessage}
+          onEditEpisode={setEditingEpisode}
+        />
+      )}
+      {editingEpisode && (
+        <EpisodeEditDialog
+          item={editingEpisode}
+          onClose={() => setEditingEpisode(null)}
+          onSave={async (changes) => {
+            await updateEpisode(editingEpisode, changes);
+            setEditingEpisode(null);
+          }}
+        />
+      )}
+      {preview && (
+        <PreviewDialog
+          title={preview.item.title}
+          source={preview.source}
+          onClose={() => setPreview(null)}
+        />
+      )}{" "}
+      {deleting && (
+        <ConfirmDialog
+          title={`Archivar ${deleting.title}`}
+          message="El contenido dejará de aparecer en el Admin y en las aplicaciones TV."
+          onClose={() => setDeleting(null)}
+          onConfirm={() => archive(deleting)}
+        />
+      )}
+      {hardDeleting && (
+        <ConfirmDialog
+          title={`Eliminar ${hardDeleting.title}`}
+          message="Esta acción es definitiva. También se eliminarán episodios, fuentes y progreso relacionados cuando corresponda."
+          confirmLabel="Eliminar definitivamente"
+          onClose={() => setHardDeleting(null)}
+          onConfirm={() => remove(hardDeleting)}
+        />
+      )}
+    </section>
+  );
+}
+function SeasonEditDialog({
+  item,
+  session,
+  episodes: initialEpisodes,
+  onSave,
+  onEpisodeSave,
+  onMessage,
+  onEditEpisode,
+  onClose,
+}: {
+  item: AdminSeason;
+  session: Session;
+  episodes: AdminEpisode[];
+  onSave: (x: Record<string, unknown>) => Promise<void>;
+  onEpisodeSave: (episode: AdminEpisode, changes: Record<string, unknown>) => Promise<void>;
+  onMessage: (msg: string) => void;
+  onEditEpisode: (episode: AdminEpisode) => void;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [number, setNumber] = useState(item.season_number),
+    [title, setTitle] = useState(item.title),
+    [order, setOrder] = useState(item.order),
+    [episodes, setEpisodes] = useState(initialEpisodes),
+    [newEpisodeNumber, setNewEpisodeNumber] = useState(() => Math.max(0, ...initialEpisodes.map((episode) => episode.episode_number)) + 1 || 1),
+    [newEpisodeTitle, setNewEpisodeTitle] = useState(""),
+    [newEpisodeUrl, setNewEpisodeUrl] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  const addEpisodeInDialog = async () => {
+    const playback = newEpisodeUrl.trim() ? emulatorSourceUrl(newEpisodeUrl) : "";
+    const existing = episodes.find((episode) => episode.episode_number === newEpisodeNumber);
+    if (existing) {
+      if (!playback) {
+        onMessage("Ese número ya existe. Pega el enlace HLS/MP4 para rellenarlo.");
+        return;
+      }
+      try {
+        await onEpisodeSave(existing, {
+          playback_url: playback,
+          source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4",
+        });
+        await request(`/admin/episodes/${existing.id}/validate-source`, session, { method: "POST" });
+        await request(`/admin/episodes/${existing.id}/processing/retry`, session, { method: "POST" });
+        setNewEpisodeUrl("");
+        onMessage("Enlace guardado en el episodio existente. Se están generando portada y fotogramas.");
+      } catch (e) {
+        onMessage(e instanceof Error ? e.message : "No se pudo guardar el enlace");
+      }
+      return;
+    }
+    if (!newEpisodeTitle.trim()) return;
+    try {
+      const created = await request<AdminEpisode>(`/admin/seasons/${item.id}/episodes`, session, {
+        method: "POST",
+        body: JSON.stringify({
+          episode_number: newEpisodeNumber,
+          title: newEpisodeTitle,
+          playback_url: playback,
+          source_type: playback ? (playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4") : "",
+          publish: false,
+        }),
+      });
+      if (playback) {
+        await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+        await request(`/admin/episodes/${created.id}/processing/retry`, session, { method: "POST" });
+      }
+      setNewEpisodeTitle("");
+      setNewEpisodeUrl("");
+      setNewEpisodeNumber(newEpisodeNumber + 1);
+      setEpisodes([...episodes, created].sort((a, b) => a.episode_number - b.episode_number));
+      onMessage(playback ? "Episodio añadido. Se están generando portada y fotogramas." : "Episodio añadido sin enlace.");
+    } catch (e) {
+      onMessage(e instanceof Error ? e.message : "No se pudo añadir el episodio");
+    }
+  };
+  const saveEpisodeNumber = async (episode: AdminEpisode, value: number) => {
+    if (!Number.isFinite(value) || value < 0 || value === episode.episode_number) return;
+    await onEpisodeSave(episode, { episode_number: value, order: value });
+    setEpisodes((current) =>
+      current
+        .map((item) => (item.id === episode.id ? { ...item, episode_number: value, order: value } : item))
+        .sort((a, b) => a.episode_number - b.episode_number),
+    );
+  };
+  return (
+    <dialog ref={dialog} className="modal" onClose={onClose} style={{maxWidth:"960px", width:"94%"}}>
+      <div className="modal-head">
+        <h2>Editar Temporada {item.season_number}</h2>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid" style={{marginBottom:24}}>
+        <Field label="Número">
+          <input
+            type="number"
+            min="0"
+            value={number}
+            onChange={(event) => setNumber(Number(event.target.value))}
+          />
+        </Field>
+        <Field label="Orden">
+          <input
+            type="number"
+            min="0"
+            value={order}
+            onChange={(event) => setOrder(Number(event.target.value))}
+          />
+        </Field>
+        <Field label="Título" wide>
+          <input
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        </Field>
+      </div>
+      <h3>Episodios de esta temporada ({episodes.length})</h3>
+      <table style={{width:"100%", borderCollapse:"collapse", marginBottom:24}}>
+        <thead>
+          <tr style={{background:"var(--night-900)"}}>
+            <th style={{textAlign:"left",padding:"10px 8px"}}>Nº</th>
+            <th style={{textAlign:"left",padding:"10px 8px"}}>Título</th>
+            <th style={{textAlign:"left",padding:"10px 8px"}}>Enlace</th>
+            <th style={{textAlign:"left",padding:"10px 8px"}}>Intro</th>
+            <th style={{textAlign:"left",padding:"10px 8px"}}>Créditos</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {episodes.map(ep => (
+            <tr key={ep.id} style={{borderTop:"1px solid var(--border)"}}>
+              <td style={{padding:"10px 8px"}}>
+                <input
+                  type="number"
+                  min="0"
+                  value={ep.episode_number}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    setEpisodes((current) => current.map((item) => item.id === ep.id ? { ...item, episode_number: value } : item));
+                  }}
+                  onBlur={(event) => void saveEpisodeNumber(ep, Number(event.target.value))}
+                  style={{width:64}}
+                />
+              </td>
+              <td style={{padding:"10px 8px"}}>
+                <div className="episode-still">
+                  {ep.artwork_url || ep.thumbnail_url ? (
+                    <img src={ep.artwork_url || ep.thumbnail_url} alt="" />
+                  ) : (
+                    <div className="episode-still-placeholder" />
+                  )}
+                  <strong>{ep.title}</strong>
+                </div>
+                <ProcessingStatus session={session} entityType="episodes" entityId={ep.id} onMessage={onMessage} kick={0} />
+              </td>
+              <td style={{padding:"10px 8px",fontSize:"13px",color:"var(--muted)"}}>{ep.source_status === "MISSING" ? "Sin enlace" : "Enlace configurado (protegido)"}</td>
+              <td style={{padding:"10px 8px",fontSize:"13px"}}>{ep.intro_start_seconds || 0}s – {ep.intro_end_seconds || 0}s</td>
+              <td style={{padding:"10px 8px",fontSize:"13px"}}>{ep.credits_start_seconds || "pendiente"}</td>
+              <td style={{padding:"10px 8px"}}>
+                <button onClick={() => onEditEpisode(ep)} className="button secondary" style={{fontSize:"12px",padding:"6px 12px"}}>Editar</button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h4>Añadir episodio a esta temporada</h4>
+      <div className="form-grid" style={{marginBottom:16}}>
+        <Field label="Número">
+          <input type="number" value={newEpisodeNumber} onChange={e => setNewEpisodeNumber(Number(e.target.value))} />
+        </Field>
+        <Field label="Título">
+          <input value={newEpisodeTitle} onChange={e => setNewEpisodeTitle(e.target.value)} placeholder="Episodio 1" />
+        </Field>
+        <Field label="URL HLS o MP4 (opcional)" wide>
+          <input type="url" value={newEpisodeUrl} onChange={e => setNewEpisodeUrl(e.target.value)} placeholder="https://...m3u8" />
+        </Field>
+      </div>
+      <button className="button primary" onClick={addEpisodeInDialog}>Añadir episodio</button>
+      <div className="modal-actions" style={{marginTop:32}}>
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button
+          className="button primary"
+          onClick={() => void onSave({ season_number: number, title, order })}
+        >
+          Guardar temporada
+        </button>
+      </div>
+    </dialog>
+  );
+}
+function SeriesEditDialog({
+  item,
+  onSave,
+  onClose,
+}: {
+  item: AdminSeries;
+  onSave: (x: Record<string, unknown>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [title, setTitle] = useState(item.title),
+    [description, setDescription] = useState(item.description),
+    [year, setYear] = useState(item.year),
+    [age, setAge] = useState(item.age_rating),
+    [poster, setPoster] = useState(item.poster_url ?? ""),
+    [backdrop, setBackdrop] = useState(item.backdrop_url ?? "");
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  return (
+    <dialog ref={dialog} className="modal edit-modal">
+      <div className="modal-head">
+        <h2>Editar serie</h2>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid">
+        <Field label="Título">
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+        <Field label="Año">
+          <input
+            type="number"
+            value={year || ""}
+            onChange={(e) => setYear(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Clasificación">
+          <input value={age} onChange={(e) => setAge(e.target.value)} />
+        </Field>
+        <Field label="Descripción" wide>
+          <textarea
+            rows={4}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Field label="Poster URL" wide>
+          <input value={poster} onChange={(e) => setPoster(e.target.value)} />
+        </Field>
+        <Field label="Backdrop URL" wide>
+          <input
+            value={backdrop}
+            onChange={(e) => setBackdrop(e.target.value)}
+          />
+        </Field>
+      </div>
+      <div className="modal-actions">
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button
+          className="button primary"
+          onClick={() =>
+            void onSave({
+              title,
+              description,
+              year,
+              age_rating: age,
+              poster_url: poster,
+              backdrop_url: backdrop,
+            })
+          }
+        >
+          Guardar cambios
+        </button>
+      </div>
+    </dialog>
+  );
+}
+function EpisodeEditDialog({
+  item,
+  onSave,
+  onClose,
+}: {
+  item: AdminEpisode;
+  onSave: (x: Record<string, unknown>) => Promise<void>;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null),
+    [number, setNumber] = useState(item.episode_number),
+    [title, setTitle] = useState(item.title),
+    [description, setDescription] = useState(item.description),
+    [introStart, setIntroStart] = useState(item.intro_start_seconds),
+    [introEnd, setIntroEnd] = useState(item.intro_end_seconds),
+    [credits, setCredits] = useState(item.credits_start_seconds),
+    [source, setSource] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+    return () => dialog.current?.close();
+  }, []);
+  const save = () => {
+    const changes: Record<string, unknown> = {
+      episode_number: number,
+      order: number,
+      title,
+      description,
+      intro_start_seconds: introStart,
+      intro_end_seconds: introEnd,
+      credits_start_seconds: credits,
+    };
+    if (source) {
+      changes.playback_url = emulatorSourceUrl(source);
+      changes.source_type = source.toLowerCase().endsWith(".m3u8")
+        ? "HLS"
+        : "MP4";
+    }
+    return onSave(changes);
+  };
+  return (
+    <dialog ref={dialog} className="modal edit-modal">
+      <div className="modal-head">
+        <h2>Editar episodio</h2>
+        <button className="icon-action" onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+      <div className="form-grid">
+        <Field label="Número">
+          <input type="number" min="0" value={number} onChange={(e) => setNumber(Number(e.target.value))} />
+        </Field>
+        <Field label="Título" wide>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </Field>
+        <Field label="Descripción" wide>
+          <textarea
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Field label="Inicio de intro">
+          <input
+            type="number"
+            value={introStart}
+            onChange={(e) => setIntroStart(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Fin de intro">
+          <input
+            type="number"
+            value={introEnd}
+            onChange={(e) => setIntroEnd(Number(e.target.value))}
+          />
+        </Field>
+        <Field label="Inicio de créditos">
+          <input
+            type="number"
+            value={credits}
+            onChange={(e) => setCredits(Number(e.target.value))}
+          />
+        </Field>
+        <Field label={item.source_status === "MISSING" ? "URL HLS o MP4" : "Reemplazar fuente (opcional)"} wide>
+          <input
+            type="url"
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+            placeholder="https://...m3u8 o .mp4"
+          />
+        </Field>
+      </div>
+      <div className="modal-actions">
+        <button className="button secondary" onClick={onClose}>
+          Cancelar
+        </button>
+        <button className="button primary" onClick={() => void save()}>
+          Guardar cambios
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+type FeaturedItem = {
+  id: string;
+  title: string;
+  kind: "movies" | "series" | "channels";
+  featured: boolean;
+  priority: number;
+  published: boolean;
+};
+function Featured({ session }: { session: Session }) {
+  const [items, setItems] = useState<FeaturedItem[]>([]),
+    [message, setMessage] = useState("Cargando contenido..."),
+    [priorities, setPriorities] = useState<Record<string, number>>({});
+  const load = () =>
+    Promise.all([
+      request<{ items: AdminMovie[] }>("/admin/movies", session),
+      request<{ items: AdminSeries[] }>("/admin/series", session),
+      request<{ items: AdminChannel[] }>("/admin/channels", session),
+    ])
+      .then(([m, s, c]) => {
+        const next = [
+          ...m.items.map((x) => ({ ...x, kind: "movies" as const })),
+          ...s.items.map((x) => ({ ...x, kind: "series" as const })),
+          ...c.items.map((x) => ({
+            ...x,
+            title: x.name,
+            kind: "channels" as const,
+          })),
+        ]
+          .filter((x) => x.published)
+          .sort((a, b) => b.priority - a.priority);
+        setItems(next);
+        setPriorities(
+          Object.fromEntries(
+            next.map((x) => [`${x.kind}-${x.id}`, x.priority]),
+          ),
+        );
+        setMessage("");
+      })
+      .catch((e) =>
+        setMessage(
+          e instanceof Error ? e.message : "No se pudieron cargar destacados",
+        ),
+      );
+  useEffect(() => {
+    void load();
+  }, [session]);
+  const update = async (
+    x: FeaturedItem,
+    changes: { featured?: boolean; priority?: number },
+  ) => {
+    try {
+      await request(`/admin/${x.kind}/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await load();
+      setMessage("Orden del Home actualizado.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo actualizar");
+    }
+  };
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Contenido destacado</h2>
+          <p>
+            Elige qué contenido tendrá mayor visibilidad en las aplicaciones TV.
+          </p>
+        </div>
+      </div>
+      <p className="feedback" aria-live="polite">
+        {message}
+      </p>
+      <div className="content-list">
+        {items.map((x) => {
+          const key = `${x.kind}-${x.id}`;
+          return (
+            <article className="content-row compact" key={key}>
+              <div className="row-main">
+                <strong>{x.title}</strong>
+                <span>
+                  {x.kind === "movies"
+                    ? "Película"
+                    : x.kind === "series"
+                      ? "Serie"
+                      : "Canal"}
+                </span>
+              </div>
+              <div className="row-actions">
+                <Status
+                  active={x.featured}
+                  label={x.featured ? "Destacado" : "Normal"}
+                />
+                <label className="priority-field">
+                  Orden<span className="sr-only"> de {x.title}</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={priorities[key] ?? 0}
+                    onChange={(e) =>
+                      setPriorities((current) => ({
+                        ...current,
+                        [key]: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </label>
+                <button
+                  onClick={() =>
+                    void update(x, { priority: priorities[key] ?? 0 })
+                  }
+                >
+                  Guardar orden
+                </button>
+                <button
+                  className="primary-action"
+                  onClick={() => void update(x, { featured: !x.featured })}
+                >
+                  {x.featured ? "Quitar destacado" : "Destacar"}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      {!message && items.length === 0 && (
+        <EmptyState
+          title="No hay contenido publicado"
+          copy="Publica una película, serie o canal antes de organizar el Home."
+        />
+      )}
+    </section>
+  );
+}
+
+type AdminUser = {
+  id: string;
+  username: string;
+  role: "SUPER_ADMIN" | "CONTENT_MANAGER" | "SUPPORT";
+  active: boolean;
+};
+function Administrators({ session }: { session: Session }) {
+  const [items, setItems] = useState<AdminUser[]>([]),
+    [username, setUsername] = useState(""),
+    [password, setPassword] = useState(""),
+    [role, setRole] = useState<AdminUser["role"]>("CONTENT_MANAGER"),
+    [message, setMessage] = useState("");
+  const load = () =>
+    request<{ items: AdminUser[] }>("/admin/administrators", session)
+      .then((x) => {
+        setItems(x.items);
+        setMessage("");
+      })
+      .catch((e) =>
+        setMessage(
+          e instanceof Error
+            ? e.message
+            : "No se pudieron cargar administradores",
+        ),
+      );
+  useEffect(() => {
+    void load();
+  }, [session]);
+  const create = async () => {
+    try {
+      await request("/admin/administrators", session, {
+        method: "POST",
+        body: JSON.stringify({ username, password, role }),
+      });
+      setUsername("");
+      setPassword("");
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo crear");
+    }
+  };
+  const update = async (
+    x: AdminUser,
+    changes: Partial<Pick<AdminUser, "role" | "active">>,
+  ) => {
+    try {
+      await request(`/admin/administrators/${x.id}`, session, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      await load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "No se pudo actualizar");
+    }
+  };
+  return (
+    <section className="movie-form">
+      <article className="metadata">
+        <h2>Nuevo administrador</h2>
+        <div className="source">
+          <label>
+            Usuario
+            <input
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </label>
+          <label>
+            Contraseña temporal
+            <input
+              type="password"
+              minLength={8}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          <label>
+            Rol
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as AdminUser["role"])}
+            >
+              <option>CONTENT_MANAGER</option>
+              <option>SUPPORT</option>
+              <option>SUPER_ADMIN</option>
+            </select>
+          </label>
+        </div>
+        <button onClick={create}>Crear administrador</button>
+      </article>
+      {message && <p className="error">{message}</p>}
+      <div className="results">
+        {items.map((x) => (
+          <article className="metadata" key={x.id}>
+            <strong>{x.username}</strong>
+            <span>
+              {x.role} · {x.active ? "Activo" : "Revocado"}
+            </span>
+            <div className="actions">
+              <select
+                value={x.role}
+                onChange={(e) =>
+                  update(x, { role: e.target.value as AdminUser["role"] })
+                }
+              >
+                <option>SUPER_ADMIN</option>
+                <option>CONTENT_MANAGER</option>
+                <option>SUPPORT</option>
+              </select>
+              <button
+                className="secondary"
+                onClick={() => update(x, { active: !x.active })}
+              >
+                {x.active ? "Revocar" : "Activar"}
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+function Placeholder({
+  page,
+  onNewMovie,
+}: {
+  page: string;
+  onNewMovie: () => void;
+}) {
+  const isMovies = page === "movies";
+  return (
+    <section className="empty">
+      <div>
+        <p className="eyebrow">{title(page).toUpperCase()}</p>
+        <h2>
+          {isMovies
+            ? "Construye la biblioteca de Tecnocable GO"
+            : "Módulo todavía no disponible"}
+        </h2>
+        <p>
+          {isMovies
+            ? "Importa metadata, configura HLS/MP4 y publica sin exponer fuentes privadas a los clientes TV."
+            : "El backend aún no expone el CRUD de esta sección. No se muestran datos simulados."}
+        </p>
+        {isMovies && <button onClick={onNewMovie}>Nueva película</button>}
+      </div>
+    </section>
+  );
+}
+
+function MovieForm({
+  session,
+  onDone,
+}: {
+  session: Session;
+  onDone: () => void;
+}) {
+  const [query, setQuery] = useState(""),
+    [results, setResults] = useState<MetadataMovie[]>([]),
+    [selected, setSelected] = useState<MetadataMovie | null>(null),
+    [title, setMovieTitle] = useState(""),
+    [description, setDescription] = useState(""),
+    [year, setYear] = useState(0),
+    [runtime, setRuntime] = useState(0),
+    [ageRating, setAgeRating] = useState("ATP"),
+    [genres, setGenres] = useState(""),
+    [poster, setPoster] = useState(""),
+    [backdrop, setBackdrop] = useState(""),
+    [trailer, setTrailer] = useState(""),
+    [playbackURL, setPlaybackURL] = useState(""),
+    [sourceType, setSourceType] = useState("HLS"),
+    [message, setMessage] = useState(""),
+    [saving, setSaving] = useState(false);
+  const search = async () => {
+    setMessage("");
+    try {
+      const result = await request<{ items: MetadataMovie[] }>(
+        `/admin/metadata/movies?q=${encodeURIComponent(query)}`,
+        session,
+      );
+      setResults(result.items);
+    } catch (cause) {
+      setMessage(
+        cause instanceof Error ? cause.message : "No se pudo buscar metadata",
+      );
+    }
+  };
+  const applyMetadata = (item: MetadataMovie) => {
+    setSelected(item);
+    setMovieTitle(item.title);
+    setDescription(item.description || "");
+    setYear(item.year || 0);
+    setRuntime(item.runtime_minutes || 0);
+    setAgeRating(item.age_rating || "ATP");
+    setGenres(item.genres.join(", "));
+    setPoster(item.poster_url || "");
+    setBackdrop(item.backdrop_url || "");
+  };
+  const choose = async (item: MetadataMovie) => {
+    applyMetadata(item);
+    setMessage("Cargando ficha completa…");
+    try {
+      const detail = await request<MetadataMovie>(
+        `/admin/metadata/movies/${encodeURIComponent(item.provider_id)}`,
+        session,
+      );
+      applyMetadata(detail);
+      setMessage("Ficha cargada. Puedes corregir cualquier dato antes de guardar.");
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "No se pudo cargar la ficha completa");
+    }
+  };
+  const save = async () => {
+    if (!title.trim()) return setMessage("El título es obligatorio");
+    if (!playbackURL.trim()) return setMessage("Agrega una URL HLS o MP4 para continuar");
+    const sourceURL =
+      sourceType === "MP4" ? emulatorSourceUrl(playbackURL) : playbackURL;
+    if (sourceURL !== playbackURL) setPlaybackURL(sourceURL);
+    setSaving(true);
+    try {
+      const created = await request<AdminMovie>("/admin/movies", session, {
+        method: "POST",
+        body: JSON.stringify({
+          metadata_id: selected?.provider_id,
+          title,
+          description,
+          year,
+          runtime_minutes: runtime,
+          age_rating: ageRating,
+          genres: genres
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          poster_url: poster,
+          backdrop_url: backdrop,
+          trailer_url: trailer,
+          playback_url: sourceURL,
+          source_type: sourceType,
+          publish: false,
+        }),
+      });
+      const validation = await request<{ status: string }>(
+        `/admin/movies/${created.id}/validate-source`,
+        session,
+        { method: "POST" },
+      );
+      if (validation.status !== "VALID") {
+        setMessage("La película se guardó como borrador, pero la fuente no está disponible. Corrígela desde la biblioteca.");
+      }
+      onDone();
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "No se pudo guardar");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className="movie-form">
+      <article className="metadata guided-form">
+        <h2>Nueva película</h2>
+        <p>
+          Busca metadata para autocompletar o llena los campos manualmente. La
+          fuente se guarda protegida y debe validarse antes de publicar.
+        </p>
+        <ol className="guided-steps" aria-label="Pasos para crear una película">
+          <li className={selected ? "done" : "active"}><b>1</b><span>Buscar ficha<small>Datos y reparto</small></span></li>
+          <li className={title ? "done" : ""}><b>2</b><span>Revisar<small>Corrige los datos</small></span></li>
+          <li className={playbackURL ? "done" : ""}><b>3</b><span>Agregar video<small>HLS o MP4</small></span></li>
+          <li><b>4</b><span>Preparar para TV<small>Automático</small></span></li>
+        </ol>
+        <div className="step-heading"><span>1</span><div><h3>Busca la película</h3><p>Escribe el nombre y elige el resultado correcto. También puedes continuar manualmente.</p></div></div>
+        <div className="search">
+          <label>
+            Buscar metadata
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Interstellar"
+            />
+          </label>
+          <button onClick={search}>Buscar</button>
+        </div>
+        {results.length > 0 && (
+          <div className="results">
+            {results.map((item) => (
+              <button
+                className={
+                  selected?.provider_id === item.provider_id ? "selected" : ""
+                }
+                key={`${item.provider}:${item.provider_id}`}
+                onClick={() => void choose(item)}
+              >
+                <strong>{item.title}</strong>
+                <span>
+                  {item.year} · {item.provider}{" "}
+                  {item.provider_rating ?? "sin rating"}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="step-heading"><span>2</span><div><h3>Revisa la información</h3><p>Estos datos serán visibles en todas las aplicaciones de Tecnocable GO.</p></div></div>
+        <div className="source">
+          <label>
+            Título
+            <input
+              value={title}
+              onChange={(e) => setMovieTitle(e.target.value)}
+            />
+          </label>
+          <label>
+            Año
+            <input
+              type="number"
+              min="1888"
+              value={year || ""}
+              onChange={(e) => setYear(Number(e.target.value))}
+            />
+          </label>
+          <label>
+            Duración (min)
+            <input
+              type="number"
+              min="0"
+              value={runtime || ""}
+              onChange={(e) => setRuntime(Number(e.target.value))}
+            />
+          </label>
+          <label>
+            Clasificación
+            <input
+              value={ageRating}
+              onChange={(e) => setAgeRating(e.target.value)}
+            />
+          </label>
+        </div>
+        <label>
+          Sinopsis
+          <textarea
+            rows={4}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </label>
+        <label>
+          Géneros separados por coma
+          <input value={genres} onChange={(e) => setGenres(e.target.value)} />
+        </label>
+        <label>
+          Poster URL
+          <input
+            type="url"
+            value={poster}
+            onChange={(e) => setPoster(e.target.value)}
+          />
+        </label>
+        <label>
+          Backdrop URL
+          <input
+            type="url"
+            value={backdrop}
+            onChange={(e) => setBackdrop(e.target.value)}
+          />
+        </label>
+        <label>
+          Trailer URL
+          <input
+            type="url"
+            value={trailer}
+            onChange={(e) => setTrailer(e.target.value)}
+          />
+        </label>
+        {selected && (
+          <dl className="metadata-summary">
+            <div>
+              <dt>Proveedor</dt>
+              <dd>{selected.provider}</dd>
+            </div>
+            <div>
+              <dt>Rating</dt>
+              <dd>
+                {selected.provider_rating ?? "sin rating"} ·{" "}
+                {selected.provider_vote_count?.toLocaleString() ?? "sin votos"}{" "}
+                votos
+              </dd>
+            </div>
+            <div>
+              <dt>Dirección</dt>
+              <dd>{selected.director || "No disponible"}</dd>
+            </div>
+            <div>
+              <dt>Reparto</dt>
+              <dd>{selected.cast?.join(", ") || "No disponible"}</dd>
+            </div>
+          </dl>
+        )}
+        <div className="step-heading"><span>3</span><div><h3>Agrega el archivo de reproducción</h3><p>Usa el enlace entregado por Tecnocable. El sistema lo validará y preparará las miniaturas automáticamente.</p></div></div>
+        <div className="source">
+          <label>
+            URL de reproducción
+            <input
+              placeholder="https://vod.example/master.m3u8"
+              value={playbackURL}
+              onChange={(e) => setPlaybackURL(e.target.value)}
+            />
+          </label>
+          <label>
+            Tipo
+            <select
+              value={sourceType}
+              onChange={(e) => setSourceType(e.target.value)}
+            >
+              <option>HLS</option>
+              <option>MP4</option>
+            </select>
+          </label>
+        </div>
+        <div className="actions">
+          <button disabled={saving} onClick={() => void save()}>{saving ? "Guardando y validando…" : "Guardar y preparar"}</button>
+          <button className="secondary" onClick={onDone}>Cancelar</button>
+        </div>
+      </article>
+      {message && <p className="error">{message}</p>}
+    </section>
+  );
+}
+function title(page: string) {
+  return (
+    (
+      {
+        dashboard: "Dashboard",
+        movies: "Películas",
+        "movies-new": "Nueva película",
+        series: "Series",
+        channels: "Canales",
+        categories: "Categorías",
+        featured: "Destacados",
+        customers: "Clientes",
+        administrators: "Administración",
+      } as Record<string, string>
+    )[page] ?? "Tecnocable GO Admin"
+  );
+}
+const Root = window.location.pathname === "/activate" ? DeviceActivation : App;
+createRoot(document.getElementById("root")!).render(<Root />);

@@ -11,6 +11,11 @@ data class Series(
     val genres: List<String>,
     val cast: List<String>,
     val isAdult: Boolean,
+    val featured: Boolean = false,
+    val firstEpisodeId: String? = null,
+    val trailerUrl: String? = null,
+    val advisories: List<ContentAdvisory> = emptyList(),
+    val videoPresentation: VideoPresentation? = null,
 ) {
     init {
         require(year == null || year >= 0) { "year cannot be negative" }

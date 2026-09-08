@@ -75,19 +75,14 @@ class DomainContractTest {
     @Test
     fun playbackProgressRejectsNegativeOrOutOfRangeValuesAndOnlyAcceptsOnDemand() {
         val progress = requiredClass("com.tecnocable.go.domain.model.PlaybackProgress")
-        val onDemand = requiredClass("com.tecnocable.go.domain.model.PlayableContent\$Movie")
-            .getConstructor(String::class.java)
-            .newInstance("movie-1")
-        val live = requiredClass("com.tecnocable.go.domain.model.PlayableContent\$LiveChannel")
-            .getConstructor(String::class.java)
-            .newInstance("channel-1")
-        val constructor = progress.constructors.single { it.parameterCount == 5 }
+        val contentType = requiredClass("com.tecnocable.go.domain.model.ContentType")
+        val movie = contentType.enumConstants.single { (it as Enum<*>).name == "MOVIE" }
+        val constructor = progress.constructors.single { it.parameterCount == 7 }
         val now = Instant.parse("2026-01-01T00:00:00Z")
 
-        assertInvocationRejects { constructor.newInstance("profile-1", onDemand, -1L, 10L, now) }
-        assertInvocationRejects { constructor.newInstance("profile-1", onDemand, 11L, 10L, now) }
-        assertInvocationRejects { constructor.newInstance("profile-1", onDemand, 0L, -1L, now) }
-        assertInvocationRejects { constructor.newInstance("profile-1", live, 0L, 10L, now) }
+        assertInvocationRejects { constructor.newInstance("profile-1", movie, "movie-1", -1L, 10L, now, false) }
+        assertInvocationRejects { constructor.newInstance("profile-1", movie, "movie-1", 11L, 10L, now, false) }
+        assertInvocationRejects { constructor.newInstance("profile-1", movie, "movie-1", 0L, -1L, now, false) }
     }
 
     @Test

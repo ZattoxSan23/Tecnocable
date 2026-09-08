@@ -4,24 +4,51 @@ import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.darkColorScheme
 
 object TecnocableColors {
-    val Night950 = Color(0xFF040B14)
-    val Night900 = Color(0xFF071421)
-    val Night800 = Color(0xFF0B2034)
-    val Sky400 = Color(0xFF38BDF8)
-    val Sky300 = Color(0xFF7DD3FC)
+    val StreamingBlack = Color(0xFF141414)
+    val StreamingSurface = Color(0xFF1B1B1B)
+    val StreamingRaised = Color(0xFF262626)
+    val Night950 = Color(0xFF03070F)
+    val Night900 = Color(0xFF06101C)
+    val Night800 = Color(0xFF0A1B2E)
+    val Night700 = Color(0xFF0E2D45)
+    val Night600 = Color(0xFF143D5E)
+
+    val Blue950 = Color(0xFF081828)
+    val Blue900 = Color(0xFF0C2A4A)
+    val Blue800 = Color(0xFF103D6E)
+    val Blue700 = Color(0xFF165390)
     val Blue600 = Color(0xFF0284C7)
-    val TextPrimary = Color(0xFFF4FAFF)
-    val TextSecondary = Color(0xFFA9C0D2)
-    val Error = Color(0xFFFF6B6B)
+    val Blue500 = Color(0xFF0369A1)
+    val Blue400 = Color(0xFF0EA5E9)
+
+    val Cyan500 = Color(0xFF06B6D4)
+    val Cyan400 = Color(0xFF22D3EE)
+    val Cyan300 = Color(0xFF67E8F9)
+    val Cyan200 = Color(0xFFA5F3FC)
+
+    val TextPrimary = Color(0xFFF8FAFC)
+    val TextSecondary = Color(0xFFCBD5E1)
+    val TextMuted = Color(0xFF94A3B8)
+    val TextDisabled = Color(0xFF64748B)
+
+    val Success = Color(0xFF22C55E)
+    val Warning = Color(0xFFF59E0B)
+    val Error = Color(0xFFEF4444)
+
+    val OverlayDark = Color(0xCC000000)
+    val OverlayMedium = Color(0x99000000)
+    val OverlayLight = Color(0x66000000)
 }
 
-internal val TecnocableColorScheme = darkColorScheme(
-    primary = TecnocableColors.Sky400,
+val TecnocableColorScheme = darkColorScheme(
+    primary = TecnocableColors.Cyan500,
     onPrimary = TecnocableColors.Night950,
-    primaryContainer = TecnocableColors.Blue600,
-    onPrimaryContainer = TecnocableColors.Night950,
-    secondary = TecnocableColors.Sky300,
-    onSecondary = TecnocableColors.Night950,
+    primaryContainer = TecnocableColors.Blue700,
+    onPrimaryContainer = TecnocableColors.TextPrimary,
+    secondary = TecnocableColors.Blue500,
+    onSecondary = TecnocableColors.TextPrimary,
+    tertiary = TecnocableColors.Cyan400,
+    onTertiary = TecnocableColors.Night950,
     background = TecnocableColors.Night950,
     onBackground = TecnocableColors.TextPrimary,
     surface = TecnocableColors.Night900,
@@ -29,7 +56,5 @@ internal val TecnocableColorScheme = darkColorScheme(
     surfaceVariant = TecnocableColors.Night800,
     onSurfaceVariant = TecnocableColors.TextSecondary,
     error = TecnocableColors.Error,
-    onError = TecnocableColors.Night950,
-    border = TecnocableColors.Sky300,
-    borderVariant = TecnocableColors.Night800,
+    onError = TecnocableColors.TextPrimary,
 )

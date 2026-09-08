@@ -1,12 +1,14 @@
 package com.tecnocable.go.presentation.screens.login
 
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,10 +39,20 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -57,6 +70,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 
 @Composable
 fun LoginRoute(
@@ -64,30 +79,41 @@ fun LoginRoute(
     viewModel: LoginViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val deviceLoginState by viewModel.deviceLoginState.collectAsStateWithLifecycle()
     val pendingNavigation by viewModel.pendingNavigation.collectAsStateWithLifecycle()
+    DisposableEffect(viewModel) {
+        viewModel.startDeviceLogin()
+        onDispose(viewModel::stopDeviceLogin)
+    }
     LoginScreen(
         uiState = uiState,
+        deviceLoginState = deviceLoginState,
         clearSensitiveFields = pendingNavigation,
         onSensitiveFieldsCleared = {
             viewModel.navigationHandled()
             onLoginSuccess()
         },
         onSubmit = viewModel::submit,
+        onRetryDeviceLogin = viewModel::retryDeviceLogin,
     )
 }
 
 @Composable
 fun LoginScreen(
     uiState: LoginUiState,
+    deviceLoginState: DeviceLoginUiState = DeviceLoginUiState.Unavailable,
     clearSensitiveFields: Boolean = false,
     onSensitiveFieldsCleared: () -> Unit = {},
     onSubmit: (dni: String, password: String) -> Unit,
+    onRetryDeviceLogin: () -> Unit = {},
 ) {
     var dni by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var manualLogin by remember { mutableStateOf(false) }
     val dniFocusRequester = remember { FocusRequester() }
     val passwordFocusRequester = remember { FocusRequester() }
     val submitFocusRequester = remember { FocusRequester() }
+    val manualModeFocusRequester = remember { FocusRequester() }
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val isLoading = uiState == LoginUiState.Loading
     val credentialsAreValid = dni.length == 8 && password.isNotBlank()
@@ -99,7 +125,13 @@ fun LoginScreen(
         }
     }
 
-    LaunchedEffect(Unit) { dniFocusRequester.requestFocus() }
+    BackHandler(enabled = manualLogin) {
+        softwareKeyboardController?.hide()
+        manualLogin = false
+    }
+    LaunchedEffect(manualLogin) {
+        if (manualLogin) dniFocusRequester.requestFocus() else manualModeFocusRequester.requestFocus()
+    }
     LaunchedEffect(clearSensitiveFields) {
         if (clearSensitiveFields) {
             dni = ""
@@ -122,62 +154,192 @@ fun LoginScreen(
             horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xxl),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(0.8f)) {
+            DeviceLoginPanel(
+                state = deviceLoginState,
+                onRetry = onRetryDeviceLogin,
+                modifier = Modifier.weight(0.92f),
+            )
+            Column(
+                modifier = Modifier.weight(1.08f),
+                verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
+            ) {
+                if (!manualLogin) {
+                    Image(
+                        painter = painterResource(R.drawable.logoo),
+                        contentDescription = stringResource(R.string.login_wordmark),
+                        modifier = Modifier.height(54.dp),
+                    )
+                }
                 Text(
-                    text = stringResource(R.string.login_wordmark),
+                    text = if (manualLogin) stringResource(R.string.login_manual_title) else stringResource(R.string.login_choose_title),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (manualLogin) {
+                    TvTextField(
+                        value = dni,
+                        onValueChange = { dni = it.filter(Char::isDigit).take(8) },
+                        label = stringResource(R.string.login_dni_label),
+                        placeholder = stringResource(R.string.login_dni_placeholder),
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Next,
+                        focusRequester = dniFocusRequester,
+                        downFocusRequester = passwordFocusRequester,
+                        onImeAction = { passwordFocusRequester.requestFocus() },
+                    )
+                    TvTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = stringResource(R.string.login_password_label),
+                        placeholder = stringResource(R.string.login_password_placeholder),
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                        visualTransformation = PasswordVisualTransformation(),
+                        focusRequester = passwordFocusRequester,
+                        upFocusRequester = dniFocusRequester,
+                        downFocusRequester = submitFocusRequester,
+                        onImeAction = submitCredentials,
+                    )
+                    LoginSubmitButton(
+                        isLoading = isLoading,
+                        focusRequester = submitFocusRequester,
+                        upFocusRequester = passwordFocusRequester,
+                        onClick = submitCredentials,
+                    )
+                    LoginError(uiState)
+                } else {
+                    Text(
+                        text = stringResource(R.string.login_choose_supporting),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    LoginModeButton(manualModeFocusRequester) { manualLogin = true }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginModeButton(focusRequester: FocusRequester, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(TecnocableSpacing.controlHeight)
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small)
+            .border(
+                if (focused) TecnocableSpacing.focusBorder else TecnocableSpacing.restingBorder,
+                if (focused) MaterialTheme.colorScheme.border else MaterialTheme.colorScheme.borderVariant,
+                MaterialTheme.shapes.small,
+            )
+            .clickable(onClick = onClick)
+            .testTag("login-manual-mode"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(stringResource(R.string.login_use_remote), color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun DeviceLoginPanel(
+    state: DeviceLoginUiState,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
+    ) {
+        Text(
+            text = stringResource(R.string.login_qr_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.headlineSmall,
+        )
+        Text(
+            text = stringResource(R.string.login_qr_supporting),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Spacer(Modifier.height(TecnocableSpacing.xs))
+        when (state) {
+            DeviceLoginUiState.Loading -> Text(
+                text = stringResource(R.string.login_qr_loading),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            is DeviceLoginUiState.Awaiting -> {
+                QrImage(state.authorization.verificationUriComplete)
+                Text(
+                    text = state.authorization.userCode,
                     color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Spacer(Modifier.height(TecnocableSpacing.md))
+                val minutes = state.secondsRemaining / 60
+                val seconds = state.secondsRemaining % 60
                 Text(
-                    text = stringResource(R.string.login_title),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    style = MaterialTheme.typography.headlineLarge,
+                    text = stringResource(R.string.login_qr_expires, minutes, seconds),
+                    color = if (state.connectionInterrupted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
-                Spacer(Modifier.height(TecnocableSpacing.sm))
+            }
+            DeviceLoginUiState.Expired,
+            DeviceLoginUiState.Unavailable,
+            -> {
                 Text(
-                    text = stringResource(R.string.login_supporting),
+                    text = if (state == DeviceLoginUiState.Expired) stringResource(R.string.login_qr_expired) else stringResource(R.string.login_qr_unavailable),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-            }
-            Column(
-                modifier = Modifier.weight(1.2f),
-                verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
-            ) {
-                TvTextField(
-                    value = dni,
-                    onValueChange = { dni = it.filter(Char::isDigit).take(8) },
-                    label = stringResource(R.string.login_dni_label),
-                    placeholder = stringResource(R.string.login_dni_placeholder),
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Next,
-                    focusRequester = dniFocusRequester,
-                    downFocusRequester = passwordFocusRequester,
-                    onImeAction = { passwordFocusRequester.requestFocus() },
-                )
-                TvTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = stringResource(R.string.login_password_label),
-                    placeholder = stringResource(R.string.login_password_placeholder),
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done,
-                    visualTransformation = PasswordVisualTransformation(),
-                    focusRequester = passwordFocusRequester,
-                    upFocusRequester = dniFocusRequester,
-                    downFocusRequester = submitFocusRequester,
-                    onImeAction = submitCredentials,
-                )
-                LoginSubmitButton(
-                    isLoading = isLoading,
-                    focusRequester = submitFocusRequester,
-                    upFocusRequester = passwordFocusRequester,
-                    onClick = submitCredentials,
-                )
-                LoginError(uiState)
+                RetryDeviceLoginButton(onRetry)
             }
         }
+    }
+}
+
+@Composable
+private fun QrImage(value: String) {
+    val bitmap = remember(value) {
+        val size = 240
+        val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size)
+        val pixels = IntArray(size * size) { index ->
+            if (matrix[index % size, index / size]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        }
+        Bitmap.createBitmap(pixels, size, size, Bitmap.Config.RGB_565).asImageBitmap()
+    }
+    Box(
+        modifier = Modifier
+            .size(210.dp)
+            .background(Color.White, MaterialTheme.shapes.small)
+            .padding(10.dp),
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = stringResource(R.string.login_qr_description),
+            filterQuality = FilterQuality.None,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun RetryDeviceLoginButton(onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .border(
+                if (focused) TecnocableSpacing.focusBorder else TecnocableSpacing.restingBorder,
+                if (focused) MaterialTheme.colorScheme.border else MaterialTheme.colorScheme.borderVariant,
+                MaterialTheme.shapes.small,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = TecnocableSpacing.md, vertical = TecnocableSpacing.sm),
+    ) {
+        Text(stringResource(R.string.login_qr_retry), color = MaterialTheme.colorScheme.onBackground)
     }
 }
 
@@ -217,6 +379,20 @@ private fun TvTextField(
                     upFocusRequester?.let { up = it }
                     downFocusRequester?.let { down = it }
                 }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.DirectionUp -> upFocusRequester?.let {
+                            it.requestFocus()
+                            true
+                        } ?: false
+                        Key.DirectionDown -> downFocusRequester?.let {
+                            it.requestFocus()
+                            true
+                        } ?: false
+                        else -> false
+                    }
+                }
                 .onFocusChanged { isFocused = it.isFocused }
                 .background(MaterialTheme.colorScheme.surfaceVariant, fieldShape)
                 .border(borderWidth, borderColor, fieldShape)
@@ -239,6 +415,7 @@ private fun TvTextField(
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
+                            modifier = Modifier.clearAndSetSemantics {},
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -283,8 +460,7 @@ private fun LoginSubmitButton(
                 color = if (isFocused) MaterialTheme.colorScheme.border else MaterialTheme.colorScheme.primary,
                 shape = shape,
             )
-            .focusable()
-            .clickable(enabled = !isLoading, onClick = onClick)
+            .clickable(onClick = { if (!isLoading) onClick() })
             .semantics {
                 contentDescription = buttonDescription
                 stateDescription = if (isLoading) loadingLabel else buttonLabel

@@ -1,0 +1,149 @@
+package thumbnail
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/minio/minio-go/v7"
+	"tecnocable-go/backend/internal/admin/application"
+)
+
+type Capture struct {
+	client  *minio.Client
+	bucket  string
+	timeout time.Duration
+}
+
+const thumbnailUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+
+func NewCapture(client *minio.Client, bucket string) Capture {
+	return NewCaptureWithTimeout(client, bucket, 25*time.Second)
+}
+func NewCaptureWithTimeout(client *minio.Client, bucket string, timeout time.Duration) Capture {
+	return Capture{client: client, bucket: bucket, timeout: timeout}
+}
+func (c Capture) Capture(ctx context.Context, entityType, entityID string, source application.PlaybackSource) (string, error) {
+	return c.CaptureArtwork(ctx, entityType, entityID, source, nil)
+}
+
+func (c Capture) CaptureArtwork(ctx context.Context, entityType, entityID string, source application.PlaybackSource, report application.ProcessingProgress) (string, error) {
+	folder := map[string]string{"MOVIE": "movies", "CHANNEL": "channels", "EPISODE": "episodes"}[entityType]
+	if folder == "" {
+		return "", errors.New("unsupported thumbnail entity")
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	file, err := os.CreateTemp("", "tcgo-thumbnail-*.jpg")
+	if err != nil {
+		return "", err
+	}
+	path := file.Name()
+	_ = file.Close()
+	defer os.Remove(path)
+	if report != nil {
+		report(15, "CAPTURING_FRAME")
+	}
+	seeks := []string{"0", "2", "5"}
+	if entityType == "EPISODE" && !strings.Contains(strings.ToLower(source.URL), ".m3u8") {
+		seeks = []string{"12", "2", "0"}
+	}
+	var output []byte
+	for _, candidate := range captureURLCandidates(source.URL) {
+		for _, trySeek := range seeks {
+			output, err = exec.CommandContext(ctx, "ffmpeg", ffmpegArgs(candidate, path, trySeek)...).CombinedOutput()
+			if err == nil {
+				break
+			}
+		}
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("capture thumbnail: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	key := filepath.ToSlash(filepath.Join("thumbnails", folder, entityID+".jpg"))
+	if report != nil {
+		report(80, "UPLOADING_ARTWORK")
+	}
+	if _, err := c.client.FPutObject(ctx, c.bucket, key, path, minio.PutObjectOptions{ContentType: "image/jpeg"}); err != nil {
+		return "", fmt.Errorf("store thumbnail: %w", err)
+	}
+	return "/assets/" + key, nil
+}
+
+func rewriteCaptureHost(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return raw
+	}
+	host := parsed.Hostname()
+	port := parsed.Port()
+	loopback := host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host == "host.docker.internal" || host == "0.0.0.0"
+	lan8081 := port == "8081" && isPrivateLANHost(host)
+	if (loopback || lan8081) && (port == "8081" || port == "") {
+		parsed.Host = "local-media:8081"
+		return parsed.String()
+	}
+	if loopback {
+		if port != "" {
+			parsed.Host = "host.docker.internal:" + port
+		} else {
+			parsed.Host = "host.docker.internal"
+		}
+		return parsed.String()
+	}
+	return raw
+}
+
+func isPrivateLANHost(host string) bool {
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsPrivate() && !ip.IsLoopback()
+}
+
+func captureURLCandidates(raw string) []string {
+	rewritten := rewriteCaptureHost(raw)
+	if rewritten == raw {
+		return []string{raw}
+	}
+	return []string{rewritten, raw}
+}
+
+func ffmpegArgs(sourceURL, outputPath, seek string) []string {
+	if seek == "" {
+		seek = "0"
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	lowerURL := strings.ToLower(sourceURL)
+	if strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://") {
+		args = append(args,
+			"-user_agent", thumbnailUserAgent,
+			"-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+			"-rw_timeout", "15000000",
+			"-analyzeduration", "15000000",
+			"-probesize", "15000000",
+		)
+	}
+	if strings.Contains(lowerURL, ".m3u8") {
+		args = append(args, "-allowed_extensions", "ALL")
+	}
+	args = append(args, "-i", sourceURL)
+	if seek != "0" {
+		args = append(args, "-ss", seek)
+	}
+	return append(args,
+		"-an",
+		"-frames:v", "1",
+		"-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:black",
+		"-q:v", "2",
+		"-y", outputPath,
+	)
+}

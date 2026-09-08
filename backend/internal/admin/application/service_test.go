@@ -1,0 +1,601 @@
+package application
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"tecnocable-go/backend/internal/admin/domain"
+)
+
+func TestCreateChannelCommandJSONContract(t *testing.T) {
+	decoder := json.NewDecoder(bytes.NewBufferString(`{"category_id":"category-1","name":"Canal local","age_rating":"ATP","playback_url":"https://tv.example/live.m3u8","publish":false,"thumbnail_interval_minutes":15}`))
+	decoder.DisallowUnknownFields()
+	var command CreateChannelCommand
+	if err := decoder.Decode(&command); err != nil {
+		t.Fatalf("decode CreateChannelCommand: %v", err)
+	}
+	if command.CategoryID != "category-1" || command.PlaybackURL == "" || command.AgeRating != "ATP" || command.ThumbnailIntervalMinutes != 15 {
+		t.Fatalf("decoded command=%#v", command)
+	}
+}
+
+func TestCreateChannelValidatesThumbnailInterval(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	command := CreateChannelCommand{CategoryID: "category-1", Name: "Noticias", PlaybackURL: "https://tv.example/live.m3u8", ThumbnailIntervalMinutes: 15}
+	channel, err := service.CreateChannel(context.Background(), Actor{Role: domain.RoleContentManager}, command)
+	if err != nil || channel.ThumbnailIntervalMinutes != 15 {
+		t.Fatalf("CreateChannel()=%#v,%v", channel, err)
+	}
+	command.ThumbnailIntervalMinutes = 4
+	if _, err := service.CreateChannel(context.Background(), Actor{Role: domain.RoleContentManager}, command); err != ErrInvalidThumbnailInterval {
+		t.Fatalf("CreateChannel(interval=4)=%v", err)
+	}
+}
+
+func TestCreateMovieUsesMetadataAndAuditsContentManagerAction(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{movie: MetadataMovie{
+		IMDbID: "tt0816692", Title: "Interstellar", Year: 2014, RuntimeMinutes: 169,
+	}})
+
+	movie, err := service.CreateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateMovieCommand{
+		MetadataID: "tt0816692", PlaybackURL: "https://vod.example/interstellar/master.m3u8", SourceType: "HLS",
+	})
+	if err != nil {
+		t.Fatalf("CreateMovie() error = %v", err)
+	}
+	if movie.Title != "Interstellar" || movie.IMDbID != "tt0816692" {
+		t.Fatalf("movie = %#v", movie)
+	}
+	if len(repository.movies) != 1 || len(repository.audits) != 1 {
+		t.Fatalf("movies=%d audits=%d, want one each", len(repository.movies), len(repository.audits))
+	}
+}
+
+func TestGetMovieMetadataReturnsFullProviderRecord(t *testing.T) {
+	want := MetadataMovie{ProviderID: "123", Title: "Interstellar", RuntimeMinutes: 169, Cast: []string{"Actor"}}
+	service := NewService(&repositorySpy{}, metadataStub{movie: want})
+	got, err := service.GetMovieMetadata(context.Background(), Actor{Role: domain.RoleContentManager}, "123")
+	if err != nil || got.RuntimeMinutes != 169 || len(got.Cast) != 1 {
+		t.Fatalf("GetMovieMetadata()=%#v,%v", got, err)
+	}
+}
+
+func TestSearchAndGetSeriesMetadata(t *testing.T) {
+	metadata := metadataStub{series: MetadataSeries{ProviderID: "456", Title: "Dark", Genres: []string{"Drama"}, Cast: []string{"Actor"}}}
+	service := NewService(&repositorySpy{}, metadata)
+	items, err := service.SearchSeriesMetadata(context.Background(), Actor{Role: domain.RoleContentManager}, "Dark")
+	if err != nil || len(items) != 1 || items[0].Title != "Dark" {
+		t.Fatalf("SearchSeriesMetadata()=%#v,%v", items, err)
+	}
+	detail, err := service.GetSeriesMetadata(context.Background(), Actor{Role: domain.RoleContentManager}, "456")
+	if err != nil || len(detail.Cast) != 1 {
+		t.Fatalf("GetSeriesMetadata()=%#v,%v", detail, err)
+	}
+}
+
+func TestSupportCannotCreateMovie(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{})
+	_, err := service.CreateMovie(context.Background(), Actor{ID: "support-1", Role: domain.RoleSupport}, CreateMovieCommand{Title: "Manual", PlaybackURL: "https://vod.example/movie.mp4", SourceType: "MP4"})
+	if err != ErrForbidden {
+		t.Fatalf("CreateMovie() error = %v, want ErrForbidden", err)
+	}
+}
+
+func TestCreateMovieWithPublishRequestedStaysDraftUntilSourceValidation(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	movie, err := service.CreateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "Pending movie", PlaybackURL: "https://vod.example/movie.mp4", SourceType: "MP4", Publish: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateMovie() error = %v", err)
+	}
+	if movie.Published || len(repository.movies) != 1 || repository.movies[0].Published {
+		t.Fatalf("movie published before validation: %#v", movie)
+	}
+}
+
+func TestCreateManualMoviePersistsEditorialFields(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	movie, err := service.CreateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateMovieCommand{Title: "Reflexión", Description: "Un joven renuncia a su trabajo", Year: 2026, RuntimeMinutes: 12, AgeRating: "+13", PosterURL: "https://img.example/poster.jpg", BackdropURL: "https://img.example/backdrop.jpg", TrailerURL: "https://video.example/trailer.mp4", PlaybackURL: "https://vod.example/reflexion.mp4", SourceType: "MP4"})
+	if err != nil || movie.Description == "" || movie.Year != 2026 || movie.PosterURL == "" || movie.TrailerURL == "" {
+		t.Fatalf("CreateMovie() = %#v, %v", movie, err)
+	}
+}
+
+func TestValidateMovieSourceRecordsValidResult(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}}
+	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "VALID", HTTPStatus: 206, LatencyMS: 25}})
+	result, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil || result.Status != "VALID" || repository.validation.Status != "VALID" {
+		t.Fatalf("ValidateSource() = %#v, %v, persisted=%#v", result, err, repository.validation)
+	}
+	if len(repository.queuedProcessing) != 2 || repository.queuedProcessing[0] != ProcessingJobArtwork || repository.queuedProcessing[1] != ProcessingJobScrubPreview {
+		t.Fatalf("queued processing=%v, want artwork and scrub preview", repository.queuedProcessing)
+	}
+}
+
+func TestInvalidSourceDoesNotQueueMediaProcessing(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}}
+	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "INVALID", HTTPStatus: 404}})
+	if _, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedProcessing) != 0 {
+		t.Fatalf("invalid source queued processing=%v", repository.queuedProcessing)
+	}
+}
+
+func TestListAndRetryMediaProcessingRequireCatalogPermission(t *testing.T) {
+	jobs := []MediaProcessingJob{{ID: "job-1", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork, Status: ProcessingStatusRunning, ProgressPercent: 42}}
+	repository := &repositorySpy{sourceStatus: "VALID", processingJobs: jobs}
+	service := NewService(repository, metadataStub{})
+	actor := Actor{ID: "admin-1", Role: domain.RoleContentManager}
+	result, err := service.ListMediaProcessing(context.Background(), actor, "MOVIE", "movie-1")
+	if err != nil || len(result) != 1 || result[0].ProgressPercent != 42 {
+		t.Fatalf("ListMediaProcessing()=%#v,%v", result, err)
+	}
+	if err := service.RetryMediaProcessing(context.Background(), actor, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedProcessing) != 2 {
+		t.Fatalf("retry queued=%v", repository.queuedProcessing)
+	}
+	if _, err := service.ListMediaProcessing(context.Background(), Actor{Role: domain.RoleSupport}, "MOVIE", "movie-1"); err != ErrForbidden {
+		t.Fatalf("support list error=%v", err)
+	}
+}
+
+func TestRecaptureThumbnailRequiresValidSourceAndStoresArtwork(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}, sourceStatus: "VALID"}
+	service := NewService(repository, metadataStub{}).WithThumbnailCapture(thumbnailCaptureStub{url: "/assets/thumbnails/movies/movie-1.jpg"})
+	result, err := service.RecaptureThumbnail(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil || result == "" || repository.artworkURL != result {
+		t.Fatalf("RecaptureThumbnail()=%q,%v stored=%q", result, err, repository.artworkURL)
+	}
+}
+
+func TestRecaptureMovieQueuesTrackedScrubbingManifest(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}, sourceStatus: "VALID"}
+	service := NewService(repository, metadataStub{}).
+		WithThumbnailCapture(thumbnailCaptureStub{url: "/assets/thumbnails/movies/movie-1.jpg"}).
+		WithPreviewThumbnailCapture(previewThumbnailCaptureStub{})
+	if _, err := service.RecaptureThumbnail(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedProcessing) != 1 || repository.queuedProcessing[0] != ProcessingJobScrubPreview {
+		t.Fatalf("queued processing=%v", repository.queuedProcessing)
+	}
+}
+
+func TestPreviewAndArchiveContentAreAuthorizedAndAudited(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{URL: "https://vod.example/movie.mp4", Type: "MP4"}, sourceStatus: "VALID"}
+	service := NewService(repository, metadataStub{})
+	source, err := service.PreviewSource(context.Background(), Actor{Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil || source.URL == "" {
+		t.Fatalf("PreviewSource()=%#v,%v", source, err)
+	}
+	if err := service.ArchiveContent(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil || repository.archivedID != "movie-1" {
+		t.Fatalf("ArchiveContent() err=%v id=%q", err, repository.archivedID)
+	}
+}
+
+func TestOnlySuperAdminCanPermanentlyDeleteMovie(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	if err := service.DeleteMovie(context.Background(), Actor{Role: domain.RoleContentManager}, "movie-1"); err != ErrForbidden {
+		t.Fatalf("DeleteMovie(content manager)=%v, want forbidden", err)
+	}
+	if err := service.DeleteMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleSuperAdmin}, "movie-1"); err != nil || repository.deletedID != "movie-1" {
+		t.Fatalf("DeleteMovie(super admin)=%v deleted=%q", err, repository.deletedID)
+	}
+}
+
+func TestOnlySuperAdminCanPermanentlyDeleteAnyCatalogContent(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	if err := service.DeleteContent(context.Background(), Actor{Role: domain.RoleContentManager}, "CHANNEL", "channel-1"); err != ErrForbidden {
+		t.Fatalf("DeleteContent(content manager)=%v, want forbidden", err)
+	}
+	if err := service.DeleteContent(context.Background(), Actor{Role: domain.RoleSuperAdmin}, "UNKNOWN", "content-1"); err != ErrUnsupportedContentType {
+		t.Fatalf("DeleteContent(unknown)=%v, want unsupported content type", err)
+	}
+	for _, entityType := range []string{"CHANNEL", "CATEGORY", "SERIES", "SEASON", "EPISODE"} {
+		if err := service.DeleteContent(context.Background(), Actor{ID: "admin-1", Role: domain.RoleSuperAdmin}, entityType, "content-1"); err != nil {
+			t.Fatalf("DeleteContent(%s)=%v", entityType, err)
+		}
+		if repository.deletedType != entityType || repository.deletedID != "content-1" {
+			t.Fatalf("deleted=(%q,%q), want (%q,content-1)", repository.deletedType, repository.deletedID, entityType)
+		}
+	}
+}
+
+func TestUpdateSeasonValidatesAndAudits(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{}, SourcePolicy{})
+	number := 2
+	title := "Temporada dos"
+	item, err := service.UpdateSeason(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "season-1", UpdateSeasonCommand{Number: &number, Title: &title})
+	if err != nil || item.Number != 2 || item.Title != title || len(repository.audits) != 1 {
+		t.Fatalf("UpdateSeason()=%#v,%v audits=%d", item, err, len(repository.audits))
+	}
+}
+
+func TestPublishingSeriesRequiresPlayableEpisode(t *testing.T) {
+	publish := true
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	if _, err := service.UpdateSeries(context.Background(), Actor{Role: domain.RoleContentManager}, "series-1", UpdateSeriesCommand{Published: &publish}); err != ErrSeriesNotPlayable {
+		t.Fatalf("UpdateSeries(no playable episode)=%v, want series not playable", err)
+	}
+	repository.seriesPlayable = true
+	if _, err := service.UpdateSeries(context.Background(), Actor{Role: domain.RoleContentManager}, "series-1", UpdateSeriesCommand{Published: &publish}); err != nil {
+		t.Fatalf("UpdateSeries(playable episode)=%v", err)
+	}
+}
+
+func TestPublishingMovieRequiresValidatedSource(t *testing.T) {
+	publish := true
+	repository := &repositorySpy{sourceStatus: "PENDING"}
+	service := NewService(repository, metadataStub{})
+	if _, err := service.UpdateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, "movie-1", UpdateMovieCommand{Published: &publish}); !errors.Is(err, ErrSourceNotValid) {
+		t.Fatalf("UpdateMovie() error = %v", err)
+	}
+}
+
+func TestChangingMovieSourceReturnsItToPendingDraft(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/old.mp4", Type: "MP4", Enabled: true}}
+	service := NewService(repository, metadataStub{})
+	url := "https://vod.example/new.mp4"
+	movie, err := service.UpdateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "movie-1", UpdateMovieCommand{PlaybackURL: &url})
+	if err != nil || movie.Published || repository.replacedSource.URL != url {
+		t.Fatalf("UpdateMovie() = %#v, %v, source=%#v", movie, err, repository.replacedSource)
+	}
+}
+
+func TestCreateMovieRejectsPrivatePlaybackHost(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{})
+	_, err := service.CreateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "Internal", PlaybackURL: "https://127.0.0.1/internal.m3u8", SourceType: "HLS",
+	})
+	if !errors.Is(err, ErrInvalidPlayback) {
+		t.Fatalf("expected invalid playback URL, got %v", err)
+	}
+}
+
+func TestCreateMovieRejectsMismatchedPlaybackFormat(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{})
+	_, err := service.CreateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "Invalid", PlaybackURL: "https://vod.example/video.mp4", SourceType: "HLS",
+	})
+	if !errors.Is(err, ErrInvalidPlayback) {
+		t.Fatalf("expected invalid playback URL, got %v", err)
+	}
+}
+
+func TestDevelopmentPolicyAllowsEmulatorMP4Only(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{}, SourcePolicy{AllowPrivatePlayback: true, AllowedPrivateHosts: []string{"10.0.2.2"}})
+	_, err := service.CreateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "Local test", PlaybackURL: "http://10.0.2.2:8081/cortometraje.mp4", SourceType: "MP4",
+	})
+	if err != nil {
+		t.Fatalf("CreateMovie() error = %v", err)
+	}
+	_, err = service.CreateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "LAN test", PlaybackURL: "http://192.168.1.108:8081/Felix.mp4", SourceType: "MP4",
+	})
+	if err != nil {
+		t.Fatalf("CreateMovie() LAN error = %v", err)
+	}
+	secure := NewService(&repositorySpy{}, metadataStub{})
+	_, err = secure.CreateMovie(context.Background(), Actor{Role: domain.RoleContentManager}, CreateMovieCommand{
+		Title: "Local test", PlaybackURL: "http://10.0.2.2:8081/cortometraje.mp4", SourceType: "MP4",
+	})
+	if !errors.Is(err, ErrInvalidPlayback) {
+		t.Fatalf("production policy should reject local source, got %v", err)
+	}
+}
+
+func TestContentManagerCreatesPendingChannelWithCategory(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	category, err := service.CreateCategory(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateCategoryCommand{Name: "Nacionales", Publish: true})
+	if err != nil {
+		t.Fatalf("CreateCategory() error = %v", err)
+	}
+	channel, err := service.CreateChannel(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateChannelCommand{
+		CategoryID: category.ID, Name: "Señal abierta", PlaybackURL: "https://cdn.example/live.m3u8", Publish: true,
+	})
+	if err != nil || channel.Published || len(repository.channels) != 1 || len(repository.categories) != 1 {
+		t.Fatalf("CreateChannel() = %#v, %v", channel, err)
+	}
+}
+
+func TestSearchMovieDelegatesToConfiguredMetadataProvider(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{movie: MetadataMovie{IMDbID: "tt0816692", Title: "Interstellar"}})
+	results, err := service.SearchMovies(context.Background(), Actor{Role: domain.RoleContentManager}, "Interstellar")
+	if err != nil || len(results) != 1 || results[0].IMDbID != "tt0816692" {
+		t.Fatalf("SearchMovies() = %#v, %v", results, err)
+	}
+}
+
+func TestContentManagerCanUnpublishChannelAndActionIsAudited(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	published := false
+	active := false
+	channel, err := service.UpdateChannel(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "channel-1", UpdateChannelCommand{Published: &published, Active: &active})
+	if err != nil || channel.Published || channel.Active {
+		t.Fatalf("UpdateChannel() = %#v, %v", channel, err)
+	}
+	if len(repository.audits) != 1 || repository.audits[0].Action != "CHANNEL_UPDATED" {
+		t.Fatalf("audits = %#v", repository.audits)
+	}
+}
+
+func TestSupportCannotUpdateCatalog(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{})
+	published := false
+	if _, err := service.UpdateMovie(context.Background(), Actor{Role: domain.RoleSupport}, "movie-1", UpdateMovieCommand{Published: &published}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("UpdateMovie() error = %v", err)
+	}
+}
+
+func TestContentManagerCreatesSeriesSeasonAndEpisodeWithIntro(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	series, err := service.CreateSeries(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateSeriesCommand{Title: "Serie", Publish: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if series.Published {
+		t.Fatal("CreateSeries() published a series without playable episodes")
+	}
+	season, err := service.CreateSeason(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, series.ID, CreateSeasonCommand{Number: 1, Title: "Temporada 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	episode, err := service.CreateEpisode(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, season.ID, CreateEpisodeCommand{Number: 1, Title: "Piloto", PlaybackURL: "https://vod.example/pilot.mp4", SourceType: "MP4", IntroStartSeconds: 10, IntroEndSeconds: 80, Publish: true})
+	if err != nil || episode.IntroEndSeconds != 80 || len(repository.episodes) != 1 {
+		t.Fatalf("CreateEpisode() = %#v, %v", episode, err)
+	}
+}
+
+func TestContentManagerQueuesSeasonIntroDetection(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	if err := service.QueueSeasonIntroDetection(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "season-1"); err != nil {
+		t.Fatal(err)
+	}
+	if repository.queuedIntroSeason != "season-1" {
+		t.Fatalf("queued season=%q", repository.queuedIntroSeason)
+	}
+	if len(repository.audits) != 1 || repository.audits[0].Metadata == nil {
+		t.Fatalf("audit=%#v, want non-null metadata", repository.audits)
+	}
+	if err := service.QueueSeasonIntroDetection(context.Background(), Actor{Role: domain.RoleSupport}, "season-1"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("support error=%v, want forbidden", err)
+	}
+}
+
+type repositorySpy struct {
+	movies            []Movie
+	categories        []Category
+	channels          []Channel
+	audits            []AuditEntry
+	series            []Series
+	seasons           []Season
+	episodes          []Episode
+	source            PlaybackSource
+	sourceStatus      string
+	validation        SourceValidation
+	replacedSource    PlaybackSource
+	artworkURL        string
+	archivedID        string
+	deletedID         string
+	deletedType       string
+	seriesPlayable    bool
+	preview           PreviewThumbnails
+	previewSaved      chan PreviewThumbnails
+	queuedIntroSeason string
+	queuedProcessing  []string
+	processingJobs    []MediaProcessingJob
+}
+
+func (spy *repositorySpy) QueueIntroDetection(_ context.Context, seasonID string) error {
+	spy.queuedIntroSeason = seasonID
+	return nil
+}
+func (spy *repositorySpy) QueueIntroDetectionForEpisode(_ context.Context, episodeID string) error {
+	spy.queuedIntroSeason = episodeID
+	return nil
+}
+
+func (spy *repositorySpy) QueueMediaProcessing(_ context.Context, _, _ string, jobTypes ...string) error {
+	spy.queuedProcessing = append(spy.queuedProcessing, jobTypes...)
+	return nil
+}
+
+func (spy *repositorySpy) ListMediaProcessing(context.Context, string, string) ([]MediaProcessingJob, error) {
+	return spy.processingJobs, nil
+}
+
+func (spy *repositorySpy) GetPlaybackSource(context.Context, string, string) (PlaybackSource, error) {
+	return spy.source, nil
+}
+func (spy *repositorySpy) PlaybackSourceStatus(context.Context, string, string) (string, error) {
+	return spy.sourceStatus, nil
+}
+func (spy *repositorySpy) UpdatePlaybackSourceValidation(_ context.Context, _ string, result SourceValidation) error {
+	spy.validation = result
+	return nil
+}
+func (spy *repositorySpy) ReplacePlaybackSource(_ context.Context, _, _ string, source PlaybackSource) error {
+	spy.replacedSource = source
+	return nil
+}
+func (spy *repositorySpy) UpdateArtworkURL(_ context.Context, _, _ string, url string) error {
+	spy.artworkURL = url
+	return nil
+}
+func (spy *repositorySpy) SavePreviewThumbnails(_ context.Context, _, _ string, preview PreviewThumbnails) error {
+	spy.preview = preview
+	if spy.previewSaved != nil {
+		spy.previewSaved <- preview
+	}
+	return nil
+}
+func (spy *repositorySpy) ArchiveContent(_ context.Context, _ string, id string) error {
+	spy.archivedID = id
+	return nil
+}
+func (spy *repositorySpy) DeleteMovie(_ context.Context, id string) error {
+	spy.deletedID = id
+	return nil
+}
+func (spy *repositorySpy) DeleteContent(_ context.Context, entityType, id string) error {
+	spy.deletedType = entityType
+	spy.deletedID = id
+	return nil
+}
+func (spy *repositorySpy) SeriesHasPlayableEpisode(context.Context, string) (bool, error) {
+	return spy.seriesPlayable, nil
+}
+
+type sourceValidatorStub struct{ result SourceValidation }
+
+func (stub sourceValidatorStub) Validate(context.Context, PlaybackSource) SourceValidation {
+	return stub.result
+}
+
+type thumbnailCaptureStub struct{ url string }
+
+func (stub thumbnailCaptureStub) Capture(context.Context, string, string, PlaybackSource) (string, error) {
+	return stub.url, nil
+}
+
+type previewThumbnailCaptureStub struct{ preview PreviewThumbnails }
+
+func (stub previewThumbnailCaptureStub) CapturePreview(context.Context, string, string, PlaybackSource) (PreviewThumbnails, error) {
+	return stub.preview, nil
+}
+
+type blockingPreviewThumbnailCapture struct {
+	preview PreviewThumbnails
+	release <-chan struct{}
+}
+
+func (stub blockingPreviewThumbnailCapture) CapturePreview(context.Context, string, string, PlaybackSource) (PreviewThumbnails, error) {
+	<-stub.release
+	return stub.preview, nil
+}
+
+func (spy *repositorySpy) SaveMovie(_ context.Context, movie Movie, _ PlaybackSource) (Movie, error) {
+	movie.ID = "movie-1"
+	spy.movies = append(spy.movies, movie)
+	return movie, nil
+}
+func (spy *repositorySpy) ListMovies(context.Context) ([]Movie, error) { return spy.movies, nil }
+func (spy *repositorySpy) UpdateMovie(_ context.Context, id string, command UpdateMovieCommand) (Movie, error) {
+	item := Movie{ID: id, Title: "Movie", Published: true}
+	if command.Published != nil {
+		item.Published = *command.Published
+	}
+	return item, nil
+}
+func (spy *repositorySpy) SaveCategory(_ context.Context, category Category) (Category, error) {
+	category.ID = "category-1"
+	spy.categories = append(spy.categories, category)
+	return category, nil
+}
+func (spy *repositorySpy) ListCategories(context.Context) ([]Category, error) {
+	return spy.categories, nil
+}
+func (spy *repositorySpy) UpdateCategory(_ context.Context, id string, command UpdateCategoryCommand) (Category, error) {
+	return Category{ID: id, Name: "Category"}, nil
+}
+func (spy *repositorySpy) SaveChannel(_ context.Context, channel Channel, _ PlaybackSource) (Channel, error) {
+	channel.ID = "channel-1"
+	spy.channels = append(spy.channels, channel)
+	return channel, nil
+}
+func (spy *repositorySpy) ListChannels(context.Context) ([]Channel, error) { return spy.channels, nil }
+func (spy *repositorySpy) UpdateChannel(_ context.Context, id string, command UpdateChannelCommand) (Channel, error) {
+	item := Channel{ID: id, Name: "Channel", Published: true, Active: true}
+	if command.Published != nil {
+		item.Published = *command.Published
+	}
+	if command.Active != nil {
+		item.Active = *command.Active
+	}
+	return item, nil
+}
+func (spy *repositorySpy) SaveSeries(_ context.Context, item Series) (Series, error) {
+	item.ID = "series-1"
+	spy.series = append(spy.series, item)
+	return item, nil
+}
+func (spy *repositorySpy) ListSeries(context.Context) ([]Series, error) { return spy.series, nil }
+func (spy *repositorySpy) UpdateSeries(_ context.Context, id string, _ UpdateSeriesCommand) (Series, error) {
+	return Series{ID: id, Title: "Series"}, nil
+}
+func (spy *repositorySpy) SaveSeason(_ context.Context, item Season) (Season, error) {
+	item.ID = "season-1"
+	spy.seasons = append(spy.seasons, item)
+	return item, nil
+}
+func (spy *repositorySpy) ListSeasons(context.Context, string) ([]Season, error) {
+	return spy.seasons, nil
+}
+func (spy *repositorySpy) UpdateSeason(_ context.Context, id string, command UpdateSeasonCommand) (Season, error) {
+	item := Season{ID: id, SeriesID: "series-1"}
+	if command.Number != nil {
+		item.Number = *command.Number
+	}
+	if command.Title != nil {
+		item.Title = *command.Title
+	}
+	if command.Order != nil {
+		item.Order = *command.Order
+	}
+	return item, nil
+}
+func (spy *repositorySpy) SaveEpisode(_ context.Context, item Episode, _ PlaybackSource) (Episode, error) {
+	item.ID = "episode-1"
+	spy.episodes = append(spy.episodes, item)
+	return item, nil
+}
+func (spy *repositorySpy) ListEpisodes(context.Context, string) ([]Episode, error) {
+	return spy.episodes, nil
+}
+func (spy *repositorySpy) UpdateEpisode(_ context.Context, id string, _ UpdateEpisodeCommand) (Episode, error) {
+	return Episode{ID: id, Title: "Episode"}, nil
+}
+func (spy *repositorySpy) WriteAudit(_ context.Context, audit AuditEntry) error {
+	spy.audits = append(spy.audits, audit)
+	return nil
+}
+
+type metadataStub struct {
+	movie  MetadataMovie
+	series MetadataSeries
+}
+
+func (stub metadataStub) SearchMovie(context.Context, string) ([]MetadataMovie, error) {
+	return []MetadataMovie{stub.movie}, nil
+}
+func (stub metadataStub) GetMovie(_ context.Context, _ string) (MetadataMovie, error) {
+	return stub.movie, nil
+}
+func (stub metadataStub) SearchSeries(context.Context, string) ([]MetadataSeries, error) {
+	return []MetadataSeries{stub.series}, nil
+}
+func (stub metadataStub) GetSeries(context.Context, string) (MetadataSeries, error) {
+	return stub.series, nil
+}

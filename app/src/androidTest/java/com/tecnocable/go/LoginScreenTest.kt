@@ -25,13 +25,14 @@ class LoginScreenTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun loginStartsAtDniAndDpadDownTraversesPasswordThenSubmit() {
+    fun loginStartsAtModeChoiceThenDpadTraversesCredentials() {
         composeRule.setContent {
             TecnocableTheme {
                 LoginScreen(uiState = LoginUiState.Idle, onSubmit = { _, _ -> })
             }
         }
 
+        composeRule.onNodeWithTag("login-manual-mode").assertIsFocused().performClick()
         val dni = composeRule.onNodeWithContentDescription("DNI")
         dni.assertIsFocused()
 
@@ -51,6 +52,8 @@ class LoginScreenTest {
             }
         }
 
+        openManualForm()
+
         composeRule.onNodeWithText("El DNI o la contraseña no son correctos.").assertIsDisplayed()
         composeRule.onNodeWithTag("login-submit").assertIsDisplayed()
     }
@@ -68,6 +71,7 @@ class LoginScreenTest {
                 )
             }
         }
+        openManualForm()
         composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
         composeRule.onNodeWithContentDescription("Contraseña").performTextInput("123456")
 
@@ -88,6 +92,7 @@ class LoginScreenTest {
                 )
             }
         }
+        openManualForm()
         composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
         composeRule.onNodeWithContentDescription("DNI")
             .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
@@ -112,6 +117,7 @@ class LoginScreenTest {
                 )
             }
         }
+        openManualForm()
         composeRule.onNodeWithContentDescription("DNI").performTextInput("12345678")
         composeRule.onNodeWithContentDescription("DNI")
             .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
@@ -124,5 +130,9 @@ class LoginScreenTest {
 
         composeRule.onNodeWithTag("login-submit").assertIsFocused()
         composeRule.onNode(hasStateDescription("Iniciando sesión")).assertIsDisplayed()
+    }
+
+    private fun openManualForm() {
+        composeRule.onNodeWithTag("login-manual-mode").performClick()
     }
 }

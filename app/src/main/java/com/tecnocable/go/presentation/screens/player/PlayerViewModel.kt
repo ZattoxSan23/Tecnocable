@@ -6,30 +6,73 @@ import androidx.lifecycle.viewModelScope
 import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.domain.model.Channel
+import com.tecnocable.go.domain.model.ContentAdvisory
+import com.tecnocable.go.domain.model.ContentType
+import com.tecnocable.go.domain.model.Movie
+import com.tecnocable.go.domain.model.NextEpisode
 import com.tecnocable.go.domain.model.PlayableContent
 import com.tecnocable.go.domain.model.PlaybackInfo
+import com.tecnocable.go.domain.model.PlaybackProgress
+import com.tecnocable.go.domain.model.Program
+import com.tecnocable.go.domain.model.Series
+import com.tecnocable.go.domain.model.VideoPresentation
 import com.tecnocable.go.domain.repository.ChannelRepository
+import com.tecnocable.go.domain.repository.MovieRepository
+import com.tecnocable.go.domain.repository.PlaybackProgressRepository
 import com.tecnocable.go.domain.repository.ProfileRepository
+import com.tecnocable.go.domain.repository.CatalogUpdatesRepository
+import com.tecnocable.go.domain.repository.PreviewThumbnailRepository
+import com.tecnocable.go.domain.repository.SeriesRepository
 import com.tecnocable.go.domain.usecase.RequestPlaybackUseCase
+import com.tecnocable.go.domain.usecase.ValidateParentalPinUseCase
 import com.tecnocable.go.presentation.navigation.AppRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import java.time.Instant
+import kotlin.math.abs
 
-enum class PlayerUiMessage {
-    ConcurrentStreamLimit,
-    ServiceUnauthorized,
-    ParentalAuthorizationRequired,
-    ContentUnavailable,
-    PlaybackFailed,
-}
+data class PlayerContent(
+    val id: String,
+    val title: String,
+    val description: String?,
+    val ageRating: String?,
+    val rating: Double?,
+    val artworkUrl: String?,
+    val logoUrl: String?,
+    val currentProgram: Program?,
+    val isLive: Boolean,
+    val introStartSeconds: Long = 0,
+    val introEndSeconds: Long = 0,
+    val creditsStartSeconds: Long? = null,
+    val nextEpisode: NextEpisode? = null,
+    val seriesId: String? = null,
+    val seriesTitle: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val year: Int? = null,
+    val genres: List<String> = emptyList(),
+    val advisories: List<ContentAdvisory> = emptyList(),
+    val videoPresentation: VideoPresentation? = null,
+    val durationSeconds: Long? = null,
+)
+
+enum class PlayerUiMessage { ConcurrentStreamLimit, ServiceUnauthorized, ParentalAuthorizationRequired, ContentUnavailable, PlaybackFailed }
 
 sealed interface PlayerUiState {
     data object Authorizing : PlayerUiState
-    data class Ready(val channel: Channel, val playbackInfo: PlaybackInfo) : PlayerUiState
+    data class Ready(val content: PlayerContent, val playbackInfo: PlaybackInfo) : PlayerUiState {
+        val channel get() = content
+    }
+    data class ParentalUnlock(val content: PlayerContent, val invalidPin: Boolean = false, val isSubmitting: Boolean = false) : PlayerUiState {
+        val channel get() = content
+    }
     data class Denied(val message: PlayerUiMessage) : PlayerUiState
     data class Error(val message: PlayerUiMessage = PlayerUiMessage.PlaybackFailed) : PlayerUiState
 }
@@ -39,15 +82,38 @@ class PlayerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val profileRepository: ProfileRepository,
     private val channelRepository: ChannelRepository,
+    private val movieRepository: MovieRepository,
+    private val seriesRepository: SeriesRepository,
+    private val progressRepository: PlaybackProgressRepository,
     private val requestPlayback: RequestPlaybackUseCase,
+    private val validateParentalPin: ValidateParentalPinUseCase,
+    private val previewThumbnailRepository: PreviewThumbnailRepository,
+    private val catalogUpdatesRepository: CatalogUpdatesRepository,
 ) : ViewModel() {
-    private val channelId = savedStateHandle.get<String>(AppRoute.Player.CHANNEL_ID)
+    private val contentType = savedStateHandle.get<String>(AppRoute.Player.CONTENT_TYPE)
+    private val contentId = savedStateHandle.get<String>(AppRoute.Player.CONTENT_ID)
     private val _uiState = MutableStateFlow<PlayerUiState>(PlayerUiState.Authorizing)
     val uiState = _uiState.asStateFlow()
+    private val _exitDetails = MutableStateFlow<PlayerExitDetailsState?>(null)
+    val exitDetails = _exitDetails.asStateFlow()
     private var authorizationJob: Job? = null
+    private var pendingProfileId: String? = null
+    private var currentContentType: ContentType? = null
+    private var currentContentId: String? = null
+    private var currentProfileId: String? = null
+    private var currentPositionSec = 0L
+    private var lastPersistedPositionSec = 0L
+    private var currentDurationSec = 0L
+    private var releasedPlaybackId: String? = null
 
     init {
         authorize()
+        viewModelScope.launch {
+            catalogUpdatesRepository.observeChanges().conflate().collectLatest {
+                val ready = _uiState.value as? PlayerUiState.Ready ?: return@collectLatest
+                loadPreviewFrames(ready.content.id, ready.playbackInfo, retries = 6)
+            }
+        }
     }
 
     fun retry() {
@@ -55,39 +121,281 @@ class PlayerViewModel @Inject constructor(
         authorize()
     }
 
-    private fun authorize() {
-        val requestedChannelId = channelId?.takeIf(String::isNotBlank)
-        if (requestedChannelId == null) {
-            _uiState.value = PlayerUiState.Error()
-            return
+    fun heartbeat() {
+        val playbackId = (_uiState.value as? PlayerUiState.Ready)?.playbackInfo?.playbackId ?: return
+        viewModelScope.launch { requestPlayback.heartbeat(playbackId) }
+    }
+
+    fun releasePlayback() {
+        val playbackId = (_uiState.value as? PlayerUiState.Ready)?.playbackInfo?.playbackId ?: return
+        if (releasedPlaybackId == playbackId) return
+        releasedPlaybackId = playbackId
+        viewModelScope.launch {
+            if (requestPlayback.release(playbackId) is AppResult.Failure && releasedPlaybackId == playbackId) {
+                releasedPlaybackId = null
+            }
         }
+    }
+
+    fun onPlaybackTick(positionMs: Long, durationMs: Long, isPlaying: Boolean) {
+        currentPositionSec = (positionMs / 1_000L).coerceAtLeast(0L)
+        currentDurationSec = (durationMs / 1_000L).coerceAtLeast(0L)
+        if (isPlaying && abs(currentPositionSec - lastPersistedPositionSec) >= PROGRESS_SAVE_INTERVAL_SECONDS) {
+            saveProgressNow()
+        }
+    }
+
+    fun onPlaybackPaused() {
+        saveProgressNow()
+    }
+
+    fun onPlaybackStopped() {
+        saveProgressNow()
+    }
+
+    fun onExit(onComplete: () -> Unit) {
+        saveProgressNow(onComplete = onComplete)
+    }
+
+    fun loadExitDetails() {
+        val ready = _uiState.value as? PlayerUiState.Ready ?: return
+        val profileId = currentProfileId ?: return
+        val content = ready.content
+        if (!content.chromeCapabilities().showExitDetails) return
+        viewModelScope.launch {
+            val detail = content.seriesId?.takeIf(String::isNotBlank)
+                ?.let { seriesId -> (seriesRepository.getSeriesDetail(profileId, seriesId) as? AppResult.Success)?.value }
+            val storedProgress = currentContentType?.let { type ->
+                (progressRepository.getProgress(profileId, type, content.id) as? AppResult.Success)?.value
+            }
+            val currentProgress = currentContentType
+                ?.takeIf { currentDurationSec > 0 }
+                ?.let { type ->
+                    PlaybackProgress(
+                        profileId = profileId,
+                        contentType = type,
+                        contentId = content.id,
+                        positionSeconds = currentPositionSec.coerceIn(0L, currentDurationSec),
+                        durationSeconds = currentDurationSec,
+                        updatedAt = Instant.now(),
+                        completed = currentPositionSec * 10 >= currentDurationSec * 9,
+                    )
+                }
+            val similar = content.seriesId?.takeIf(String::isNotBlank)
+                ?.let { seriesId -> (seriesRepository.getSimilarSeries(profileId, seriesId) as? AppResult.Success)?.value }
+                .orEmpty()
+            _exitDetails.value = buildPlayerExitDetails(
+                content = content,
+                detail = detail,
+                progress = currentProgress ?: storedProgress,
+                similar = similar,
+            )
+        }
+    }
+
+    fun clearExitDetails() {
+        _exitDetails.value = null
+    }
+
+    fun onPlaybackCompleted() {
+        if (currentDurationSec > 0) {
+            currentPositionSec = currentDurationSec
+            saveProgressNow(forceCompleted = true)
+        }
+    }
+
+    fun submitParentalPin(pin: String) {
+        val state = _uiState.value as? PlayerUiState.ParentalUnlock ?: return
+        val profileId = pendingProfileId ?: return
+        if (state.isSubmitting) return
+        _uiState.value = state.copy(invalidPin = false, isSubmitting = true)
+        viewModelScope.launch {
+            when (val result = validateParentalPin(profileId, pin)) {
+                is AppResult.Success -> authorize()
+                is AppResult.Failure -> if (result.error == AppError.ParentalPinInvalid) {
+                    val current = _uiState.value as? PlayerUiState.ParentalUnlock ?: return@launch
+                    _uiState.value = current.copy(invalidPin = true, isSubmitting = false)
+                } else {
+                    pendingProfileId = null
+                    _uiState.value = PlayerUiState.Error()
+                }
+            }
+        }
+    }
+
+    private fun authorize() {
+        val requestedId = contentId?.takeIf(String::isNotBlank) ?: return publishInvalidContent()
         _uiState.value = PlayerUiState.Authorizing
         authorizationJob = viewModelScope.launch {
             val profile = when (val result = profileRepository.getActiveProfile()) {
                 is AppResult.Success -> result.value
                 is AppResult.Failure -> return@launch publishFailure(result.error)
             }
-            val channel = when (val result = channelRepository.getChannel(profile.id, requestedChannelId)) {
-                is AppResult.Success -> result.value
-                is AppResult.Failure -> return@launch publishFailure(result.error)
+            val resolved = when (contentType) {
+                "channel" -> when (val result = channelRepository.getChannel(profile.id, requestedId)) {
+                    is AppResult.Success -> result.value.toPlayerContent() to PlayableContent.LiveChannel(requestedId)
+                    is AppResult.Failure -> return@launch publishFailure(result.error)
+                }
+                "movie" -> when (val result = movieRepository.getMovie(profile.id, requestedId)) {
+                    is AppResult.Success -> result.value.toPlayerContent() to PlayableContent.Movie(requestedId)
+                    is AppResult.Failure -> return@launch publishFailure(result.error)
+                }
+                "episode" -> when (val result = seriesRepository.getEpisode(profile.id, requestedId)) {
+                    is AppResult.Success -> result.value.let { episode ->
+                        val nextEpisode = (seriesRepository.getNextEpisode(profile.id, requestedId) as? AppResult.Success)?.value
+                        PlayerContent(
+                            id = episode.id,
+                            title = episode.title,
+                            description = episode.description,
+                            ageRating = episode.ageRating,
+                            rating = null,
+                            artworkUrl = episode.thumbnailUrl,
+                            logoUrl = null,
+                            currentProgram = null,
+                            isLive = false,
+                            introStartSeconds = episode.introStartSeconds,
+                            introEndSeconds = episode.introEndSeconds,
+                            creditsStartSeconds = episode.creditsStartSeconds,
+                            nextEpisode = nextEpisode,
+                            seriesId = episode.seriesId,
+                            seriesTitle = episode.seriesTitle.takeIf(String::isNotBlank),
+                            seasonNumber = episode.seasonNumber.takeIf { it > 0 },
+                            episodeNumber = episode.number.takeIf { it > 0 },
+                            year = episode.year,
+                            genres = episode.genres,
+                            advisories = episode.advisories,
+                            videoPresentation = episode.videoPresentation,
+                            durationSeconds = episode.durationSeconds,
+                        ) to PlayableContent.Episode(requestedId)
+                    }
+                    is AppResult.Failure -> return@launch publishFailure(result.error)
+                }
+                else -> return@launch publishInvalidContent()
             }
-            when (val result = requestPlayback(PlayableContent.LiveChannel(channel.id), profile.id)) {
-                is AppResult.Success -> _uiState.value = PlayerUiState.Ready(channel, result.value)
-                is AppResult.Failure -> publishFailure(result.error)
+            val (content, playable) = resolved
+            when (val result = requestPlayback(playable, profile.id)) {
+                is AppResult.Success -> {
+                    pendingProfileId = null
+                    if (content.isLive) {
+                        _uiState.value = PlayerUiState.Ready(content, result.value)
+                        return@launch
+                    }
+
+					val progressType = when (contentType) {
+						"movie" -> ContentType.MOVIE
+						"episode" -> ContentType.EPISODE
+						else -> null
+					}
+					currentProfileId = profile.id
+					currentContentType = progressType
+					currentContentId = requestedId
+					val saved = progressType?.let { type ->
+						(progressRepository.getProgress(profile.id, type, requestedId) as? AppResult.Success)?.value
+					}
+					val resumeSeconds = saved?.takeIf {
+						!it.completed && it.positionSeconds > RESUME_THRESHOLD_SECONDS &&
+						it.durationSeconds > 0 && it.positionSeconds * 10 < it.durationSeconds * 9
+					}?.positionSeconds ?: 0L
+					currentPositionSec = resumeSeconds
+					lastPersistedPositionSec = saved?.positionSeconds ?: 0L
+					currentDurationSec = saved?.durationSeconds ?: 0L
+					val readyInfo = result.value.copy(initialPositionMs = resumeSeconds * 1_000L)
+					_uiState.value = PlayerUiState.Ready(
+						content,
+						readyInfo,
+					)
+                    loadPreviewFrames(content.id, readyInfo, retries = 6)
+                }
+                is AppResult.Failure -> if (result.error == AppError.ParentalAuthorizationRequired) {
+                    pendingProfileId = profile.id
+                    _uiState.value = PlayerUiState.ParentalUnlock(content)
+                } else {
+                    pendingProfileId = null
+                    publishFailure(result.error)
+                }
             }
         }
     }
 
+    private fun loadPreviewFrames(contentId: String, playbackInfo: PlaybackInfo, retries: Int = 1) {
+        val manifestUrl = playbackInfo.previewManifestUrl ?: return
+        viewModelScope.launch {
+            repeat(retries.coerceAtLeast(1)) { attempt ->
+                val frames = (previewThumbnailRepository.load(manifestUrl) as? AppResult.Success)?.value.orEmpty()
+                val current = _uiState.value as? PlayerUiState.Ready ?: return@launch
+                if (current.content.id != contentId || current.playbackInfo.playbackUrl != playbackInfo.playbackUrl) return@launch
+                if (frames.isNotEmpty()) {
+                    _uiState.value = current.copy(
+                        playbackInfo = current.playbackInfo.copy(previewThumbnails = frames),
+                    )
+                    return@launch
+                }
+                if (attempt < retries - 1) delay(2_000)
+            }
+        }
+    }
+
+    private fun saveProgressNow(forceCompleted: Boolean = false, onComplete: (() -> Unit)? = null) {
+        val profileId = currentProfileId
+        val contentType = currentContentType
+        val contentId = currentContentId
+        if (profileId == null || contentType == null || contentId == null) {
+            onComplete?.invoke()
+            return
+        }
+        val positionSec = currentPositionSec
+        val durationSec = currentDurationSec
+		if (positionSec <= 0 || durationSec <= 0 || (!forceCompleted && positionSec == lastPersistedPositionSec)) {
+			onComplete?.invoke()
+			return
+		}
+		lastPersistedPositionSec = positionSec
+        viewModelScope.launch {
+            val progress = PlaybackProgress(
+                profileId = profileId,
+                contentType = contentType,
+                contentId = contentId,
+                positionSeconds = positionSec,
+                durationSeconds = durationSec,
+                updatedAt = Instant.now(),
+				completed = forceCompleted || positionSec * 10 >= durationSec * 9,
+            )
+            progressRepository.saveProgress(progress)
+			onComplete?.invoke()
+        }
+    }
+
+    private fun publishInvalidContent() { _uiState.value = PlayerUiState.Error(PlayerUiMessage.ContentUnavailable) }
+
     private fun publishFailure(error: AppError) {
         _uiState.value = when (error) {
             AppError.ConcurrentStreamLimit -> PlayerUiState.Denied(PlayerUiMessage.ConcurrentStreamLimit)
-            AppError.CustomerInactive,
-            AppError.Unauthorized,
-            -> PlayerUiState.Denied(PlayerUiMessage.ServiceUnauthorized)
-            AppError.ParentalAuthorizationRequired ->
-                PlayerUiState.Denied(PlayerUiMessage.ParentalAuthorizationRequired)
+            AppError.CustomerInactive, AppError.Unauthorized -> PlayerUiState.Denied(PlayerUiMessage.ServiceUnauthorized)
             AppError.ContentUnavailable -> PlayerUiState.Denied(PlayerUiMessage.ContentUnavailable)
             else -> PlayerUiState.Error()
         }
     }
+
+    private fun Channel.toPlayerContent() = PlayerContent(id, name, currentProgram?.description, ageRating, rating, artKey, logoKey, currentProgram, true)
+    private fun Movie.toPlayerContent() = PlayerContent(
+        id = id,
+        title = title,
+        description = description,
+        ageRating = ageRating,
+        rating = rating,
+        artworkUrl = backdropUrl ?: posterUrl,
+        logoUrl = posterUrl,
+        currentProgram = null,
+        isLive = false,
+        year = year,
+        genres = genres,
+        advisories = advisories,
+        videoPresentation = videoPresentation,
+        durationSeconds = durationSeconds,
+    )
+
+	private companion object {
+		const val RESUME_THRESHOLD_SECONDS = 30L
+		const val PROGRESS_SAVE_INTERVAL_SECONDS = 10L
+	}
 }

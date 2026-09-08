@@ -60,7 +60,7 @@ fun SplashScreen() {
             Spacer(Modifier.width(TecnocableSpacing.xs))
             Text(
                 text = stringResource(R.string.brand_go),
-                color = TecnocableColors.Sky400,
+                color = TecnocableColors.Cyan500,
                 style = MaterialTheme.typography.displayLarge,
             )
         }

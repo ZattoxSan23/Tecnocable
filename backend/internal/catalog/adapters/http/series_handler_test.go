@@ -1,0 +1,122 @@
+package http
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"tecnocable-go/backend/internal/catalog/domain"
+)
+
+type seriesUseCaseStub struct {
+	episode domain.Episode
+	series  []domain.Series
+	detail  domain.SeriesDetail
+}
+
+func (stub seriesUseCaseStub) ListSeries(context.Context, string, string) ([]domain.Series, error) {
+	return stub.series, nil
+}
+
+func TestSeriesListIncludesManagedGenresAndCast(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{{ID: "series-1", Title: "Dark", Genres: []string{"Drama"}, Cast: []string{"Actor"}}}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/series", nil)
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+	handler.List(response, request)
+	if body := response.Body.String(); !strings.Contains(body, `"genres":["Drama"]`) || !strings.Contains(body, `"cast":["Actor"]`) {
+		t.Fatalf("managed metadata missing: %s", body)
+	}
+}
+
+func TestSimilarSeriesExcludesCurrentSeries(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{
+		{ID: "series-1", Title: "Actual"},
+		{ID: "series-2", Title: "Otra comedia", AgeRating: "+13"},
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1/similar", nil)
+	request.SetPathValue("series_id", "series-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+
+	handler.Similar(response, request)
+
+	if body := response.Body.String(); response.Code != http.StatusOK || strings.Contains(body, `"id":"series-1"`) || !strings.Contains(body, `"id":"series-2"`) {
+		t.Fatalf("unexpected similar payload: status=%d body=%s", response.Code, body)
+	}
+}
+
+func (stub seriesUseCaseStub) GetEpisode(context.Context, string, string, string) (domain.Episode, error) {
+	return stub.episode, nil
+}
+
+func (stub seriesUseCaseStub) GetSeriesDetail(context.Context, string, string, string) (domain.SeriesDetail, error) {
+	if stub.detail.Series.ID != "" {
+		return stub.detail, nil
+	}
+	return domain.SeriesDetail{Series: domain.Series{ID: "series-1", Title: "Dark"}, Seasons: []domain.Season{{
+		ID: "season-1", Number: 1, Title: "Temporada 1",
+		Episodes: []domain.Episode{{ID: "episode-1", Title: "Merlina", EpisodeNumber: 1, Playable: true}},
+	}}}, nil
+}
+
+func (stub seriesUseCaseStub) GetSimilarSeries(context.Context, string, string, string) ([]domain.Series, error) {
+	return stub.series, nil
+}
+
+func TestSeriesPayloadIncludesPlayerPresentationMetadata(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{detail: domain.SeriesDetail{Series: domain.Series{
+		ID: "series-1", Title: "Comedia", AgeRating: "+16", Genres: []string{"Comedia"},
+		ContentAdvisories: []string{"Violencia", "Lenguaje inapropiado"},
+		VideoPresentation: domain.VideoPresentation{Resolution: "4K", DynamicRange: "Dolby Vision"},
+	}}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1", nil)
+	request.SetPathValue("series_id", "series-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+
+	handler.Get(response, request)
+
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `"content_advisories":["Violencia","Lenguaje inapropiado"]`) || !strings.Contains(body, `"dynamic_range":"Dolby Vision"`) {
+		t.Fatalf("series response missing presentation metadata: status=%d body=%s", response.Code, body)
+	}
+}
+
+func (stub seriesUseCaseStub) GetNextEpisode(context.Context, string, string, string) (domain.Episode, error) {
+	return domain.Episode{}, nil
+}
+
+func TestSeriesDetailIncludesSeasonsAndEpisodeTitles(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{})
+	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1", nil)
+	request.SetPathValue("series_id", "series-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+	handler.Get(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if body := response.Body.String(); !strings.Contains(body, `"title":"Merlina"`) || !strings.Contains(body, `"season_number":1`) {
+		t.Fatalf("series detail missing episodes: %s", body)
+	}
+}
+
+func TestEpisodeWithoutCreditsReturnsNullTimestamp(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{episode: domain.Episode{ID: "episode-1", Title: "Piloto"}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
+	request.SetPathValue("episode_id", "episode-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+
+	handler.GetEpisode(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d", response.Code)
+	}
+	if body := response.Body.String(); !strings.Contains(body, `"credits_start_seconds":null`) {
+		t.Fatalf("unconfigured credits must be null: %s", body)
+	}
+}
