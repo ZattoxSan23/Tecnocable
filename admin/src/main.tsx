@@ -507,6 +507,25 @@ type SourceValidationResult = {
   preparation?: PreparationResult;
 };
 
+function hasQueuedPreparation(result: SourceValidationResult | PreparationResult | undefined) {
+  if (!result) return false;
+  return ("queued_job_types" in result
+    ? result.queued_job_types
+    : result.preparation?.queued_job_types ?? []).length > 0;
+}
+
+function sourcePreparationMessage(
+  result: SourceValidationResult,
+  validPrefix: string,
+  invalidPrefix: string,
+) {
+  if (result.status !== "VALID") return invalidPrefix;
+  if (!hasQueuedPreparation(result)) return `${validPrefix}. No hay procesamiento pendiente.`;
+  return result.preparation?.artwork_preserved
+    ? `${validPrefix}. Portada existente conservada; se generan fotogramas.`
+    : `${validPrefix}. Se generan portada y fotogramas.`;
+}
+
 function ProcessingStatus({
   session,
   entityType,
@@ -2122,9 +2141,14 @@ function SeriesAdmin({ session }: { session: Session }) {
       setEpisodeTitle("");
       setSource("");
       await loadEpisodes(seasonId);
-      setMessage(validation.preparation?.artwork_preserved
-        ? "Episodio guardado. Se conserva su portada y se generan fotogramas automáticamente."
-        : "Episodio guardado y validado. Su imagen y fotogramas se preparan automáticamente.");
+      if (hasQueuedPreparation(validation)) {
+        setPrepKick((current) => ({ ...current, [created.id]: (current[created.id] || 0) + 1 }));
+      }
+      setMessage(sourcePreparationMessage(
+        validation,
+        "Episodio guardado y fuente validada",
+        "Episodio guardado, pero la fuente no se pudo validar. Corrige el enlace antes de publicarlo.",
+      ));
     } catch (e) {
       setMessage(
         e instanceof Error ? e.message : "No se pudo crear el episodio",
@@ -2139,6 +2163,8 @@ function SeriesAdmin({ session }: { session: Session }) {
     setMessage(`Preparando ${urls.length} episodios…`);
     let createdCount = 0;
     let failedCount = 0;
+    let invalidCount = 0;
+    let queuedCount = 0;
     try {
       for (let start = 0; start < urls.length; start += 3) {
         const batch = urls.slice(start, start + 3);
@@ -2149,15 +2175,25 @@ function SeriesAdmin({ session }: { session: Session }) {
             method: "POST",
             body: JSON.stringify({ episode_number: inferred.number, title: inferred.title, playback_url: playback, source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4", publish: false, order: inferred.number }),
           });
-          await request<SourceValidationResult>(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+          const validation = await request<SourceValidationResult>(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+          return { created, validation };
         }));
         createdCount += results.filter((result) => result.status === "fulfilled").length;
         failedCount += results.filter((result) => result.status === "rejected").length;
+        results.forEach((result) => {
+          if (result.status !== "fulfilled") return;
+          if (result.value.validation.status !== "VALID") invalidCount++;
+          if (hasQueuedPreparation(result.value.validation)) queuedCount++;
+        });
         setMessage(`Procesados ${Math.min(start + batch.length, urls.length)} de ${urls.length}…`);
       }
       setBulkSources("");
       await loadEpisodes(seasonId);
-      setMessage(`${createdCount} episodios agregados${failedCount ? `; ${failedCount} necesitan revisión` : " y enviados a preparación"}.`);
+      setMessage(
+        `${createdCount} episodios agregados` +
+          `${queuedCount ? `; ${queuedCount} enviados a preparación` : ""}` +
+          `${invalidCount || failedCount ? `; ${invalidCount + failedCount} necesitan revisión` : ""}.`,
+      );
     } finally {
       setBulkBusy(false);
     }
@@ -2187,13 +2223,20 @@ function SeriesAdmin({ session }: { session: Session }) {
       });
       if (typeof changes.playback_url === "string" && changes.playback_url) {
         const validation = await request<SourceValidationResult>(`/admin/episodes/${x.id}/validate-source`, session, { method: "POST" });
-        setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
-        setMessage(validation.preparation?.artwork_preserved
-          ? "Enlace guardado. Portada existente conservada; se generan fotogramas."
-          : "Enlace guardado. Se están generando portada y fotogramas.");
+        if (hasQueuedPreparation(validation)) {
+          setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+        }
+        setMessage(sourcePreparationMessage(
+          validation,
+          "Enlace guardado y fuente validada",
+          "Enlace guardado, pero la fuente no se pudo validar. Corrígelo antes de publicarlo.",
+        ));
+        await loadEpisodes(seasonId);
+        return validation;
       }
       await loadEpisodes(seasonId);
       if (!(typeof changes.playback_url === "string" && changes.playback_url)) setMessage("Episodio actualizado.");
+      return undefined;
     } catch (error) {
       setMessage(
         error instanceof Error
@@ -2234,10 +2277,16 @@ function SeriesAdmin({ session }: { session: Session }) {
       const result = await request<PreparationResult>(`/admin/episodes/${x.id}/processing/retry`, session, {
         method: "POST",
       });
-      setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
-      setMessage(result.artwork_preserved
-        ? "Portada existente conservada. Sigue los fotogramas debajo del episodio."
-        : "Generando portada y fotogramas. Sigue el avance debajo del episodio.");
+      if (hasQueuedPreparation(result)) {
+        setPrepKick((current) => ({ ...current, [x.id]: (current[x.id] || 0) + 1 }));
+      }
+      setMessage(
+        hasQueuedPreparation(result)
+          ? result.artwork_preserved
+            ? "Portada existente conservada. Sigue los fotogramas debajo del episodio."
+            : "Generando portada y fotogramas. Sigue el avance debajo del episodio."
+          : "No hay procesamiento pendiente para este episodio.",
+      );
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "No se pudo capturar");
     }
@@ -2651,7 +2700,7 @@ function SeriesAdmin({ session }: { session: Session }) {
             setEditingSeason(null);
           }}
           onEpisodeSave={async (episode, changes) => {
-            await updateEpisode(episode, changes);
+            return updateEpisode(episode, changes);
           }}
           onMessage={setMessage}
           onEditEpisode={setEditingEpisode}
@@ -2708,7 +2757,7 @@ function SeasonEditDialog({
   session: Session;
   episodes: AdminEpisode[];
   onSave: (x: Record<string, unknown>) => Promise<void>;
-  onEpisodeSave: (episode: AdminEpisode, changes: Record<string, unknown>) => Promise<void>;
+  onEpisodeSave: (episode: AdminEpisode, changes: Record<string, unknown>) => Promise<SourceValidationResult | undefined>;
   onMessage: (msg: string) => void;
   onEditEpisode: (episode: AdminEpisode) => void;
   onClose: () => void;
@@ -2720,7 +2769,8 @@ function SeasonEditDialog({
     [episodes, setEpisodes] = useState(initialEpisodes),
     [newEpisodeNumber, setNewEpisodeNumber] = useState(() => Math.max(0, ...initialEpisodes.map((episode) => episode.episode_number)) + 1 || 1),
     [newEpisodeTitle, setNewEpisodeTitle] = useState(""),
-    [newEpisodeUrl, setNewEpisodeUrl] = useState("");
+    [newEpisodeUrl, setNewEpisodeUrl] = useState(""),
+    [prepKick, setPrepKick] = useState<Record<string, number>>({});
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
@@ -2734,14 +2784,14 @@ function SeasonEditDialog({
         return;
       }
       try {
-        await onEpisodeSave(existing, {
+        const validation = await onEpisodeSave(existing, {
           playback_url: playback,
           source_type: playback.toLowerCase().endsWith(".m3u8") ? "HLS" : "MP4",
         });
-        await request(`/admin/episodes/${existing.id}/validate-source`, session, { method: "POST" });
-        await request(`/admin/episodes/${existing.id}/processing/retry`, session, { method: "POST" });
+        if (hasQueuedPreparation(validation)) {
+          setPrepKick((current) => ({ ...current, [existing.id]: (current[existing.id] || 0) + 1 }));
+        }
         setNewEpisodeUrl("");
-        onMessage("Enlace guardado en el episodio existente. Se están generando portada y fotogramas.");
       } catch (e) {
         onMessage(e instanceof Error ? e.message : "No se pudo guardar el enlace");
       }
@@ -2759,15 +2809,26 @@ function SeasonEditDialog({
           publish: false,
         }),
       });
+      let validation: SourceValidationResult | undefined;
       if (playback) {
-        await request(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
-        await request(`/admin/episodes/${created.id}/processing/retry`, session, { method: "POST" });
+        validation = await request<SourceValidationResult>(`/admin/episodes/${created.id}/validate-source`, session, { method: "POST" });
+        if (hasQueuedPreparation(validation)) {
+          setPrepKick((current) => ({ ...current, [created.id]: (current[created.id] || 0) + 1 }));
+        }
       }
       setNewEpisodeTitle("");
       setNewEpisodeUrl("");
       setNewEpisodeNumber(newEpisodeNumber + 1);
       setEpisodes([...episodes, created].sort((a, b) => a.episode_number - b.episode_number));
-      onMessage(playback ? "Episodio añadido. Se están generando portada y fotogramas." : "Episodio añadido sin enlace.");
+      onMessage(
+        playback && validation
+          ? sourcePreparationMessage(
+              validation,
+              "Episodio añadido y fuente validada",
+              "Episodio añadido, pero la fuente no se pudo validar. Corrige el enlace antes de publicarlo.",
+            )
+          : "Episodio añadido sin enlace.",
+      );
     } catch (e) {
       onMessage(e instanceof Error ? e.message : "No se pudo añadir el episodio");
     }
@@ -2850,7 +2911,7 @@ function SeasonEditDialog({
                   )}
                   <strong>{ep.title}</strong>
                 </div>
-                <ProcessingStatus session={session} entityType="episodes" entityId={ep.id} onMessage={onMessage} kick={0} />
+                <ProcessingStatus session={session} entityType="episodes" entityId={ep.id} onMessage={onMessage} kick={prepKick[ep.id] || 0} />
               </td>
               <td style={{padding:"10px 8px",fontSize:"13px",color:"var(--muted)"}}>{ep.source_status === "MISSING" ? "Sin enlace" : "Enlace configurado (protegido)"}</td>
               <td style={{padding:"10px 8px",fontSize:"13px"}}>{ep.intro_start_seconds || 0}s – {ep.intro_end_seconds || 0}s</td>
