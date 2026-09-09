@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestMediaProcessingWorkerCompletesArtworkAndReportsProgress(t *testing.T) {
@@ -18,6 +19,89 @@ func TestMediaProcessingWorkerCompletesArtworkAndReportsProgress(t *testing.T) {
 	}
 	if repository.artworkURL != "/assets/thumb.jpg" || len(repository.progress) == 0 {
 		t.Fatalf("artwork=%q progress=%v", repository.artworkURL, repository.progress)
+	}
+}
+
+func TestMediaProcessingWorkerPublishesPersistedProgress(t *testing.T) {
+	repository := &processingRepositorySpy{
+		jobs:   []MediaProcessingJob{{ID: "job-event", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork}},
+		source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true},
+	}
+	hub := NewProcessingEventHub()
+	events := hub.Subscribe(context.Background())
+	worker := NewMediaProcessingWorker(repository, processingCaptureStub{artworkURL: "/assets/thumb.jpg"}, hub)
+
+	if _, err := worker.RunBatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	got := <-events
+
+	if got.Type != ProcessingEventUpdated || got.Item.ID != "job-event" || got.Item.Kind != ProcessingKindMedia || got.Item.Status != ProcessingStatusRunning || got.Item.Stage != ProcessingStageProbingSource {
+		t.Fatalf("event = %#v", got)
+	}
+}
+
+func TestMediaProcessingWorkerPublishesPersistedCompletion(t *testing.T) {
+	repository := &processingRepositorySpy{
+		jobs:   []MediaProcessingJob{{ID: "job-complete", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork}},
+		source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true},
+	}
+	hub := NewProcessingEventHub()
+	events := hub.Subscribe(context.Background())
+	worker := NewMediaProcessingWorker(repository, processingCaptureStub{artworkURL: "/assets/thumb.jpg"}, hub)
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.RunBatch(context.Background(), 1)
+		done <- err
+	}()
+
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case got := <-events:
+			if got.Type == ProcessingEventCompleted {
+				if got.Item.ID != "job-complete" || got.Item.Status != ProcessingStatusCompleted || got.Item.Stage != ProcessingStageCompleted || got.Item.ProgressPercent != 100 {
+					t.Fatalf("completion event = %#v", got)
+				}
+				return
+			}
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			done = nil
+		case <-deadline:
+			t.Fatal("completion event was not published")
+		}
+	}
+}
+
+func TestMediaProcessingWorkerPublishesPersistedFailure(t *testing.T) {
+	repository := &processingRepositorySpy{
+		jobs:   []MediaProcessingJob{{ID: "job-failed", EntityType: "MOVIE", EntityID: "movie-1", JobType: ProcessingJobArtwork}},
+		source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true},
+	}
+	hub := NewProcessingEventHub()
+	events := hub.Subscribe(context.Background())
+	worker := NewMediaProcessingWorker(repository, processingCaptureStub{err: errors.New("ffmpeg leaked detail")}, hub)
+
+	if _, err := worker.RunBatch(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case got := <-events:
+			if got.Type == ProcessingEventFailed {
+				if got.Item.ID != "job-failed" || got.Item.Status != ProcessingStatusFailed || got.Item.Stage != ProcessingStageFailed || got.Item.SafeError != "No se pudo preparar la portada o los fotogramas." || !got.Item.Retryable {
+					t.Fatalf("failure event = %#v", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("failure event was not published")
+		}
 	}
 }
 
@@ -82,7 +166,7 @@ func TestMediaProcessingWorkerRecordsSafeFailure(t *testing.T) {
 type processingRepositorySpy struct {
 	jobs               []MediaProcessingJob
 	source             PlaybackSource
-	progress           []int
+	progress           []ProgressUpdate
 	completed          string
 	failed             string
 	artworkURL         string
@@ -104,8 +188,8 @@ func (spy *processingRepositorySpy) GetPlaybackSource(context.Context, string, s
 func (spy *processingRepositorySpy) ArtworkPresence(context.Context, string, string) (bool, error) {
 	return spy.artworkPresent, nil
 }
-func (spy *processingRepositorySpy) UpdateMediaProcessingProgress(_ context.Context, _ string, percent int, _ string) error {
-	spy.progress = append(spy.progress, percent)
+func (spy *processingRepositorySpy) UpdateMediaProcessingProgress(_ context.Context, _ string, percent int, stage string) error {
+	spy.progress = append(spy.progress, ProgressUpdate{Percent: percent, Stage: stage})
 	return nil
 }
 func (spy *processingRepositorySpy) CompleteMediaProcessing(_ context.Context, id string) error {

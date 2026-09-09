@@ -48,8 +48,8 @@ func (c Capture) CaptureArtwork(ctx context.Context, entityType, entityID string
 	path := file.Name()
 	_ = file.Close()
 	defer os.Remove(path)
-	if report != nil {
-		report(15, "CAPTURING_FRAME")
+	if err := reportProgress(report, application.ProgressUpdate{Percent: 15, Stage: application.ProcessingStageCapturingArtwork}); err != nil {
+		return "", err
 	}
 	seeks := []string{"0", "2", "5"}
 	if entityType == "EPISODE" && !strings.Contains(strings.ToLower(source.URL), ".m3u8") {
@@ -71,13 +71,20 @@ func (c Capture) CaptureArtwork(ctx context.Context, entityType, entityID string
 		return "", fmt.Errorf("capture thumbnail: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	key := filepath.ToSlash(filepath.Join("thumbnails", folder, entityID+".jpg"))
-	if report != nil {
-		report(80, "UPLOADING_ARTWORK")
+	if err := reportProgress(report, application.ProgressUpdate{Percent: 80, Stage: application.ProcessingStageSaving}); err != nil {
+		return "", err
 	}
 	if _, err := c.client.FPutObject(ctx, c.bucket, key, path, minio.PutObjectOptions{ContentType: "image/jpeg"}); err != nil {
 		return "", fmt.Errorf("store thumbnail: %w", err)
 	}
 	return "/assets/" + key, nil
+}
+
+func reportProgress(report application.ProcessingProgress, update application.ProgressUpdate) error {
+	if report == nil {
+		return nil
+	}
+	return report(update)
 }
 
 func rewriteCaptureHost(raw string) string {

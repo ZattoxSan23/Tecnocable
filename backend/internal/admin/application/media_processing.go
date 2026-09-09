@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -11,34 +12,43 @@ import (
 const (
 	ProcessingJobArtwork      = "ARTWORK_CAPTURE"
 	ProcessingJobScrubPreview = "SCRUB_PREVIEW"
-
-	ProcessingStatusPending   = "PENDING"
-	ProcessingStatusRunning   = "RUNNING"
-	ProcessingStatusCompleted = "COMPLETED"
-	ProcessingStatusFailed    = "FAILED"
 )
 
 type MediaProcessingJob struct {
-	ID              string     `json:"id"`
-	EntityType      string     `json:"entity_type"`
-	EntityID        string     `json:"entity_id"`
-	JobType         string     `json:"job_type"`
-	Status          string     `json:"status"`
-	ProgressPercent int        `json:"progress_percent"`
-	Stage           string     `json:"stage"`
-	SafeError       string     `json:"error,omitempty"`
-	Attempts        int        `json:"attempts"`
-	RequestedAt     time.Time  `json:"requested_at"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
+	ID                 string           `json:"id"`
+	Kind               ProcessingKind   `json:"kind"`
+	EntityType         string           `json:"entity_type"`
+	EntityID           string           `json:"entity_id"`
+	JobType            string           `json:"job_type"`
+	Status             ProcessingStatus `json:"status"`
+	ProgressPercent    int              `json:"progress_percent"`
+	Stage              string           `json:"stage"`
+	Message            string           `json:"message"`
+	SafeError          string           `json:"error,omitempty"`
+	Attempts           int              `json:"attempts"`
+	ClaimToken         string           `json:"-"`
+	UnitsCompleted     int64            `json:"units_completed"`
+	UnitsTotal         *int64           `json:"units_total"`
+	CurrentItem        string           `json:"current_item"`
+	CurrentIndex       int              `json:"current_index"`
+	TotalItems         int              `json:"total_items"`
+	ProcessedSeconds   int64            `json:"processed_seconds"`
+	TotalSeconds       *int64           `json:"total_seconds"`
+	EstimatedRemaining *int64           `json:"estimated_remaining"`
+	RequestedAt        time.Time        `json:"requested_at"`
+	StartedAt          *time.Time       `json:"started_at,omitempty"`
+	CompletedAt        *time.Time       `json:"completed_at,omitempty"`
+	UpdatedAt          time.Time        `json:"updated_at"`
+	HeartbeatAt        *time.Time       `json:"heartbeat_at,omitempty"`
+	LeaseExpiresAt     *time.Time       `json:"lease_expires_at,omitempty"`
+	SourceRevision     string           `json:"source_revision"`
+	Checkpoint         json.RawMessage  `json:"checkpoint"`
 }
 
 type MediaProcessingQueueResult struct {
 	QueuedJobTypes   []string `json:"queued_job_types"`
 	ArtworkPreserved bool     `json:"artwork_preserved"`
 }
-
-type ProcessingProgress func(percent int, stage string)
 
 type MediaProcessor interface {
 	CaptureArtwork(context.Context, string, string, PlaybackSource, ProcessingProgress) (string, error)
@@ -59,6 +69,7 @@ type MediaProcessingRepository interface {
 type MediaProcessingWorker struct {
 	repository MediaProcessingRepository
 	processor  MediaProcessor
+	events     *ProcessingEventHub
 }
 
 type MediaProcessingBatchResult struct {
@@ -67,8 +78,12 @@ type MediaProcessingBatchResult struct {
 	Failed    int
 }
 
-func NewMediaProcessingWorker(repository MediaProcessingRepository, processor MediaProcessor) MediaProcessingWorker {
-	return MediaProcessingWorker{repository: repository, processor: processor}
+func NewMediaProcessingWorker(repository MediaProcessingRepository, processor MediaProcessor, eventHubs ...*ProcessingEventHub) MediaProcessingWorker {
+	var events *ProcessingEventHub
+	if len(eventHubs) > 0 {
+		events = eventHubs[0]
+	}
+	return MediaProcessingWorker{repository: repository, processor: processor, events: events}
 }
 
 func (worker MediaProcessingWorker) RunBatch(ctx context.Context, limit int) (MediaProcessingBatchResult, error) {
@@ -84,29 +99,38 @@ func (worker MediaProcessingWorker) RunBatch(ctx context.Context, limit int) (Me
 		if err := worker.run(ctx, job); err != nil {
 			slog.Error("media processing job failed", "job_id", job.ID, "job_type", job.JobType, "entity", job.EntityType, "error", err)
 			result.Failed++
-			if markErr := worker.repository.FailMediaProcessing(ctx, job.ID, processingSafeError(err)); markErr != nil {
+			safeError := processingSafeError(err)
+			if markErr := worker.repository.FailMediaProcessing(ctx, job.ID, safeError); markErr != nil {
 				return result, fmt.Errorf("mark media processing failed: %w", markErr)
 			}
+			job.SafeError = safeError
+			worker.publish(job, ProgressUpdate{Stage: ProcessingStageFailed, Message: safeError}, ProcessingEventFailed, ProcessingStatusFailed)
 			continue
 		}
 		if err := worker.repository.CompleteMediaProcessing(ctx, job.ID); err != nil {
 			return result, err
 		}
+		worker.publish(job, ProgressUpdate{Percent: 100, Stage: ProcessingStageCompleted}, ProcessingEventCompleted, ProcessingStatusCompleted)
 		result.Completed++
 	}
 	return result, nil
 }
 
 func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessingJob) error {
-	report := func(percent int, stage string) {
-		if percent < 0 {
-			percent = 0
-		} else if percent > 99 {
-			percent = 99
+	previous := ProgressUpdate{Percent: job.ProgressPercent}
+	report := func(update ProgressUpdate) error {
+		update.Stage = strings.TrimSpace(update.Stage)
+		update = NormalizeProgress(previous, update)
+		if err := worker.repository.UpdateMediaProcessingProgress(ctx, job.ID, update.Percent, update.Stage); err != nil {
+			return err
 		}
-		_ = worker.repository.UpdateMediaProcessingProgress(ctx, job.ID, percent, strings.TrimSpace(stage))
+		worker.publish(job, update, ProcessingEventUpdated, ProcessingStatusRunning)
+		previous = update
+		return nil
 	}
-	report(2, "PREPARING")
+	if err := report(ProgressUpdate{Percent: 2, Stage: ProcessingStageProbingSource}); err != nil {
+		return err
+	}
 	switch job.JobType {
 	case ProcessingJobArtwork:
 		hasArtwork, err := worker.repository.ArtworkPresence(ctx, job.EntityType, job.EntityID)
@@ -114,11 +138,16 @@ func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessing
 			return err
 		}
 		if hasArtwork {
-			report(99, "ARTWORK_PRESERVED")
+			if err := report(ProgressUpdate{Percent: 99, Stage: ProcessingStageSaving, Message: "La portada existente se conservó."}); err != nil {
+				return err
+			}
 			break
 		}
 		source, err := worker.repository.GetPlaybackSource(ctx, job.EntityType, job.EntityID)
 		if err != nil {
+			return err
+		}
+		if err := report(ProgressUpdate{Percent: 10, Stage: ProcessingStageCapturingArtwork}); err != nil {
 			return err
 		}
 		artworkURL, err := worker.processor.CaptureArtwork(ctx, job.EntityType, job.EntityID, source, report)
@@ -133,6 +162,9 @@ func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessing
 		if err != nil {
 			return err
 		}
+		if err := report(ProgressUpdate{Percent: 10, Stage: ProcessingStageGeneratingPreviews}); err != nil {
+			return err
+		}
 		preview, err := worker.processor.CapturePreviewWithProgress(ctx, job.EntityType, job.EntityID, source, report)
 		if err != nil {
 			return err
@@ -143,8 +175,51 @@ func (worker MediaProcessingWorker) run(ctx context.Context, job MediaProcessing
 	default:
 		return fmt.Errorf("unsupported media processing job %q", job.JobType)
 	}
-	report(99, "SAVING")
-	return nil
+	return report(ProgressUpdate{Percent: 99, Stage: ProcessingStageSaving})
+}
+
+func (worker MediaProcessingWorker) publish(job MediaProcessingJob, update ProgressUpdate, eventType ProcessingEventType, status ProcessingStatus) {
+	if worker.events == nil {
+		return
+	}
+	kind := job.Kind
+	if kind == "" {
+		kind = ProcessingKindMedia
+	}
+	message := update.Message
+	if message == "" {
+		message = job.Message
+	}
+	worker.events.Publish(ProcessingEvent{
+		Type: eventType,
+		Item: ProcessingItem{
+			ID:                 job.ID,
+			Kind:               kind,
+			JobType:            job.JobType,
+			Status:             status,
+			Stage:              update.Stage,
+			Message:            message,
+			EntityType:         job.EntityType,
+			EntityID:           job.EntityID,
+			ProgressPercent:    update.Percent,
+			UnitsCompleted:     update.UnitsCompleted,
+			UnitsTotal:         update.UnitsTotal,
+			CurrentItem:        update.CurrentItem,
+			CurrentIndex:       update.CurrentIndex,
+			TotalItems:         update.TotalItems,
+			ProcessedSeconds:   update.ProcessedSeconds,
+			TotalSeconds:       update.TotalSeconds,
+			EstimatedRemaining: update.EstimatedRemaining,
+			RequestedAt:        job.RequestedAt,
+			StartedAt:          job.StartedAt,
+			UpdatedAt:          job.UpdatedAt,
+			CompletedAt:        job.CompletedAt,
+			HeartbeatAt:        job.HeartbeatAt,
+			LeaseExpiresAt:     job.LeaseExpiresAt,
+			Retryable:          status == ProcessingStatusFailed,
+			SafeError:          job.SafeError,
+		},
+	})
 }
 
 func processingSafeError(err error) string {

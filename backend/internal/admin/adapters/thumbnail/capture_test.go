@@ -1,9 +1,12 @@
 package thumbnail
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"tecnocable-go/backend/internal/admin/application"
 )
 
 func TestFFmpegArgsUseBrowserUserAgentForHTTPStreams(t *testing.T) {
@@ -45,5 +48,23 @@ func TestCaptureTimeoutIsConfigurable(t *testing.T) {
 	capture := NewCaptureWithTimeout(nil, "assets", 20*time.Second)
 	if capture.timeout != 20*time.Second {
 		t.Fatalf("timeout=%s", capture.timeout)
+	}
+}
+
+func TestReportProgressForwardsStructuredUpdateAndError(t *testing.T) {
+	want := application.ProgressUpdate{Percent: 80, Stage: application.ProcessingStageSaving}
+	wantErr := errors.New("progress store failed")
+	var got application.ProgressUpdate
+
+	err := reportProgress(func(update application.ProgressUpdate) error {
+		got = update
+		return wantErr
+	}, want)
+
+	if got != want {
+		t.Fatalf("update = %#v, want %#v", got, want)
+	}
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("error = %v, want %v", err, wantErr)
 	}
 }

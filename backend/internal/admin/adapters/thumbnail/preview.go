@@ -55,12 +55,15 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 		return application.PreviewThumbnails{}, err
 	}
 	defer os.RemoveAll(tempDir)
-	if report != nil {
-		report(5, "GENERATING_PREVIEWS")
+	if err := reportProgress(report, application.ProgressUpdate{Percent: 5, Stage: application.ProcessingStageGeneratingPreviews}); err != nil {
+		return application.PreviewThumbnails{}, err
 	}
 	var frames []string
 	if duration > 0 {
-		frames = fillMissingPreviewFrames(ctx, sourceURL, tempDir, duration, report)
+		frames, err = fillMissingPreviewFrames(ctx, sourceURL, tempDir, duration, report)
+		if err != nil {
+			return application.PreviewThumbnails{}, err
+		}
 	} else {
 		pattern := filepath.Join(tempDir, "frame-%06d.jpg")
 		command := exec.CommandContext(ctx, "ffmpeg", previewFFmpegArgs(sourceURL, pattern, previewIntervalSeconds, previewTilesPerRow)...)
@@ -81,8 +84,8 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 			return application.PreviewThumbnails{}, fmt.Errorf("incomplete preview frames: got %d want %d", len(frames), expected)
 		}
 	}
-	if report != nil {
-		report(90, "COMPOSING_SPRITES")
+	if err := reportProgress(report, application.ProgressUpdate{Percent: 90, Stage: application.ProcessingStageComposingSprites}); err != nil {
+		return application.PreviewThumbnails{}, err
 	}
 	files, err := composePreviewSprites(tempDir, frames, previewTilesPerRow, previewTileWidth, previewTileHeight)
 	if err != nil {
@@ -94,8 +97,8 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 		if _, err := c.client.FPutObject(ctx, c.bucket, key, path, minio.PutObjectOptions{ContentType: "image/jpeg"}); err != nil {
 			return application.PreviewThumbnails{}, fmt.Errorf("store preview sprite: %w", err)
 		}
-		if report != nil {
-			report(91+(index+1)*5/len(files), "UPLOADING_SPRITES")
+		if err := reportProgress(report, application.ProgressUpdate{Percent: 91 + (index+1)*5/len(files), Stage: application.ProcessingStageUploadingSprites}); err != nil {
+			return application.PreviewThumbnails{}, err
 		}
 	}
 	assetPrefix := "/assets/" + keyPrefix
@@ -105,8 +108,8 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 	}
 	vtt := buildWebVTTWithLimit(duration, previewIntervalSeconds*time.Second, previewTilesPerRow, previewTileWidth, previewTileHeight, assetPrefix, len(frames))
 	vttKey := filepath.ToSlash(filepath.Join(keyPrefix, "index.vtt"))
-	if report != nil {
-		report(97, "UPLOADING_MANIFEST")
+	if err := reportProgress(report, application.ProgressUpdate{Percent: 97, Stage: application.ProcessingStageUploadingManifest}); err != nil {
+		return application.PreviewThumbnails{}, err
 	}
 	if _, err := c.client.PutObject(ctx, c.bucket, vttKey, bytes.NewReader([]byte(vtt)), int64(len(vtt)), minio.PutObjectOptions{ContentType: "text/vtt"}); err != nil {
 		return application.PreviewThumbnails{}, fmt.Errorf("store preview vtt: %w", err)
@@ -145,7 +148,7 @@ func probeDuration(ctx context.Context, sourceURL string) (time.Duration, error)
 	return time.Duration(best * float64(time.Second)), nil
 }
 
-func fillMissingPreviewFrames(ctx context.Context, sourceURL, directory string, duration time.Duration, report application.ProcessingProgress) []string {
+func fillMissingPreviewFrames(ctx context.Context, sourceURL, directory string, duration time.Duration, report application.ProcessingProgress) ([]string, error) {
 	interval := time.Duration(previewIntervalSeconds) * time.Second
 	expected := int(duration / interval)
 	if expected < 1 {
@@ -153,8 +156,8 @@ func fillMissingPreviewFrames(ctx context.Context, sourceURL, directory string, 
 	}
 	var lastGood string
 	for index := 0; index < expected; index++ {
-		if report != nil {
-			report(5+index*80/expected, "GENERATING_PREVIEWS")
+		if err := reportProgress(report, application.ProgressUpdate{Percent: 5 + index*80/expected, Stage: application.ProcessingStageGeneratingPreviews, UnitsCompleted: int64(index), UnitsTotal: previewFrameCount(expected)}); err != nil {
+			return nil, err
 		}
 		path := filepath.Join(directory, fmt.Sprintf("frame-%06d.jpg", index+1))
 		seek := index * previewIntervalSeconds
@@ -177,7 +180,12 @@ func fillMissingPreviewFrames(ctx context.Context, sourceURL, directory string, 
 	}
 	frames, _ := filepath.Glob(filepath.Join(directory, "frame-*.jpg"))
 	sort.Strings(frames)
-	return frames
+	return frames, nil
+}
+
+func previewFrameCount(count int) *int64 {
+	total := int64(count)
+	return &total
 }
 
 func copyPreviewFrame(from, to string) error {
