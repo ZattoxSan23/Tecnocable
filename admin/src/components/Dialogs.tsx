@@ -1,7 +1,7 @@
-import Hls from "hls.js";
 import { useEffect, useRef, useState } from "react";
+import { SourceVideo, type PreviewSource } from "./SourceVideo";
 
-export type PreviewSource = { url: string; type: string };
+export { type PreviewSource } from "./SourceVideo";
 
 export function PreviewDialog({
   title,
@@ -17,33 +17,34 @@ export function PreviewDialog({
   const [error, setError] = useState("");
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
+
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
   }, []);
+
   useEffect(() => {
     const player = video.current;
     if (!player) return;
-    setError("");
-    const url = source.url.replace("://10.0.2.2:8081/", "://localhost:8081/");
-    if (source.type === "HLS" && Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-      hls.loadSource(url);
-      hls.attachMedia(player);
-      hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal)
-          setError(
-            "No se pudo cargar esta señal. Verifica la fuente y vuelve a intentar.",
-          );
-      });
-      return () => hls.destroy();
-    }
-    player.src = url;
-    return () => {
-      player.removeAttribute("src");
-      player.load();
+
+    const handleTimeUpdate = () => {
+      setPosition(player.currentTime);
     };
-  }, [source]);
+    const handleDurationChange = () => {
+      if (Number.isFinite(player.duration) && player.duration > 0) {
+        setDuration(player.duration);
+      }
+    };
+
+    player.addEventListener("timeupdate", handleTimeUpdate);
+    player.addEventListener("durationchange", handleDurationChange);
+
+    return () => {
+      player.removeEventListener("timeupdate", handleTimeUpdate);
+      player.removeEventListener("durationchange", handleDurationChange);
+    };
+  }, [video]);
+
   const seek = (seconds: number) => {
     const player = video.current;
     if (!player || !Number.isFinite(player.duration)) return;
@@ -52,6 +53,7 @@ export function PreviewDialog({
       Math.min(player.duration, player.currentTime + seconds),
     );
   };
+
   return (
     <dialog
       ref={dialog}
@@ -73,22 +75,18 @@ export function PreviewDialog({
         </button>
       </div>
       <div className="player-shell">
+        <SourceVideo
+          source={source}
+          videoRef={video}
+          onDurationMillis={(value) => setDuration(value / 1_000)}
+          onPositionMillis={(value) => setPosition(value / 1_000)}
+          onError={setError}
+        />
         <video
           ref={video}
           controls
           playsInline
           preload="metadata"
-          onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
-          onDurationChange={(event) =>
-            setDuration(
-              Number.isFinite(event.currentTarget.duration)
-                ? event.currentTarget.duration
-                : 0,
-            )
-          }
-          onError={() =>
-            setError("El navegador no pudo reproducir esta fuente.")
-          }
         />
         {error && (
           <p className="inline-error" role="alert">
