@@ -257,12 +257,14 @@ export function MarkerTimelineEditorDialog(props: {
         onPositionMillis={handlePosition}
         onError={handleVideoError}
       />
-      <video
-        ref={videoRef}
-        controls
-        playsInline
-        preload="metadata"
-      />
+      <div className="player-shell">
+        <video
+          ref={videoRef}
+          controls
+          playsInline
+          preload="metadata"
+        />
+      </div>
 
       {error && (
         <p className="inline-error" role="alert">
@@ -339,7 +341,7 @@ export function MarkerTimelineEditorDialog(props: {
             type="range"
             className="marker-handle-input"
             min={precisionWindow.start}
-            max={precisionWindow.end}
+            max={marker.kind === "CREDITS" ? precisionWindow.end : Math.max(precisionWindow.start, draft.endMillis - MIN_RANGE_MILLIS)}
             step="1"
             value={draft.startMillis}
             onChange={(e) => handlePrecisionInput("start", Number(e.target.value))}
@@ -357,7 +359,7 @@ export function MarkerTimelineEditorDialog(props: {
               <input
                 type="range"
                 className="marker-handle-input"
-                min={precisionWindow.start}
+                min={Math.max(precisionWindow.start, draft.startMillis + MIN_RANGE_MILLIS)}
                 max={precisionWindow.end}
                 step="1"
                 value={draft.endMillis}
