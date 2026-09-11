@@ -1252,3 +1252,213 @@ progress {
   color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.75));
 }
+
+/* Marker Timeline Editor */
+.marker-editor-modal {
+  width: min(1120px, calc(100vw - 32px));
+  padding: 24px;
+}
+.marker-editor-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 16px 0;
+  font-variant-numeric: tabular-nums;
+}
+.marker-overview {
+  position: relative;
+  height: 44px;
+  padding-block: 15px;
+}
+.marker-track {
+  position: relative;
+  height: 14px;
+  border-radius: 7px;
+  background: #1a3442;
+}
+.marker-selection {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  border-radius: 7px;
+}
+.marker-selection--credits {
+  width: 2px !important;
+  background: var(--accent);
+}
+.marker-precision-window {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border: 1px dashed color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: 7px;
+  pointer-events: none;
+}
+.marker-overview-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.marker-precision {
+  position: relative;
+  min-height: 64px;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.marker-precision-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--line) 60%, transparent);
+}
+.marker-precision-label {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 4px;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.marker-handle-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: ew-resize;
+  -webkit-appearance: none;
+  background: transparent;
+}
+.marker-handle-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0;
+  height: 0;
+}
+.marker-handle {
+  position: absolute;
+  width: 16px;
+  height: 32px;
+  border: 2px solid #dff5ff;
+  border-radius: 8px;
+  background: var(--accent);
+  transform: translateX(-50%);
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+.marker-handle-input:focus-visible + .marker-handle,
+.marker-handle-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.marker-clock-inputs {
+  display: flex;
+  gap: 16px;
+  margin: 16px 0;
+  flex-wrap: wrap;
+}
+.marker-clock-input {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.marker-clock-input label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.marker-clock-input input {
+  min-width: 110px;
+}
+.marker-seek-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+.marker-seek-controls button {
+  min-height: 40px;
+  border: 1px solid #345668;
+  border-radius: 7px;
+  background: #102430;
+  color: #eaf4f8;
+  padding: 8px 12px;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease),
+    border-color 160ms var(--ease);
+}
+.marker-seek-controls button:hover {
+  background: #163848;
+  border-color: #4a6b7d;
+}
+.marker-seek-controls button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.inline-error .retry-button {
+  margin-left: 12px;
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: #102430;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.inline-error .retry-button:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.modal-actions .button.primary {
+  background: var(--accent);
+  color: #03131d;
+}
+.modal-actions .button.primary:hover {
+  background: #7dd3fc;
+}
+.modal-actions .button.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .marker-editor-modal {
+    padding: 16px;
+  }
+  .marker-editor-summary {
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .marker-overview {
+    height: 36px;
+  }
+  .marker-precision {
+    min-height: 56px;
+  }
+  .marker-handle {
+    width: 20px;
+    height: 40px;
+  }
+  .marker-clock-inputs {
+    flex-direction: column;
+  }
+  .marker-seek-controls {
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marker-handle,
+  .marker-seek-controls button,
+  .inline-error .retry-button,
+  .modal-actions .button {
+    transition: none;
+  }
+}
