@@ -1330,16 +1330,25 @@ progress {
 }
 .marker-handle-input {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  width: 44px;
+  height: 44px;
   opacity: 0;
   cursor: ew-resize;
   -webkit-appearance: none;
+  appearance: none;
   background: transparent;
+  border: none;
+  padding: 0;
+  transform: translateX(-50%);
+  z-index: 10;
 }
 .marker-handle-input::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
+  width: 0;
+  height: 0;
+}
+.marker-handle-input::-moz-range-thumb {
   width: 0;
   height: 0;
 }

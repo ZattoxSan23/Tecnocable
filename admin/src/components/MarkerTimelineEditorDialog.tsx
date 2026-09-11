@@ -340,6 +340,10 @@ export function MarkerTimelineEditorDialog(props: {
             ref={startHandleRef}
             type="range"
             className="marker-handle-input"
+            style={{
+              left: `${((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%`,
+              bottom: '50%',
+            }}
             min={precisionWindow.start}
             max={marker.kind === "CREDITS" ? precisionWindow.end : Math.max(precisionWindow.start, draft.endMillis - MIN_RANGE_MILLIS)}
             step="1"
@@ -359,6 +363,10 @@ export function MarkerTimelineEditorDialog(props: {
               <input
                 type="range"
                 className="marker-handle-input"
+                style={{
+                  left: `${((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%`,
+                  bottom: '50%',
+                }}
                 min={Math.max(precisionWindow.start, draft.startMillis + MIN_RANGE_MILLIS)}
                 max={precisionWindow.end}
                 step="1"
