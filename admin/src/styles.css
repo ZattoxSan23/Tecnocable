@@ -1342,16 +1342,6 @@ progress {
   transform: translateX(-50%);
   z-index: 10;
 }
-.marker-handle-input::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 0;
-  height: 0;
-}
-.marker-handle-input::-moz-range-thumb {
-  width: 0;
-  height: 0;
-}
 .marker-handle {
   position: absolute;
   width: 16px;
@@ -1360,13 +1350,33 @@ progress {
   border-radius: 8px;
   background: var(--accent);
   transform: translateX(-50%);
-  pointer-events: none;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  cursor: ew-resize;
+  z-index: 10;
+  transition: 
+    background-color 160ms var(--ease),
+    border-color 160ms var(--ease),
+    transform 120ms var(--ease);
 }
-.marker-handle-input:focus-visible + .marker-handle,
-.marker-handle-input:focus-visible {
+.marker-handle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+.marker-handle:hover,
+.marker-handle:focus {
+  background: #7dd3fc;
+  border-color: #fff;
+}
+.marker-handle:active,
+.marker-handle[data-dragging="true"] {
+  transform: translateX(-50%) scale(1.15);
+  background: #fff;
+  border-color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .marker-handle {
+    transition: none;
+  }
 }
 .marker-clock-inputs {
   display: flex;

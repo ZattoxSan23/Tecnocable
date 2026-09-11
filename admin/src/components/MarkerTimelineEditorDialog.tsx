@@ -10,6 +10,8 @@ import {
   MIN_RANGE_MILLIS,
 } from "./markerTimeline";
 
+type DraggingHandle = "start" | "end" | null;
+
 export type TimelineMarker = {
   kind: EditableMarkerKind;
   predictedStartMillis: number;
@@ -38,7 +40,7 @@ export function MarkerTimelineEditorDialog(props: {
     endMillis: marker.predictedEndMillis,
   });
   const [precisionWindow, setPrecisionWindow] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
-  const [editingHandle, setEditingHandle] = useState<"start" | "end" | null>(null);
+  const [draggingHandle, setDraggingHandle] = useState<DraggingHandle>(null);
   const rafRef = useRef<number | null>(null);
   const pendingDraftRef = useRef<MarkerDraft | null>(null);
 
@@ -60,7 +62,7 @@ export function MarkerTimelineEditorDialog(props: {
   }, [durationMillis, marker.kind, marker.predictedStartMillis, marker.predictedEndMillis]);
 
   // Open dialog
-  const startHandleRef = useRef<HTMLInputElement>(null);
+  const startHandleRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     dialogRef.current?.showModal();
     // Initial focus to start handle
@@ -113,26 +115,79 @@ export function MarkerTimelineEditorDialog(props: {
     setPrecisionWindow({ start: windowStart, end: windowEnd });
   };
 
-  // Precision handle drag via input range
-  const handlePrecisionInput = (handle: "start" | "end", value: number) => {
-    pendingDraftRef.current = { ...draft };
-    if (handle === "start") {
-      pendingDraftRef.current.startMillis = value;
+  // Drag handlers for precision handles
+  const getTrackRect = useCallback(() => precisionTrackRef.current?.getBoundingClientRect(), []);
+
+  const updateHandleFromClientX = useCallback((clientX: number) => {
+    const rect = getTrackRect();
+    if (!rect || durationMillis <= 0 || !draggingHandle) return;
+    const offsetX = clientX - rect.left;
+    const ratio = Math.min(1, Math.max(0, offsetX / rect.width));
+    const ms = Math.round(ratio * (precisionWindow.end - precisionWindow.start)) + precisionWindow.start;
+
+    const newDraft = { ...draft };
+    if (draggingHandle === "start") {
+      const maxStart = marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS;
+      newDraft.startMillis = Math.min(Math.max(precisionWindow.start, ms), maxStart);
     } else {
-      pendingDraftRef.current.endMillis = value;
+      newDraft.endMillis = Math.min(Math.max(draft.startMillis + MIN_RANGE_MILLIS, ms), precisionWindow.end);
     }
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(() => {
-      if (pendingDraftRef.current) {
-        const clamped = clampMarkerDraft(marker.kind, pendingDraftRef.current, durationMillis);
-        setDraft(clamped);
-        pendingDraftRef.current = null;
-      }
-    });
+    const clamped = clampMarkerDraft(marker.kind, newDraft, durationMillis);
+    setDraft(clamped);
+  }, [draggingHandle, draft, durationMillis, precisionWindow, marker.kind, getTrackRect]);
+
+  const handleTrackMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (event.target !== precisionTrackRef.current) return;
+    event.preventDefault();
+    const rect = precisionTrackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const clickX = event.clientX;
+    const startX = rect.left + ((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width;
+    const endX = marker.kind !== "CREDITS" ? rect.left + ((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width : null;
+    const handle = endX && Math.abs(clickX - endX) < Math.abs(clickX - startX) ? "end" : "start";
+    setDraggingHandle(handle);
+    updateHandleFromClientX(clickX);
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
   };
 
-  // Handle keyboard for precision inputs
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>, handle: "start" | "end") => {
+  const handleMouseMove = (event: MouseEvent) => {
+    updateHandleFromClientX(event.clientX);
+  };
+
+  const handleMouseUp = () => {
+    setDraggingHandle(null);
+    window.removeEventListener("mousemove", handleMouseMove);
+    window.removeEventListener("mouseup", handleMouseUp);
+  };
+
+  const handleTrackTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    const touch = event.touches[0];
+    const rect = precisionTrackRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const clickX = touch.clientX;
+    const startX = rect.left + ((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width;
+    const endX = marker.kind !== "CREDITS" ? rect.left + ((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width : null;
+    const handle = endX && Math.abs(clickX - endX) < Math.abs(clickX - startX) ? "end" : "start";
+    setDraggingHandle(handle);
+    updateHandleFromClientX(clickX);
+    window.addEventListener("touchmove", handleTouchMove, { passive: false });
+    window.addEventListener("touchend", handleTouchEnd);
+  };
+
+  const handleTouchMove = (event: TouchEvent) => {
+    event.preventDefault();
+    updateHandleFromClientX(event.touches[0].clientX);
+  };
+
+  const handleTouchEnd = () => {
+    setDraggingHandle(null);
+    window.removeEventListener("touchmove", handleTouchMove);
+    window.removeEventListener("touchend", handleTouchEnd);
+  };
+
+  // Handle keyboard for precision handles
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, handle: "start" | "end") => {
     const step = event.shiftKey ? 1_000 : 100; // 1s or 100ms
     const current = handle === "start" ? draft.startMillis : draft.endMillis;
     let newValue = current;
@@ -159,7 +214,15 @@ export function MarkerTimelineEditorDialog(props: {
         return;
     }
     event.preventDefault();
-    handlePrecisionInput(handle, newValue);
+    const newDraft = { ...draft };
+    if (handle === "start") {
+      const maxStart = marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS;
+      newDraft.startMillis = Math.min(Math.max(precisionWindow.start, newValue), maxStart);
+    } else {
+      newDraft.endMillis = Math.min(Math.max(draft.startMillis + MIN_RANGE_MILLIS, newValue), precisionWindow.end);
+    }
+    const clamped = clampMarkerDraft(marker.kind, newDraft, durationMillis);
+    setDraft(clamped);
   };
 
   // Use current position as start/end
@@ -325,7 +388,10 @@ export function MarkerTimelineEditorDialog(props: {
 
       {/* Precision track */}
       <div className="marker-precision" role="region" aria-label="Regla de precisión ampliada 90s">
-        <div className="marker-track" ref={precisionTrackRef}>
+        <div className="marker-track" ref={precisionTrackRef}
+          onMouseDown={handleTrackMouseDown}
+          onTouchStart={handleTrackTouchStart}
+        >
           {precisionMarks.map((ms) => (
             <div
               key={ms}
@@ -336,50 +402,39 @@ export function MarkerTimelineEditorDialog(props: {
             </div>
           ))}
           {/* Start handle */}
-          <input
-            ref={startHandleRef}
-            type="range"
-            className="marker-handle-input"
-            style={{
-              left: `${((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%`,
-              bottom: '50%',
-            }}
-            min={precisionWindow.start}
-            max={marker.kind === "CREDITS" ? precisionWindow.end : Math.max(precisionWindow.start, draft.endMillis - MIN_RANGE_MILLIS)}
-            step="1"
-            value={draft.startMillis}
-            onChange={(e) => handlePrecisionInput("start", Number(e.target.value))}
-            onKeyDown={(e) => handleKeyDown(e, "start")}
-            aria-label={kindLabels[marker.kind].start}
-            aria-valuetext={formatMarkerClock(draft.startMillis)}
-          />
           <div
             className="marker-handle"
             style={{ left: `${((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%` }}
-            aria-hidden="true"
+            role="slider"
+            aria-label={kindLabels[marker.kind].start}
+            aria-valuemin={precisionWindow.start}
+            aria-valuemax={marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS}
+            aria-valuenow={draft.startMillis}
+            aria-valuetext={formatMarkerClock(draft.startMillis)}
+            tabIndex={0}
+            onKeyDown={(e) => handleKeyDown(e, "start")}
+            onFocus={() => setDraggingHandle("start")}
+            onBlur={() => setDraggingHandle(null)}
+            data-dragging={draggingHandle === "start"}
+            ref={startHandleRef}
           />
           {marker.kind !== "CREDITS" && (
             <>
-              <input
-                type="range"
-                className="marker-handle-input"
-                style={{
-                  left: `${((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%`,
-                  bottom: '50%',
-                }}
-                min={Math.max(precisionWindow.start, draft.startMillis + MIN_RANGE_MILLIS)}
-                max={precisionWindow.end}
-                step="1"
-                value={draft.endMillis}
-                onChange={(e) => handlePrecisionInput("end", Number(e.target.value))}
-                onKeyDown={(e) => handleKeyDown(e, "end")}
-                aria-label={kindLabels[marker.kind].end}
-                aria-valuetext={formatMarkerClock(draft.endMillis)}
-              />
+              {/* End handle */}
               <div
                 className="marker-handle"
                 style={{ left: `${((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%` }}
-                aria-hidden="true"
+                role="slider"
+                aria-label={kindLabels[marker.kind].end}
+                aria-valuemin={draft.startMillis + MIN_RANGE_MILLIS}
+                aria-valuemax={precisionWindow.end}
+                aria-valuenow={draft.endMillis}
+                aria-valuetext={formatMarkerClock(draft.endMillis)}
+                tabIndex={0}
+                onKeyDown={(e) => handleKeyDown(e, "end")}
+                onFocus={() => setDraggingHandle("end")}
+                onBlur={() => setDraggingHandle(null)}
+                data-dragging={draggingHandle === "end"}
               />
             </>
           )}
