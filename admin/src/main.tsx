@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import "./logo.css";
 import { ConfirmDialog, PreviewDialog } from "./components/Dialogs";
+import { MarkerTimelineEditorDialog } from "./components/MarkerTimelineEditorDialog";
 import type { PreviewSource } from "./components/Dialogs";
+import { formatMarkerClock } from "./components/markerTimeline";
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/v1";
 type MetadataMovie = {
@@ -781,7 +783,8 @@ function MarkerAnalysisStatus({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<string | null>(null);
-  const [correcting, setCorrecting] = useState<MarkerCertificationAudit | null>(null);
+  const [editing, setEditing] = useState<{ item: MarkerCertificationAudit; source: PreviewSource } | null>(null);
+  const [openingEditor, setOpeningEditor] = useState<string | null>(null);
   const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "reconnecting">("idle");
   const load = async () => {
     try {
@@ -843,6 +846,43 @@ function MarkerAnalysisStatus({
     : active
       ? streamState === "live" ? "● Análisis V5 activo · sincronizado" : "◌ Conectando al análisis V5…"
       : "✓ Análisis V5 actualizado";
+
+  const openTimelineEditor = async (item: MarkerCertificationAudit) => {
+    setOpeningEditor(item.kind);
+    try {
+      const source = await request<PreviewSource>(`/admin/${entityType}/${entityId}/preview`, session, { method: "POST" });
+      setEditing({ item, source });
+      setAuditError(null);
+    } catch (cause) {
+      setAuditError(cause instanceof Error ? cause.message : "No se pudo abrir la fuente para revisar el marcador");
+    } finally {
+      setOpeningEditor(null);
+    }
+  };
+
+  const saveTimelineDraft = async (item: MarkerCertificationAudit, draft: { startMillis: number; endMillis: number }) => {
+    setReviewing(item.kind);
+    try {
+      await request(`/admin/${entityType}/${entityId}/marker-certifications/review`, session, {
+        method: "POST",
+        body: JSON.stringify({
+          kind: item.kind,
+          action: "CORRECT",
+          start_millis: draft.startMillis,
+          end_millis: draft.endMillis,
+        }),
+      });
+      await loadCertifications();
+      setAuditError(null);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "No se pudo guardar la corrección";
+      setAuditError(message);
+      throw new Error(message);
+    } finally {
+      setReviewing(null);
+    }
+  };
+
   return (
     <div className={`processing-status marker-analysis-status${progress.status === "FAILED" ? " processing-failed" : ""}`} aria-live="polite">
       <div className={`processing-connection${loadError ? " processing-connection-error" : ""}`}>{connection}</div>
@@ -860,33 +900,48 @@ function MarkerAnalysisStatus({
             <div className="marker-audit-row" key={item.kind}>
               <div>
                 <strong>{markerKindLabel(item.kind)} · {markerStatusLabel(item.status)}</strong>
-                <span>{markerTime(item.predicted_start_millis)}{item.predicted_end_millis ? ` a ${markerTime(item.predicted_end_millis)}` : ""} · evidencia {Math.round(item.existence_confidence * 10000) / 100}% · límite {Math.round(item.boundary_confidence * 10000) / 100}%</span>
+                <span>{formatMarkerClock(item.predicted_start_millis)}{item.predicted_end_millis > 0 ? ` a ${formatMarkerClock(item.predicted_end_millis)}` : ""} · evidencia {Math.round(item.existence_confidence * 10_000) / 100}% · límite {Math.round(item.boundary_confidence * 10_000) / 100}%</span>
                 <small>{item.locked ? "Bloqueado por auditoría humana." : markerReasonLabel(item.reason)}</small>
               </div>
-              {!item.locked && item.status !== "REJECTED" && (
-                <div className="marker-audit-actions">
-                  <button disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "CONFIRM", loadCertifications, setReviewing, setAuditError)}>Confirmar y bloquear</button>
-                  <button disabled={reviewing === item.kind} onClick={() => setCorrecting(item)}>Corregir</button>
-                  <button className="danger-action" disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "REJECT", loadCertifications, setReviewing, setAuditError)}>Rechazar</button>
-                </div>
-              )}
+              <div className="marker-audit-actions">
+                <button
+                  disabled={openingEditor === item.kind || reviewing === item.kind}
+                  onClick={() => void openTimelineEditor(item)}
+                >
+                  {openingEditor === item.kind ? "Abriendo..." : "Ver y ajustar"}
+                </button>
+                {!item.locked && item.status !== "REJECTED" && (
+                  <>
+                    <button disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "CONFIRM", loadCertifications, setReviewing, setAuditError)}>Confirmar y bloquear</button>
+                    <button className="danger-action" disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "REJECT", loadCertifications, setReviewing, setAuditError)}>Rechazar</button>
+                  </>
+                )}
+              </div>
             </div>
           ))}
           {auditError && <div className="error">{auditError}</div>}
         </div>
       )}
       {progress.status === "FAILED" && <div className="error" style={{marginTop:8,fontSize:13}}>El análisis se detuvo. Revalida la fuente y vuelve a preparar para TV.</div>}
-      {correcting && <MarkerCorrectionDialog item={correcting} onClose={() => setCorrecting(null)} onConfirm={async (startMillis, endMillis) => {
-        await reviewMarkerCertification(session, entityType, entityId, correcting, "CORRECT", loadCertifications, setReviewing, setAuditError, startMillis, endMillis);
-        setCorrecting(null);
-      }} />}
+      {editing && (
+        <MarkerTimelineEditorDialog
+          title={`${markerKindLabel(editing.item.kind)}: revisar punto`}
+          source={editing.source}
+          marker={{
+            kind: editing.item.kind,
+            predictedStartMillis: editing.item.predicted_start_millis,
+            predictedEndMillis: editing.item.predicted_end_millis,
+            locked: editing.item.locked,
+          }}
+          onClose={() => setEditing(null)}
+          onSave={async (draft) => {
+            await saveTimelineDraft(editing.item, draft);
+            setEditing(null);
+          }}
+        />
+      )}
     </div>
   );
-}
-
-function markerTime(milliseconds: number) {
-  const total = Math.max(0, Math.floor(milliseconds / 1000));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 function markerKindLabel(kind: MarkerCertificationAudit["kind"]) {
   return kind === "INTRO" ? "Intro" : kind === "CREDITS" ? "Créditos" : "Post-créditos";
@@ -935,31 +990,6 @@ async function reviewMarkerCertification(
   } finally {
     setReviewing(null);
   }
-}
-
-function MarkerCorrectionDialog({ item, onClose, onConfirm }: { item: MarkerCertificationAudit; onClose: () => void; onConfirm: (startMillis: number, endMillis: number) => Promise<void> }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [startSeconds, setStartSeconds] = useState(Math.round(item.predicted_start_millis / 1000));
-  const [endSeconds, setEndSeconds] = useState(Math.round(item.predicted_end_millis / 1000));
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); return () => dialog.current?.close(); }, []);
-  const save = async () => {
-    setBusy(true);
-    try { await onConfirm(startSeconds * 1000, item.kind === "INTRO" ? endSeconds * 1000 : 0); } finally { setBusy(false); }
-  };
-  return (
-    <dialog className="modal marker-correction-dialog" ref={dialog} onCancel={onClose}>
-      <form method="dialog" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <h3>Corregir {markerKindLabel(item.kind)}</h3>
-        <p>La corrección queda certificada por una persona y bloqueada frente a futuros análisis automáticos.</p>
-        <div className="form-grid">
-          <Field label="Inicio (segundos)"><input type="number" min="1" value={startSeconds} onChange={(event) => setStartSeconds(Number(event.target.value))} /></Field>
-          {item.kind === "INTRO" && <Field label="Fin (segundos)"><input type="number" min="1" value={endSeconds} onChange={(event) => setEndSeconds(Number(event.target.value))} /></Field>}
-        </div>
-        <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button className="primary-action" disabled={busy}>Guardar y bloquear</button></div>
-      </form>
-    </dialog>
-  );
 }
 
 function introDetectionStageText(progress: IntroDetectionProgress) {
