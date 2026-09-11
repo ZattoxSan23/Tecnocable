@@ -3,14 +3,16 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tecnocable-go ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tecnocable-go-api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tecnocable-go-media-analyzer ./cmd/media-analyzer
 
 FROM alpine:3.23
 RUN addgroup -S tecnocable && adduser -S tecnocable -G tecnocable
 RUN apk add --no-cache ffmpeg chromaprint
 WORKDIR /app
-COPY --from=build /out/tecnocable-go /usr/local/bin/tecnocable-go
+COPY --from=build /out/tecnocable-go-api /usr/local/bin/tecnocable-go-api
+COPY --from=build /out/tecnocable-go-media-analyzer /usr/local/bin/tecnocable-go-media-analyzer
 COPY migrations ./migrations
 USER tecnocable
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/tecnocable-go"]
+ENTRYPOINT ["/usr/local/bin/tecnocable-go-api"]

@@ -1,6 +1,7 @@
 package thumbnail
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -58,26 +59,15 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 	if err := reportProgress(report, application.ProgressUpdate{Percent: 5, Stage: application.ProcessingStageGeneratingPreviews}); err != nil {
 		return application.PreviewThumbnails{}, err
 	}
-	var frames []string
-	if duration > 0 {
-		frames, err = fillMissingPreviewFrames(ctx, sourceURL, tempDir, duration, report)
-		if err != nil {
-			return application.PreviewThumbnails{}, err
-		}
-	} else {
-		pattern := filepath.Join(tempDir, "frame-%06d.jpg")
-		command := exec.CommandContext(ctx, "ffmpeg", previewFFmpegArgs(sourceURL, pattern, previewIntervalSeconds, previewTilesPerRow)...)
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		if err := command.Run(); err != nil {
-			return application.PreviewThumbnails{}, fmt.Errorf("capture preview sprites: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		frames, err = filepath.Glob(filepath.Join(tempDir, "frame-*.jpg"))
-		if err != nil {
-			return application.PreviewThumbnails{}, err
-		}
-		sort.Strings(frames)
+	pattern := filepath.Join(tempDir, "frame-%06d.jpg")
+	if err := capturePreviewStream(ctx, sourceURL, pattern, duration, report); err != nil {
+		return application.PreviewThumbnails{}, err
 	}
+	frames, err := filepath.Glob(filepath.Join(tempDir, "frame-*.jpg"))
+	if err != nil {
+		return application.PreviewThumbnails{}, err
+	}
+	sort.Strings(frames)
 	if duration > 0 {
 		expected := int(duration / (time.Duration(previewIntervalSeconds) * time.Second))
 		if expected > 0 && len(frames)*100 < expected*92 {
@@ -115,6 +105,68 @@ func (c Capture) CapturePreviewWithProgress(ctx context.Context, entityType, ent
 		return application.PreviewThumbnails{}, fmt.Errorf("store preview vtt: %w", err)
 	}
 	return application.PreviewThumbnails{VTTURL: "/assets/" + vttKey, IntervalSeconds: previewIntervalSeconds, TileWidth: previewTileWidth, TileHeight: previewTileHeight}, nil
+}
+
+func capturePreviewStream(ctx context.Context, sourceURL, outputPattern string, duration time.Duration, report application.ProcessingProgress) error {
+	command := exec.CommandContext(ctx, "ffmpeg", previewFFmpegArgs(sourceURL, outputPattern, previewIntervalSeconds, previewTilesPerRow)...)
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("open preview progress: %w", err)
+	}
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("start preview capture: %w", err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		if update, ok := previewProgressUpdate(scanner.Text(), duration); ok {
+			if err := reportProgress(report, update); err != nil {
+				_ = command.Process.Kill()
+				_ = command.Wait()
+				return err
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+		return fmt.Errorf("read preview progress: %w", err)
+	}
+	if err := command.Wait(); err != nil {
+		return fmt.Errorf("capture preview sprites: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func previewProgressUpdate(line string, duration time.Duration) (application.ProgressUpdate, bool) {
+	const prefix = "out_time_ms="
+	if !strings.HasPrefix(line, prefix) || duration <= 0 {
+		return application.ProgressUpdate{}, false
+	}
+	micros, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, prefix)), 10, 64)
+	if err != nil || micros < 0 {
+		return application.ProgressUpdate{}, false
+	}
+	processed := micros / 1_000_000
+	total := int64(duration / time.Second)
+	if total < 1 {
+		return application.ProgressUpdate{}, false
+	}
+	if processed > total {
+		processed = total
+	}
+	unitsTotal := int64((total + previewIntervalSeconds - 1) / previewIntervalSeconds)
+	unitsCompleted := processed / previewIntervalSeconds
+	percent := 5 + int(processed*80/total)
+	return application.ProgressUpdate{
+		Percent:          percent,
+		Stage:            application.ProcessingStageGeneratingPreviews,
+		UnitsCompleted:   unitsCompleted,
+		UnitsTotal:       &unitsTotal,
+		ProcessedSeconds: processed,
+		TotalSeconds:     &total,
+	}, true
 }
 
 func probeDuration(ctx context.Context, sourceURL string) (time.Duration, error) {

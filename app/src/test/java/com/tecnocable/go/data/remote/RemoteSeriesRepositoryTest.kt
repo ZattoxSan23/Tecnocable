@@ -39,6 +39,20 @@ class RemoteSeriesRepositoryTest {
         assertNull(episode.creditsStartSeconds)
     }
 
+    @Test fun preservesMetadataThumbnailWhenGeneratedArtworkAlsoExists() = runTest {
+        val repository = RemoteSeriesRepository(
+            FakeRemote(episode = EpisodeDto(
+                "episode-1", seriesId = "series-1", seriesTitle = "Serie", seasonNumber = 1,
+                episodeNumber = 1, title = "Piloto", thumbnailUrl = "https://metadata/cover.jpg",
+                artworkUrl = "/assets/generated.jpg",
+            )),
+        )
+
+        val episode = (repository.getEpisode("profile", "episode-1") as AppResult.Success).value
+
+        assertEquals("https://metadata/cover.jpg", episode.thumbnailUrl)
+    }
+
     @Test fun mapsOptionalPlayerMetadataAndPreservesEpisodeSeriesId() = runTest {
         val presentation = VideoPresentationDto("4K", "Dolby Vision")
         val repository = RemoteSeriesRepository(

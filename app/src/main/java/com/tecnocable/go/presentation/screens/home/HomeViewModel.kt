@@ -96,7 +96,7 @@ sealed interface HomeContentItem {
 		override val rating: Double? = null
 		override val previewUrl: String? = null
 		override val isAdult = false
-		override val badge = "EPISODIO ${episode.number}"
+		override val badge = if (episode.seasonNumber > 0) "T${episode.seasonNumber}:E${episode.number}" else "EPISODIO ${episode.number}"
 		override fun playableContent() = PlayableContent.Episode(episode.id)
 	}
 }
@@ -303,7 +303,9 @@ class HomeViewModel @Inject constructor(
 					ContentType.EPISODE -> episodeItems.firstOrNull { it.id == progress.contentId }
 				}
 			}
-			.distinctBy { it.id }
+			.distinctBy { item ->
+				(item as? HomeContentItem.VodEpisode)?.episode?.seriesId?.takeIf { it.isNotBlank() } ?: item.id
+			}
 			.toList()
         val channelSections = categories.mapNotNull { category ->
             channelItems.filter { it.channel.categoryId == category.id }

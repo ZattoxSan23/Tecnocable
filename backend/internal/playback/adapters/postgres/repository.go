@@ -145,9 +145,20 @@ func (repository Repository) ListProgressByProfile(ctx context.Context, profileI
 		args = append(args, ct)
 	}
 	query := fmt.Sprintf(`
+		WITH ranked_progress AS (
+			SELECT p.profile_id, p.content_type, p.content_id, p.position_seconds, p.duration_seconds, p.updated_at, p.completed,
+				ROW_NUMBER() OVER (
+					PARTITION BY CASE WHEN p.content_type = 'EPISODE' THEN sn.series_id::text ELSE p.content_id::text END
+					ORDER BY p.updated_at DESC, p.content_id DESC
+				) AS series_rank
+			FROM playback_progress p
+			LEFT JOIN episodes e ON p.content_type = 'EPISODE' AND e.id = p.content_id
+			LEFT JOIN seasons sn ON sn.id = e.season_id
+			WHERE p.profile_id = $1 AND (%s)
+		)
 		SELECT profile_id::text, content_type, content_id::text, position_seconds, duration_seconds, updated_at, completed
-		FROM playback_progress
-		WHERE profile_id = $1 AND (%s)
+		FROM ranked_progress
+		WHERE content_type <> 'EPISODE' OR series_rank = 1
 		ORDER BY updated_at DESC`, typeClause)
 	rows, err := repository.database.Query(ctx, query, args...)
 	if err != nil {

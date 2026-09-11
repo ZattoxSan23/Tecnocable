@@ -74,7 +74,7 @@ class RemoteSeriesRepository @Inject constructor(private val remote: TvRemoteDat
         title = title,
         description = description,
         durationSeconds = runtimeMinutes?.toLong()?.times(60),
-        thumbnailUrl = artworkUrl ?: thumbnailUrl,
+        thumbnailUrl = thumbnailUrl ?: artworkUrl,
         seriesTitle = seriesTitle,
         seasonNumber = seasonNumber,
         introStartSeconds = introStartSeconds,

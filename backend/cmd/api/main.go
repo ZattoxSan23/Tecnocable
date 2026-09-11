@@ -22,6 +22,7 @@ import (
 	adminsource "tecnocable-go/backend/internal/admin/adapters/source"
 	adminthumbnail "tecnocable-go/backend/internal/admin/adapters/thumbnail"
 	adminapplication "tecnocable-go/backend/internal/admin/application"
+	admindomain "tecnocable-go/backend/internal/admin/domain"
 	authcustomer "tecnocable-go/backend/internal/auth/adapters/customer"
 	authhttp "tecnocable-go/backend/internal/auth/adapters/http"
 	authpostgres "tecnocable-go/backend/internal/auth/adapters/postgres"
@@ -234,6 +235,8 @@ func main() {
 		mux.Handle("POST /v1/admin/series/{series_id}/seasons", adminMutation(http.HandlerFunc(adminHandler.CreateSeason)))
 		mux.Handle("PATCH /v1/admin/seasons/{season_id}", adminMutation(http.HandlerFunc(adminHandler.UpdateSeason)))
 		mux.Handle("POST /v1/admin/seasons/{season_id}/detect-intros", adminMutation(http.HandlerFunc(adminHandler.QueueSeasonIntroDetection)))
+		mux.Handle("GET /v1/admin/seasons/{season_id}/intro-detection", adminProtected(http.HandlerFunc(adminHandler.GetIntroDetectionProgress)))
+		mux.Handle("GET /v1/admin/seasons/{season_id}/intro-detection/events", adminProtected(http.HandlerFunc(adminHandler.StreamIntroDetectionProgress)))
 		mux.Handle("GET /v1/admin/seasons/{season_id}/episodes", adminProtected(http.HandlerFunc(adminHandler.ListEpisodes)))
 		mux.Handle("POST /v1/admin/seasons/{season_id}/episodes", adminMutation(http.HandlerFunc(adminHandler.CreateEpisode)))
 		mux.Handle("PATCH /v1/admin/episodes/{episode_id}", adminMutation(http.HandlerFunc(adminHandler.UpdateEpisode)))
@@ -243,6 +246,14 @@ func main() {
 		mux.Handle("POST /v1/admin/movies/{entity_id}/processing/retry", adminMutation(http.HandlerFunc(adminHandler.RetryMediaProcessing)))
 		mux.Handle("GET /v1/admin/episodes/{entity_id}/processing", adminProtected(http.HandlerFunc(adminHandler.ListMediaProcessing)))
 		mux.Handle("POST /v1/admin/episodes/{entity_id}/processing/retry", adminMutation(http.HandlerFunc(adminHandler.RetryMediaProcessing)))
+		mux.Handle("GET /v1/admin/movies/{entity_id}/marker-analysis", adminProtected(http.HandlerFunc(adminHandler.GetMarkerAnalysisProgress)))
+		mux.Handle("GET /v1/admin/movies/{entity_id}/marker-analysis/events", adminProtected(http.HandlerFunc(adminHandler.StreamMarkerAnalysisProgress)))
+		mux.Handle("GET /v1/admin/movies/{entity_id}/marker-certifications", adminProtected(http.HandlerFunc(adminHandler.ListMarkerCertifications)))
+		mux.Handle("POST /v1/admin/movies/{entity_id}/marker-certifications/review", adminMutation(http.HandlerFunc(adminHandler.ReviewMarkerCertification)))
+		mux.Handle("GET /v1/admin/episodes/{entity_id}/marker-analysis", adminProtected(http.HandlerFunc(adminHandler.GetMarkerAnalysisProgress)))
+		mux.Handle("GET /v1/admin/episodes/{entity_id}/marker-analysis/events", adminProtected(http.HandlerFunc(adminHandler.StreamMarkerAnalysisProgress)))
+		mux.Handle("GET /v1/admin/episodes/{entity_id}/marker-certifications", adminProtected(http.HandlerFunc(adminHandler.ListMarkerCertifications)))
+		mux.Handle("POST /v1/admin/episodes/{entity_id}/marker-certifications/review", adminMutation(http.HandlerFunc(adminHandler.ReviewMarkerCertification)))
 		mux.Handle("POST /v1/admin/{entity_type}/{entity_id}/preview", adminProtected(http.HandlerFunc(adminHandler.PreviewSource)))
 		mux.Handle("DELETE /v1/admin/{entity_type}/{entity_id}", adminMutation(http.HandlerFunc(adminHandler.ArchiveContent)))
 		mux.Handle("DELETE /v1/admin/{entity_type}/{entity_id}/permanent", adminMutation(http.HandlerFunc(adminHandler.DeleteContent)))
@@ -327,9 +338,10 @@ func main() {
 		}()
 	}
 	if cfg.IntroDetectionWorkerEnabled {
-		worker := adminapplication.NewIntroDetectionWorker(
+		worker := adminapplication.NewIntroDetectionWorkerWithVisualVerifier(
 			adminRepository,
 			adminintro.ChromaprintExtractor{Timeout: cfg.IntroDetectionTimeout, AnalysisLimitSeconds: cfg.IntroDetectionAnalysisSeconds, HostAliases: validatorAliases},
+			adminintro.FrameVerifier{Timeout: cfg.IntroDetectionTimeout, HostAliases: validatorAliases},
 			adminapplication.IntroDetectionWorkerOptions{
 				MinimumDurationSeconds: cfg.IntroDetectionMinimumSeconds,
 				MaximumDurationSeconds: cfg.IntroDetectionMaximumSeconds,
@@ -337,6 +349,14 @@ func main() {
 				MinimumEpisodeCoverage: float64(cfg.IntroDetectionCoveragePercent) / 100,
 				MaximumBitDifference:   cfg.IntroDetectionMaximumBitDifference,
 				AutoApplyConfidence:    float64(cfg.IntroDetectionConfidencePercent) / 100,
+				AutoApplyEnabled:       cfg.IntroV3AutoApplyEnabled,
+				AnalysisProfile: admindomain.AnalysisProfile{
+					ScanStrideSeconds:   int64(cfg.IntroScanStrideSeconds),
+					DenseOpeningSeconds: int64(cfg.IntroDenseOpeningSeconds),
+					DenseEndingSeconds:  int64(cfg.IntroDenseEndingSeconds),
+					SampleSeconds:       int64(cfg.IntroSampleSeconds),
+					MaximumWindows:      cfg.IntroMaximumWindowsPerEpisode,
+				},
 			},
 		)
 		go func() {

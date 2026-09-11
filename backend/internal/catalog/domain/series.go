@@ -31,21 +31,25 @@ type SeriesDetail struct {
 }
 
 type Episode struct {
-	ID                  string
-	SeriesID            string
-	SeriesTitle         string
-	SeasonNumber        int
-	EpisodeNumber       int
-	Title               string
-	Description         string
-	RuntimeMinutes      int
-	ThumbnailURL        *string
-	ArtworkURL          *string
-	IntroStartSeconds   int64
-	IntroEndSeconds     int64
-	CreditsStartSeconds int64
-	SeasonID            string
-	Playable            bool
-	ContentAdvisories   []string
-	VideoPresentation   VideoPresentation
+	ID                     string
+	SeriesID               string
+	SeriesTitle            string
+	SeasonNumber           int
+	EpisodeNumber          int
+	Title                  string
+	Description            string
+	RuntimeMinutes         int
+	ThumbnailURL           *string
+	ArtworkURL             *string
+	IntroStartSeconds      int64
+	IntroEndSeconds        int64
+	IntroDetectionMethod   string
+	IntroDetectionStatus   string
+	CreditsStartSeconds    int64
+	CreditsDetectionMethod string
+	CreditsDetectionStatus string
+	SeasonID               string
+	Playable               bool
+	ContentAdvisories      []string
+	VideoPresentation      VideoPresentation
 }

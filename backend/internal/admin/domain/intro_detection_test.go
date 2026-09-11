@@ -2,6 +2,79 @@ package domain
 
 import "testing"
 
+func TestDecideDetectionRequiresThreeEpisodesForAutoApply(t *testing.T) {
+	decision := DecideDetection(SegmentEvidence{
+		Kind:          DetectionIntro,
+		AudioScore:    .995,
+		VisualScore:   .95,
+		CoverageScore: 1,
+		PositionScore: 1,
+		Confidence:    .995,
+	}, 2)
+	if decision != DecisionReview {
+		t.Fatalf("decision=%s, want %s", decision, DecisionReview)
+	}
+}
+
+func TestLongestFingerprintMatchToleratesBriefCompressionNoise(t *testing.T) {
+	reference := make([]uint32, 12)
+	target := make([]uint32, 12)
+	target[5] = 0xFFF // one noisy second differs in 12 bits
+
+	match := longestFingerprintMatch(reference, target, 4)
+
+	if match.length != 12 || match.referenceStart != 0 || match.targetStart != 0 {
+		t.Fatalf("match=%+v, want a complete tolerant match", match)
+	}
+	if match.quality <= .95 || match.quality >= 1 {
+		t.Fatalf("quality=%f, want averaged quality that reflects the noisy second", match.quality)
+	}
+}
+
+func TestDecideDetectionAutoAppliesOnlyStrongSeasonalEvidence(t *testing.T) {
+	decision := DecideDetection(SegmentEvidence{
+		Kind:          DetectionIntro,
+		AudioScore:    .99,
+		VisualScore:   .92,
+		CoverageScore: .80,
+		PositionScore: .95,
+		Confidence:    .99,
+	}, 3)
+	if decision != DecisionAutoApply {
+		t.Fatalf("decision=%s, want %s", decision, DecisionAutoApply)
+	}
+}
+
+func TestDecideDetectionRejectsWeakEvidence(t *testing.T) {
+	decision := DecideDetection(SegmentEvidence{
+		Kind:          DetectionCredits,
+		AudioScore:    .70,
+		CoverageScore: .60,
+		PositionScore: .90,
+		Confidence:    .74,
+	}, 8)
+	if decision != DecisionNotFound {
+		t.Fatalf("decision=%s, want %s", decision, DecisionNotFound)
+	}
+}
+
+func TestToSegmentEvidenceKeepsIntroAndCreditsIndependent(t *testing.T) {
+	intro := ToSegmentEvidence(IntroDetection{
+		EpisodeID: "episode-1", StartSeconds: 505, EndSeconds: 568,
+		Confidence: .97, AudioScore: .99, CoverageScore: 1, PositionScore: .95,
+	}, "intro-v3")
+	credits := ToSegmentEvidence(IntroDetection{
+		EpisodeID: "episode-1", StartSeconds: 3140, EndSeconds: 3200,
+		Confidence: .91, AudioScore: .95, CoverageScore: .8, PositionScore: 1, IsCredits: true,
+	}, "intro-v3")
+	if intro.Kind != DetectionIntro || intro.StartSeconds != 505 || intro.AlgorithmVersion != "intro-v3" {
+		t.Fatalf("intro evidence=%+v", intro)
+	}
+	if credits.Kind != DetectionCredits || credits.StartSeconds != 3140 || credits.EndSeconds != 3200 {
+		t.Fatalf("credits evidence=%+v", credits)
+	}
+}
+
 func TestDetectSeasonIntrosFindsSharedAudioAtDifferentOffsets(t *testing.T) {
 	common := sequence(10_000, 36)
 	episodes := []EpisodeFingerprint{
@@ -142,5 +215,22 @@ func TestDetectSeasonIntrosAlsoFindsCreditsAtEndOfEpisodes(t *testing.T) {
 		if !detection.IsCredits || detection.StartSeconds < total/2 || detection.StartSeconds >= total {
 			t.Fatalf("credits[%s]=%#v, want start in the second half of %d", detection.EpisodeID, detection, total)
 		}
+	}
+}
+
+func TestDetectSeasonCreditsDoesNotInventCreditsWithoutRepeatedEvidence(t *testing.T) {
+	episodes := []EpisodeFingerprint{
+		{EpisodeID: "e1", SecondsPerFingerprint: 1, Values: sequence(100, 1_200)},
+		{EpisodeID: "e2", SecondsPerFingerprint: 1, Values: sequence(10_000, 1_200)},
+	}
+
+	credits := DetectSeasonCredits(episodes, IntroDetectionOptions{
+		MinimumDurationSeconds: 20,
+		MaximumDurationSeconds: 180,
+		MinimumEpisodeCoverage: 1,
+		MaximumBitDifference:   0,
+	})
+	if len(credits) != 0 {
+		t.Fatalf("DetectSeasonCredits()=%#v, want no guessed credits", credits)
 	}
 }

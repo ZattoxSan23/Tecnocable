@@ -335,6 +335,7 @@ private fun PlayerReady(
     var showSkipCredits by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
     var showNextEpisode by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
     var nextEpisodeCanceled by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
+	var markerPositionChange by remember(playbackInfo.playbackUrl) { mutableIntStateOf(0) }
     var interactionState by remember(playbackInfo.playbackUrl) { mutableStateOf(PlayerInteractionState()) }
     var controlsInteractionKey by remember(playbackInfo.playbackUrl) { mutableLongStateOf(0L) }
     var scrubState by remember(playbackInfo.playbackUrl) { mutableStateOf<PlayerScrubState?>(null) }
@@ -402,6 +403,14 @@ private fun PlayerReady(
                     recoveryAttempts = 0
                 }
             }
+
+			override fun onPositionDiscontinuity(
+				oldPosition: Player.PositionInfo,
+				newPosition: Player.PositionInfo,
+				reason: Int,
+			) {
+				markerPositionChange++
+			}
 
             override fun onPlayerError(error: PlaybackException) {
                 val activePlayer = player
@@ -505,19 +514,32 @@ private fun PlayerReady(
             runCatching { screenFocus.requestFocus() }
         }
     }
-    LaunchedEffect(player, content.introStartSeconds, content.introEndSeconds, content.creditsStartSeconds) {
+    LaunchedEffect(player, content.introStartSeconds, content.introEndSeconds, content.creditsStartSeconds, content.nextEpisode?.id, nextEpisodeCanceled, markerPositionChange) {
         val activePlayer = player ?: return@LaunchedEffect
         while (true) {
             val positionSeconds = activePlayer.currentPosition / 1_000L
-            showSkipIntro = content.introEndSeconds > content.introStartSeconds && positionSeconds in content.introStartSeconds until content.introEndSeconds
             val durationSeconds = activePlayer.duration.takeIf { it > 0 }?.div(1_000L) ?: 0L
-            val atCredits = content.creditsStartSeconds?.let { positionSeconds >= it } == true
-            val nearEnd = durationSeconds > 8 && positionSeconds >= durationSeconds - 8
-            showSkipCredits = atCredits
-            if (content.nextEpisode != null && !nextEpisodeCanceled && (atCredits || nearEnd || activePlayer.playbackState == Player.STATE_ENDED)) {
-                showNextEpisode = true
-            }
-            delay(500)
+            val nextEpisodeAvailable = content.nextEpisode != null && !nextEpisodeCanceled
+            val markers = playbackMarkerState(
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+                introStartSeconds = content.introStartSeconds,
+                introEndSeconds = content.introEndSeconds,
+                creditsStartSeconds = content.creditsStartSeconds,
+                nextEpisodeAvailable = nextEpisodeAvailable,
+            )
+            showSkipIntro = markers.showSkipIntro
+            showSkipCredits = markers.showSkipCredits
+            if (markers.showNextEpisode) showNextEpisode = true
+            val delayMillis = markerPollingDelayMillis(
+                positionSeconds = positionSeconds,
+                durationSeconds = durationSeconds,
+                introStartSeconds = content.introStartSeconds,
+                introEndSeconds = content.introEndSeconds,
+                creditsStartSeconds = content.creditsStartSeconds,
+                nextEpisodeAvailable = nextEpisodeAvailable,
+            ) ?: return@LaunchedEffect
+            delay(delayMillis)
         }
     }
     // Progress tracking for resume functionality

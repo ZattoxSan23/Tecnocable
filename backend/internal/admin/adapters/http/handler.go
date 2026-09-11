@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	nethttp "net/http"
 	"strings"
+	"time"
 
 	"tecnocable-go/backend/internal/admin/application"
 	"tecnocable-go/backend/internal/admin/domain"
@@ -40,6 +42,10 @@ type contentUseCase interface {
 	CreateEpisode(context.Context, application.Actor, string, application.CreateEpisodeCommand) (application.Episode, error)
 	UpdateEpisode(context.Context, application.Actor, string, application.UpdateEpisodeCommand) (application.Episode, error)
 	QueueSeasonIntroDetection(context.Context, application.Actor, string) error
+	GetIntroDetectionProgress(context.Context, application.Actor, string) (application.IntroDetectionProgress, error)
+	GetMarkerAnalysisProgress(context.Context, application.Actor, string, string) (application.MarkerAnalysisProgress, error)
+	ListMarkerCertifications(context.Context, application.Actor, string, string) ([]application.MarkerCertificationAudit, error)
+	ReviewMarkerCertification(context.Context, application.Actor, string, string, application.MarkerCertificationReviewCommand) error
 	ValidateSource(context.Context, application.Actor, string, string) (application.SourceValidation, error)
 	RecaptureThumbnail(context.Context, application.Actor, string, string) (string, error)
 	ListMediaProcessing(context.Context, application.Actor, string, string) ([]application.MediaProcessingJob, error)
@@ -48,6 +54,184 @@ type contentUseCase interface {
 	ArchiveContent(context.Context, application.Actor, string, string) error
 	DeleteMovie(context.Context, application.Actor, string) error
 	DeleteContent(context.Context, application.Actor, string, string) error
+}
+
+func (handler Handler) GetIntroDetectionProgress(w nethttp.ResponseWriter, r *nethttp.Request) {
+	progress, err := handler.content.GetIntroDetectionProgress(r.Context(), Actor(r.Context()), r.PathValue("season_id"))
+	if err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, progress)
+}
+
+// StreamIntroDetectionProgress provides low-latency status updates for Admin.
+// The connection is intentionally bounded so reverse proxies and browser tabs
+// can reconnect cleanly; the regular JSON endpoint remains a fallback.
+func (handler Handler) StreamIntroDetectionProgress(w nethttp.ResponseWriter, r *nethttp.Request) {
+	flusher, ok := w.(nethttp.Flusher)
+	if !ok {
+		writeError(w, nethttp.StatusInternalServerError, "STREAM_UNAVAILABLE", "La conexión en tiempo real no está disponible.")
+		return
+	}
+	actor := Actor(r.Context())
+	seasonID := r.PathValue("season_id")
+	progress, err := handler.content.GetIntroDetectionProgress(r.Context(), actor, seasonID)
+	if err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	if err := writeIntroDetectionProgressEvent(w, progress); err != nil {
+		return
+	}
+	flusher.Flush()
+	last, _ := json.Marshal(progress)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline.C:
+			return
+		case <-heartbeat.C:
+			if err := writeSSEEvent(w, "heartbeat", map[string]bool{"ok": true}); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			next, getErr := handler.content.GetIntroDetectionProgress(r.Context(), actor, seasonID)
+			if getErr != nil {
+				return
+			}
+			encoded, marshalErr := json.Marshal(next)
+			if marshalErr != nil || string(encoded) == string(last) {
+				continue
+			}
+			if err := writeIntroDetectionProgressEvent(w, next); err != nil {
+				return
+			}
+			last = encoded
+			flusher.Flush()
+			if next.Status == "COMPLETED" || next.Status == "FAILED" || next.Status == "IDLE" {
+				return
+			}
+		}
+	}
+}
+
+func writeIntroDetectionProgressEvent(w nethttp.ResponseWriter, progress application.IntroDetectionProgress) error {
+	return writeSSEEvent(w, "intro-detection-progress", progress)
+}
+
+func (handler Handler) GetMarkerAnalysisProgress(w nethttp.ResponseWriter, r *nethttp.Request) {
+	progress, err := handler.content.GetMarkerAnalysisProgress(r.Context(), Actor(r.Context()), processingEntityType(r), r.PathValue("entity_id"))
+	if err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, progress)
+}
+
+func (handler Handler) ListMarkerCertifications(w nethttp.ResponseWriter, r *nethttp.Request) {
+	items, err := handler.content.ListMarkerCertifications(r.Context(), Actor(r.Context()), processingEntityType(r), r.PathValue("entity_id"))
+	if err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, map[string]any{"items": items})
+}
+
+func (handler Handler) ReviewMarkerCertification(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var input application.MarkerCertificationReviewCommand
+	if decode(w, r, &input) != nil {
+		writeError(w, nethttp.StatusBadRequest, "INVALID_REQUEST", "La decisión de auditoría no es válida.")
+		return
+	}
+	actor := Actor(r.Context())
+	actor.RequestID = httpapi.RequestIDFromContext(r.Context())
+	if err := handler.content.ReviewMarkerCertification(r.Context(), actor, processingEntityType(r), r.PathValue("entity_id"), input); err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, map[string]bool{"ok": true})
+}
+
+func (handler Handler) StreamMarkerAnalysisProgress(w nethttp.ResponseWriter, r *nethttp.Request) {
+	flusher, ok := w.(nethttp.Flusher)
+	if !ok {
+		writeError(w, nethttp.StatusInternalServerError, "STREAM_UNAVAILABLE", "La conexión en tiempo real no está disponible.")
+		return
+	}
+	actor := Actor(r.Context())
+	entityType, entityID := processingEntityType(r), r.PathValue("entity_id")
+	progress, err := handler.content.GetMarkerAnalysisProgress(r.Context(), actor, entityType, entityID)
+	if err != nil {
+		writeUseCaseError(w, err)
+		return
+	}
+	if err := writeMarkerAnalysisProgressEvent(w, progress); err != nil {
+		return
+	}
+	flusher.Flush()
+	last, _ := json.Marshal(progress)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	deadline := time.NewTimer(25 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline.C:
+			return
+		case <-heartbeat.C:
+			if err := writeSSEEvent(w, "heartbeat", map[string]bool{"ok": true}); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			next, getErr := handler.content.GetMarkerAnalysisProgress(r.Context(), actor, entityType, entityID)
+			if getErr != nil {
+				return
+			}
+			encoded, marshalErr := json.Marshal(next)
+			if marshalErr != nil || string(encoded) == string(last) {
+				continue
+			}
+			if err := writeMarkerAnalysisProgressEvent(w, next); err != nil {
+				return
+			}
+			last = encoded
+			flusher.Flush()
+			if !next.Active() {
+				return
+			}
+		}
+	}
+}
+
+func writeMarkerAnalysisProgressEvent(w nethttp.ResponseWriter, progress application.MarkerAnalysisProgress) error {
+	return writeSSEEvent(w, "marker-analysis-progress", progress)
+}
+
+func writeSSEEvent(w nethttp.ResponseWriter, event string, value any) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	headers := w.Header()
+	headers.Set("Content-Type", "text/event-stream")
+	headers.Set("Cache-Control", "no-cache, no-transform")
+	headers.Set("Connection", "keep-alive")
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload)
+	return err
 }
 
 type managementUseCase interface {

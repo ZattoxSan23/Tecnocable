@@ -118,3 +118,14 @@ func TestPreviewFFmpegArgsGenerateFramesEveryTenSeconds(t *testing.T) {
 		t.Fatalf("frame extraction must cover the full source: %s", args)
 	}
 }
+
+func TestPreviewProgressMapsFFmpegTimeToFramesAndPercent(t *testing.T) {
+	total := int64(100)
+	update, ok := previewProgressUpdate("out_time_ms=45000000", 100*time.Second)
+	if !ok {
+		t.Fatal("progress line was not parsed")
+	}
+	if update.ProcessedSeconds != 45 || update.UnitsCompleted != 4 || update.UnitsTotal == nil || *update.UnitsTotal != 10 || update.TotalSeconds == nil || *update.TotalSeconds != total || update.Percent != 41 {
+		t.Fatalf("update=%+v", update)
+	}
+}

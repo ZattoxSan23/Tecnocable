@@ -495,6 +495,48 @@ type ProcessingJob = {
   progress_percent: number;
   stage: string;
   error?: string;
+  updated_at?: string;
+  units_completed?: number;
+  units_total?: number;
+  processed_seconds?: number;
+  total_seconds?: number;
+};
+type IntroDetectionProgress = {
+  status: "IDLE" | "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  stage: string;
+  progress_percent: number;
+  episodes_total: number;
+  episodes_completed: number;
+  eligible_episode_count: number;
+	  run_id?: string;
+	  current_episode_id?: string;
+	  windows_total?: number;
+	  windows_completed?: number;
+	  updated_at?: string;
+  result_code?: string;
+  result_message?: string;
+};
+type MarkerAnalysisProgress = {
+  id?: string;
+  status: "IDLE" | "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  stage: string;
+  progress_percent: number;
+  run_id?: string;
+  message?: string;
+  safe_error?: string;
+  updated_at?: string;
+};
+type MarkerCertificationAudit = {
+  kind: "INTRO" | "CREDITS" | "POST_CREDITS";
+  status: "AUTO_CERTIFIED" | "AUTO_REVIEW" | "HUMAN_CERTIFIED" | "MANUAL" | "REJECTED" | "FAILED";
+  locked: boolean;
+  predicted_start_millis: number;
+  predicted_end_millis: number;
+  published_start_millis: number;
+  published_end_millis: number;
+  existence_confidence: number;
+  boundary_confidence: number;
+  reason: string;
 };
 type PreparationResult = {
   queued_job_types: ProcessingJob["job_type"][];
@@ -504,6 +546,7 @@ type SourceValidationResult = {
   status: string;
   http_status?: number;
   latency_ms?: number;
+  code?: string;
   preparation?: PreparationResult;
 };
 
@@ -519,11 +562,86 @@ function sourcePreparationMessage(
   validPrefix: string,
   invalidPrefix: string,
 ) {
-  if (result.status !== "VALID") return invalidPrefix;
+  if (result.status !== "VALID") {
+    if (result.code === "RANGE_UNSUPPORTED") return "La fuente no permite adelantar por bytes. Usa el servidor de medios con Range antes de preparar para TV.";
+    return invalidPrefix;
+  }
   if (!hasQueuedPreparation(result)) return `${validPrefix}. No hay procesamiento pendiente.`;
   return result.preparation?.artwork_preserved
     ? `${validPrefix}. Portada existente conservada; se generan fotogramas.`
     : `${validPrefix}. Se generan portada y fotogramas.`;
+}
+
+async function streamIntroDetectionProgress(
+  seasonId: string,
+  session: Session,
+  signal: AbortSignal,
+  onProgress: (progress: IntroDetectionProgress) => void,
+) {
+  const response = await fetch(`${apiBase}/admin/seasons/${seasonId}/intro-detection/events`, {
+    headers: {
+      Accept: "text/event-stream",
+      Authorization: `Bearer ${session.token}`,
+    },
+    signal,
+  });
+  if (!response.ok || !response.body) {
+    throw new Error("No se pudo abrir la actualización en tiempo real");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (!signal.aborted) {
+    const next = await reader.read();
+    if (next.done) return;
+    buffer += decoder.decode(next.value, { stream: true }).replaceAll("\r\n", "\n");
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const event = block.match(/^event:\s*(.+)$/m)?.[1];
+      const payload = block
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      if (event === "intro-detection-progress" && payload) {
+        onProgress(JSON.parse(payload) as IntroDetectionProgress);
+      }
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+async function streamMarkerAnalysisProgress(
+  entityType: "movies" | "episodes",
+  entityId: string,
+  session: Session,
+  signal: AbortSignal,
+  onProgress: (progress: MarkerAnalysisProgress) => void,
+) {
+  const response = await fetch(`${apiBase}/admin/${entityType}/${entityId}/marker-analysis/events`, {
+    headers: { Accept: "text/event-stream", Authorization: `Bearer ${session.token}` },
+    signal,
+  });
+  if (!response.ok || !response.body) throw new Error("No se pudo abrir la actualización V5 en tiempo real");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (!signal.aborted) {
+    const next = await reader.read();
+    if (next.done) return;
+    buffer += decoder.decode(next.value, { stream: true }).replaceAll("\r\n", "\n");
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      const event = block.match(/^event:\s*(.+)$/m)?.[1];
+      const payload = block.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      if (event === "marker-analysis-progress" && payload) onProgress(JSON.parse(payload) as MarkerAnalysisProgress);
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
 }
 
 function ProcessingStatus({
@@ -541,6 +659,8 @@ function ProcessingStatus({
 }) {
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [watching, setWatching] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const load = async () => {
     try {
       const result = await request<{ jobs: ProcessingJob[] }>(
@@ -550,7 +670,11 @@ function ProcessingStatus({
       const nextJobs = result.jobs?.length ? result.jobs : [];
       setJobs(nextJobs);
       setWatching(nextJobs.some((job) => job.status === "PENDING" || job.status === "RUNNING"));
-    } catch {}
+      setLoadError(null);
+      setLastUpdated(new Date());
+    } catch (cause) {
+      setLoadError(cause instanceof Error ? cause.message : "No se pudo consultar la preparación");
+    }
   };
   useEffect(() => {
     void load();
@@ -561,7 +685,7 @@ function ProcessingStatus({
   }, [kick]);
   useEffect(() => {
     if (!watching) return;
-    const timer = window.setInterval(() => void load(), 1_000);
+    const timer = window.setInterval(() => void load(), 2_000);
     return () => window.clearInterval(timer);
   }, [watching, jobs, entityId, session.token]);
   const stageText = (stage: string, jobType: string) => {
@@ -577,7 +701,7 @@ function ProcessingStatus({
     if (stage === "SAVING") return "Guardando en base de datos...";
     if (stage === "ARTWORK_PRESERVED") return "Portada existente conservada.";
     if (stage === "COMPLETED") return "✅ Listo";
-    if (stage === "FAILED") return "❌ Incompleto — pulsa Preparar para TV otra vez";
+    if (stage === "FAILED") return "Preparación detenida";
     return stage;
   };
   const retry = async () => {
@@ -592,15 +716,22 @@ function ProcessingStatus({
     }
   };
   if (jobs.length === 0) return null;
+  const progressDetail = (job: ProcessingJob) => {
+    if (job.total_seconds && job.processed_seconds != null) return `${Math.floor(job.processed_seconds / 60)}:${String(job.processed_seconds % 60).padStart(2, "0")} / ${Math.floor(job.total_seconds / 60)}:${String(job.total_seconds % 60).padStart(2, "0")}`;
+    if (job.units_total && job.units_completed != null) return `${job.units_completed}/${job.units_total} fotogramas`;
+    return job.progress_percent > 0 ? `${job.progress_percent}%` : "";
+  };
   return (
     <div className="processing-status" aria-label="Preparación para TV en tiempo real">
-      {watching && <div style={{fontSize:12,color:"var(--muted)",marginBottom:8}}>Actualizando en tiempo real...</div>}
+      <div className={`processing-connection${loadError ? " processing-connection-error" : ""}`}>
+        {loadError ? `No se pudo actualizar: ${loadError}` : watching ? "● Preparación activa · sincronizado" : lastUpdated ? `✓ Estado actualizado ${lastUpdated.toLocaleTimeString()}` : "Consultando preparación..."}
+      </div>
       {jobs.map((job) => (
         <div className="processing-job" key={job.id}>
           <div>
             <span>{job.job_type === "ARTWORK_CAPTURE" ? "Portada automática" : "Fotogramas al adelantar"}</span>
             <strong>{stageText(job.stage || job.status, job.job_type)}</strong>
-            {job.progress_percent > 0 && <span style={{marginLeft:8}}>{job.progress_percent}%</span>}
+            <span>{progressDetail(job)}</span>
           </div>
           <progress max="100" value={job.progress_percent || 0} style={{width:"100%"}} />
         </div>
@@ -608,7 +739,7 @@ function ProcessingStatus({
       {jobs.some((job) => job.status === "FAILED") && (
         <>
           <div className="error" style={{marginTop:8,fontSize:13}}>
-            {jobs.find(j => j.status === "FAILED")?.error || "Error desconocido en fotogramas. Revisa los logs del servidor."}
+            {jobs.find(j => j.status === "FAILED")?.error || "La fuente no permitió terminar la preparación. Corrige la URL o confirma soporte Range."}
           </div>
           <button className="processing-retry" onClick={() => void retry()}>Reintentar preparación</button>
         </>
@@ -616,6 +747,381 @@ function ProcessingStatus({
     </div>
   );
 }
+
+function markerAnalysisStageText(progress: MarkerAnalysisProgress) {
+  if (progress.message) return progress.message;
+  switch (progress.stage) {
+    case "QUEUED": return "En cola: esperando al analizador V5.";
+    case "PROBING": return "Comprobando la fuente antes de analizarla.";
+    case "EXTRACTING_FEATURES": return "Extrayendo señales de audio, imagen y texto.";
+    case "DETECTING": return "Generando candidatos de intro y créditos.";
+    case "VERIFYING": return "Verificando señales independientes.";
+    case "REFINING": return "Ajustando el segundo exacto.";
+    case "POST_CREDITS_SCAN": return "Buscando escenas post-créditos.";
+    case "CERTIFYING": return "Aplicando el gate de seguridad para TV.";
+    case "COMPLETED": return "Análisis V5 terminado.";
+    case "FAILED": return "El análisis V5 no pudo completarse.";
+    default: return "Consultando el análisis V5.";
+  }
+}
+
+function MarkerAnalysisStatus({
+  session,
+  entityType,
+  entityId,
+  kick = 0,
+}: {
+  session: Session;
+  entityType: "movies" | "episodes";
+  entityId: string;
+  kick?: number;
+}) {
+  const [progress, setProgress] = useState<MarkerAnalysisProgress | null>(null);
+  const [certifications, setCertifications] = useState<MarkerCertificationAudit[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const [correcting, setCorrecting] = useState<MarkerCertificationAudit | null>(null);
+  const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "reconnecting">("idle");
+  const load = async () => {
+    try {
+      const next = await request<MarkerAnalysisProgress>(`/admin/${entityType}/${entityId}/marker-analysis`, session);
+      setProgress(next);
+      setLoadError(null);
+    } catch (cause) {
+      setLoadError(cause instanceof Error ? cause.message : "No se pudo consultar el análisis V5");
+    }
+  };
+  useEffect(() => { setProgress(null); void load(); }, [entityType, entityId, session.token]);
+  useEffect(() => { if (kick) void load(); }, [kick]);
+  const active = progress?.status === "PENDING" || progress?.status === "RUNNING";
+  const loadCertifications = async () => {
+    try {
+      const response = await request<{ items: MarkerCertificationAudit[] }>(`/admin/${entityType}/${entityId}/marker-certifications`, session);
+      setCertifications(response.items ?? []);
+      setAuditError(null);
+    } catch (cause) {
+      setAuditError(cause instanceof Error ? cause.message : "No se pudo cargar la auditoría V5");
+    }
+  };
+  useEffect(() => {
+    if (!progress || progress.status === "IDLE" || active) return;
+    void loadCertifications();
+  }, [progress?.run_id, progress?.status, active, entityType, entityId, session.token]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => void load(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [active, entityType, entityId, session.token]);
+  useEffect(() => {
+    if (!active) { setStreamState("idle"); return; }
+    const controller = new AbortController();
+    let retryTimer: number | undefined;
+    const connect = async () => {
+      while (!controller.signal.aborted) {
+        try {
+          setStreamState((state) => state === "live" ? "reconnecting" : "connecting");
+          await streamMarkerAnalysisProgress(entityType, entityId, session, controller.signal, (next) => {
+            setProgress(next);
+            setLoadError(null);
+            setStreamState("live");
+          });
+        } catch {
+          if (controller.signal.aborted) return;
+        }
+        if (controller.signal.aborted) return;
+        setStreamState("reconnecting");
+        await new Promise<void>((resolve) => { retryTimer = window.setTimeout(resolve, 1_000); });
+      }
+    };
+    void connect();
+    return () => { controller.abort(); if (retryTimer) window.clearTimeout(retryTimer); };
+  }, [active, entityType, entityId, session.token]);
+  if (!progress || progress.status === "IDLE") return null;
+  const connection = loadError
+    ? `No se pudo actualizar: ${loadError}`
+    : active
+      ? streamState === "live" ? "● Análisis V5 activo · sincronizado" : "◌ Conectando al análisis V5…"
+      : "✓ Análisis V5 actualizado";
+  return (
+    <div className={`processing-status marker-analysis-status${progress.status === "FAILED" ? " processing-failed" : ""}`} aria-live="polite">
+      <div className={`processing-connection${loadError ? " processing-connection-error" : ""}`}>{connection}</div>
+      <div className="processing-job">
+        <div>
+          <span>Detección inteligente V5</span>
+          <strong>{markerAnalysisStageText(progress)}</strong>
+          <span>{progress.progress_percent || 0}%{progress.run_id ? ` · ejecución ${progress.run_id.slice(0, 8)}` : ""}</span>
+        </div>
+        <progress max="100" value={Math.max(0, Math.min(progress.progress_percent || 0, 100))} style={{width:"100%"}} />
+      </div>
+      {certifications.length > 0 && (
+        <div className="marker-audit" aria-label="Auditoría de marcadores V5">
+          {certifications.map((item) => (
+            <div className="marker-audit-row" key={item.kind}>
+              <div>
+                <strong>{markerKindLabel(item.kind)} · {markerStatusLabel(item.status)}</strong>
+                <span>{markerTime(item.predicted_start_millis)}{item.predicted_end_millis ? ` a ${markerTime(item.predicted_end_millis)}` : ""} · evidencia {Math.round(item.existence_confidence * 10000) / 100}% · límite {Math.round(item.boundary_confidence * 10000) / 100}%</span>
+                <small>{item.locked ? "Bloqueado por auditoría humana." : markerReasonLabel(item.reason)}</small>
+              </div>
+              {!item.locked && item.status !== "REJECTED" && (
+                <div className="marker-audit-actions">
+                  <button disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "CONFIRM", loadCertifications, setReviewing, setAuditError)}>Confirmar y bloquear</button>
+                  <button disabled={reviewing === item.kind} onClick={() => setCorrecting(item)}>Corregir</button>
+                  <button className="danger-action" disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "REJECT", loadCertifications, setReviewing, setAuditError)}>Rechazar</button>
+                </div>
+              )}
+            </div>
+          ))}
+          {auditError && <div className="error">{auditError}</div>}
+        </div>
+      )}
+      {progress.status === "FAILED" && <div className="error" style={{marginTop:8,fontSize:13}}>El análisis se detuvo. Revalida la fuente y vuelve a preparar para TV.</div>}
+      {correcting && <MarkerCorrectionDialog item={correcting} onClose={() => setCorrecting(null)} onConfirm={async (startMillis, endMillis) => {
+        await reviewMarkerCertification(session, entityType, entityId, correcting, "CORRECT", loadCertifications, setReviewing, setAuditError, startMillis, endMillis);
+        setCorrecting(null);
+      }} />}
+    </div>
+  );
+}
+
+function markerTime(milliseconds: number) {
+  const total = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+function markerKindLabel(kind: MarkerCertificationAudit["kind"]) {
+  return kind === "INTRO" ? "Intro" : kind === "CREDITS" ? "Créditos" : "Post-créditos";
+}
+function markerStatusLabel(status: MarkerCertificationAudit["status"]) {
+  if (status === "AUTO_CERTIFIED") return "certificado automáticamente";
+  if (status === "AUTO_REVIEW") return "requiere auditoría";
+  if (status === "HUMAN_CERTIFIED") return "certificado por persona";
+  if (status === "MANUAL") return "manual";
+  if (status === "REJECTED") return "rechazado";
+  return "fallido";
+}
+function markerReasonLabel(reason: string) {
+  const labels: Record<string, string> = {
+    BOUNDARY_CONFIDENCE: "El punto exacto no alcanzó el umbral de seguridad.",
+    EXISTENCE_CONFIDENCE: "No hay suficiente evidencia de que el segmento exista.",
+    INSUFFICIENT_SIGNALS: "Faltan señales independientes.",
+    INDEPENDENT_VERIFICATION: "La verificación independiente no confirmó el resultado.",
+    CROSS_EPISODE: "No hay consenso suficiente entre episodios.",
+    CONTRADICTION: "Las señales detectaron una contradicción.",
+  };
+  return labels[reason] ?? "Resultado disponible para auditoría.";
+}
+async function reviewMarkerCertification(
+  session: Session,
+  entityType: "movies" | "episodes",
+  entityId: string,
+  item: MarkerCertificationAudit,
+  action: "CONFIRM" | "CORRECT" | "REJECT",
+  reload: () => Promise<void>,
+  setReviewing: (kind: string | null) => void,
+  setError: (value: string | null) => void,
+  startMillis?: number,
+  endMillis?: number,
+) {
+  setReviewing(item.kind);
+  try {
+    await request(`/admin/${entityType}/${entityId}/marker-certifications/review`, session, {
+      method: "POST",
+      body: JSON.stringify({ kind: item.kind, action, start_millis: startMillis, end_millis: endMillis }),
+    });
+    await reload();
+    setError(null);
+  } catch (cause) {
+    setError(cause instanceof Error ? cause.message : "No se pudo guardar la decisión de auditoría");
+  } finally {
+    setReviewing(null);
+  }
+}
+
+function MarkerCorrectionDialog({ item, onClose, onConfirm }: { item: MarkerCertificationAudit; onClose: () => void; onConfirm: (startMillis: number, endMillis: number) => Promise<void> }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [startSeconds, setStartSeconds] = useState(Math.round(item.predicted_start_millis / 1000));
+  const [endSeconds, setEndSeconds] = useState(Math.round(item.predicted_end_millis / 1000));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); return () => dialog.current?.close(); }, []);
+  const save = async () => {
+    setBusy(true);
+    try { await onConfirm(startSeconds * 1000, item.kind === "INTRO" ? endSeconds * 1000 : 0); } finally { setBusy(false); }
+  };
+  return (
+    <dialog className="modal marker-correction-dialog" ref={dialog} onCancel={onClose}>
+      <form method="dialog" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <h3>Corregir {markerKindLabel(item.kind)}</h3>
+        <p>La corrección queda certificada por una persona y bloqueada frente a futuros análisis automáticos.</p>
+        <div className="form-grid">
+          <Field label="Inicio (segundos)"><input type="number" min="1" value={startSeconds} onChange={(event) => setStartSeconds(Number(event.target.value))} /></Field>
+          {item.kind === "INTRO" && <Field label="Fin (segundos)"><input type="number" min="1" value={endSeconds} onChange={(event) => setEndSeconds(Number(event.target.value))} /></Field>}
+        </div>
+        <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button className="primary-action" disabled={busy}>Guardar y bloquear</button></div>
+      </form>
+    </dialog>
+  );
+}
+
+function introDetectionStageText(progress: IntroDetectionProgress) {
+	if (progress.status === "RUNNING" && progress.result_message) return progress.result_message;
+	switch (progress.stage) {
+    case "QUEUED":
+      return "En cola: esperando al analizador.";
+    case "PROBING_SOURCES":
+      return "Comprobando episodios con fuente válida.";
+    case "ANALYZING_AUDIO":
+      return progress.episodes_total
+        ? `Comparando audio: episodio ${progress.episodes_completed} de ${progress.episodes_total}.`
+        : "Preparando el análisis de audio.";
+    case "MAPPING_AUDIO":
+      return progress.episodes_total
+        ? `Creando mapa de audio: episodio ${progress.episodes_completed} de ${progress.episodes_total}.`
+        : "Creando mapas temporales de audio.";
+    case "INDEXING":
+      return "Buscando patrones repetidos en toda la temporada.";
+	case "INDIVIDUAL_DECISION":
+	  return "Guardando los candidatos individuales de cada episodio.";
+	case "GROUP_CONSENSUS":
+	  return "Comparando coincidencias de audio e imagen entre episodios.";
+    case "VERIFYING_IMAGES":
+      return "Verificando con imágenes los patrones encontrados.";
+    case "COMPLETED":
+      return progress.result_message || "Análisis terminado.";
+    case "FAILED":
+      return progress.result_message || "El análisis no pudo completarse.";
+    default:
+      return "Consultando estado del análisis.";
+  }
+}
+
+function IntroDetectionStatus({
+  session,
+  seasonId,
+  kick = 0,
+  onFinished,
+  onActiveChange,
+}: {
+  session: Session;
+  seasonId: string;
+  kick?: number;
+  onFinished: () => void;
+  onActiveChange: (active: boolean) => void;
+}) {
+  const [progress, setProgress] = useState<IntroDetectionProgress | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+	const [streamError, setStreamError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+	const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "reconnecting">("idle");
+  const completedSeason = useRef("");
+  const load = async () => {
+    try {
+      const next = await request<IntroDetectionProgress>(
+        `/admin/seasons/${seasonId}/intro-detection`,
+        session,
+      );
+          setProgress(next);
+          setLoadError(null);
+	        setStreamError(null);
+          setLastUpdated(next.updated_at ? new Date(next.updated_at) : new Date());
+    } catch (cause) {
+      setLoadError(cause instanceof Error ? cause.message : "No se pudo consultar el análisis");
+    }
+  };
+  useEffect(() => {
+    completedSeason.current = "";
+    setProgress(null);
+    void load();
+  }, [seasonId, session.token]);
+  useEffect(() => {
+    if (!kick) return;
+    void load();
+  }, [kick]);
+  const active = progress?.status === "PENDING" || progress?.status === "RUNNING";
+  useEffect(() => {
+    onActiveChange(active);
+  }, [active, onActiveChange]);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => void load(), 2_000);
+    return () => window.clearInterval(timer);
+  }, [active, seasonId, session.token]);
+	useEffect(() => {
+	  if (!active) {
+	    setStreamState("idle");
+	    return;
+	  }
+	  const controller = new AbortController();
+	  let retryTimer: number | undefined;
+	  const connect = async () => {
+	    while (!controller.signal.aborted) {
+	      try {
+	        setStreamState((state) => state === "live" ? "reconnecting" : "connecting");
+	        await streamIntroDetectionProgress(seasonId, session, controller.signal, (next) => {
+	          setProgress(next);
+	          setLoadError(null);
+	          setLastUpdated(next.updated_at ? new Date(next.updated_at) : new Date());
+	          setStreamState("live");
+	        });
+	      } catch (cause) {
+	        if (controller.signal.aborted) return;
+	        setStreamError(cause instanceof Error ? cause.message : "La conexión en tiempo real se interrumpió");
+	      }
+	      if (controller.signal.aborted) return;
+	      setStreamState("reconnecting");
+	      await new Promise<void>((resolve) => {
+	        retryTimer = window.setTimeout(resolve, 1_000);
+	      });
+	    }
+	  };
+	  void connect();
+	  return () => {
+	    controller.abort();
+	    if (retryTimer) window.clearTimeout(retryTimer);
+	  };
+	}, [active, seasonId, session.token]);
+  useEffect(() => {
+    if (!progress || (progress.status !== "COMPLETED" && progress.status !== "FAILED")) return;
+	const key = `${seasonId}:${progress.run_id || ""}:${progress.status}:${progress.result_code || ""}`;
+    if (completedSeason.current === key) return;
+    completedSeason.current = key;
+    onFinished();
+  }, [progress, seasonId, onFinished]);
+  if (!progress || progress.status === "IDLE") return null;
+  const sourceSummary = progress.eligible_episode_count
+    ? `${progress.eligible_episode_count} episodio${progress.eligible_episode_count === 1 ? "" : "s"} válido${progress.eligible_episode_count === 1 ? "" : "s"}`
+    : progress.stage === "QUEUED"
+      ? "Fuentes aún por comprobar"
+      : "No hay episodios con fuente válida";
+	const windowSummary = progress.windows_total
+	  ? `Muestra ${progress.windows_completed || 0}/${progress.windows_total}`
+	  : "Esperando muestras";
+	const liveLabel = streamState === "live"
+	  ? "● En tiempo real"
+	  : streamState === "connecting" || streamState === "reconnecting"
+	    ? "◌ Reconectando…"
+	    : "✓ Estado final";
+  return (
+    <div className={`intro-detection-status${progress.status === "FAILED" ? " intro-detection-failed" : ""}`} aria-live="polite">
+      <div className="intro-detection-heading">
+        <strong>Análisis de intros y créditos</strong>
+	      <span>{active ? liveLabel : "✓ Estado final"}</span>
+      </div>
+      <div className="intro-detection-copy">{loadError || introDetectionStageText(progress)}</div>
+      <progress max="100" value={Math.max(0, Math.min(progress.progress_percent || 0, 100))} />
+      <div className="intro-detection-detail">
+        <span>{progress.episodes_total ? `${progress.episodes_completed}/${progress.episodes_total} analizados` : sourceSummary}</span>
+	      <span>{progress.episodes_total ? windowSummary : `${progress.progress_percent || 0}%`}</span>
+      </div>
+      {loadError && <div className="intro-detection-error">Se volverá a intentar al actualizar la pantalla.</div>}
+	  {!loadError && streamError && active && <div className="intro-detection-note">Actualización en directo reconectando; la barra sigue consultando el estado.</div>}
+      {!loadError && !active && progress.result_code === "NO_PATTERN" && (
+        <div className="intro-detection-note">No se modificó ningún episodio: los tiempos actuales se conservaron.</div>
+      )}
+      {lastUpdated && <div className="intro-detection-updated">Actualizado {lastUpdated.toLocaleTimeString()}</div>}
+    </div>
+  );
+}
+
 function Movies({
   session,
   onNewMovie,
@@ -795,6 +1301,7 @@ function Movies({
                   {item.featured && <Status active label="Destacada" />}
                 </div>
                 <ProcessingStatus session={session} entityType="movies" entityId={item.id} onMessage={setMessage} kick={prepKick[item.id] || 0} />
+				<MarkerAnalysisStatus session={session} entityType="movies" entityId={item.id} kick={prepKick[item.id] || 0} />
               </div>
               <div className="row-actions">
                 <button onClick={() => setEditing(item)}>Editar</button>
@@ -1831,6 +2338,31 @@ type AdminEpisode = {
   intro_detection_confidence?: number;
   intro_suggested_start_seconds?: number;
   intro_suggested_end_seconds?: number;
+  credits_detection_method: "NONE" | "AUTOMATIC" | "MANUAL";
+  credits_detection_status:
+    | "NOT_ANALYZED"
+    | "PENDING"
+    | "DETECTED"
+    | "REVIEW"
+    | "NOT_FOUND"
+    | "FAILED"
+    | "CONFIRMED";
+  credits_detection_confidence?: number;
+  credits_suggested_start_seconds?: number;
+	  detection_evidence?: Array<{
+	    kind: "INTRO" | "CREDITS" | "POST_CREDITS";
+	    scope: "INDIVIDUAL" | "SEASON_CONSENSUS" | "FINAL_DECISION";
+	    start_seconds: number;
+	    end_seconds: number;
+	    raw_start_seconds: number;
+	    raw_end_seconds: number;
+	    confidence: number;
+	    audio_score: number;
+	    visual_score: number;
+	    support_count: number;
+	    compared_count: number;
+	    class: string;
+	  }>;
 };
 function introDetectionLabel(episode: AdminEpisode) {
   switch (episode.intro_detection_status) {
@@ -1849,6 +2381,35 @@ function introDetectionLabel(episode: AdminEpisode) {
     default:
       return "Intro: aún no analizada";
   }
+}
+function creditsDetectionLabel(episode: AdminEpisode) {
+  switch (episode.credits_detection_status) {
+    case "PENDING": return "Créditos: análisis pendiente";
+    case "DETECTED": return "Créditos: detectados automáticamente";
+    case "CONFIRMED": return "Créditos: confirmados manualmente";
+    case "REVIEW": return "Créditos: sugerencia para revisar";
+    case "NOT_FOUND": return "Créditos: no se encontró un patrón común";
+    case "FAILED": return "Créditos: el análisis falló; puedes reintentarlo";
+    default: return "Créditos: aún no analizados";
+  }
+}
+function isConfirmedSegment(method: string, status: string) {
+  return (method === "MANUAL" && status === "CONFIRMED") || (method === "AUTOMATIC" && status === "DETECTED");
+}
+function visibleCreditsStart(episode: AdminEpisode) {
+  return isConfirmedSegment(episode.credits_detection_method, episode.credits_detection_status) && episode.credits_start_seconds > 0
+    ? `${episode.credits_start_seconds}s`
+    : "pendiente";
+}
+
+function detectionEvidenceLabel(episode: AdminEpisode, kind: "INTRO" | "CREDITS" | "POST_CREDITS") {
+	const evidence = (episode.detection_evidence ?? []).filter((item) => item.kind === kind);
+	if (!evidence.length) return null;
+	return evidence.map((item) => {
+	  const scope = item.scope === "INDIVIDUAL" ? "Individual" : item.scope === "SEASON_CONSENSUS" ? "Consenso" : "Decisión";
+	  const range = kind === "CREDITS" ? `desde ${item.start_seconds}s` : `${item.start_seconds}s–${item.end_seconds}s`;
+	  return `${scope}: ${range} · ${Math.round(item.confidence * 100)}% · ${item.support_count}/${item.compared_count}`;
+	}).join(" · ");
 }
 function episodeFromURL(value: string, fallbackNumber: number) {
   const decoded = decodeURIComponent(value.split("/").pop() || "");
@@ -1894,6 +2455,9 @@ function SeriesAdmin({ session }: { session: Session }) {
     [editingSeason, setEditingSeason] = useState<AdminSeason | null>(null),
     [editingEpisode, setEditingEpisode] = useState<AdminEpisode | null>(null),
     [prepKick, setPrepKick] = useState<Record<string, number>>({}),
+    [introKick, setIntroKick] = useState(0),
+    [introActive, setIntroActive] = useState(false),
+    [introRequesting, setIntroRequesting] = useState(false),
     [preview, setPreview] = useState<{
       item: AdminEpisode;
       source: PreviewSource;
@@ -2200,16 +2764,20 @@ function SeriesAdmin({ session }: { session: Session }) {
   };
   const detectSeasonIntros = async () => {
     if (!seasonId) return;
-    setMessage("Análisis de intros en cola. Puedes seguir trabajando mientras se procesa.");
+    setIntroRequesting(true);
+    setMessage("Solicitud recibida. Consultando el avance real del análisis…");
     try {
       await request(`/admin/seasons/${seasonId}/detect-intros`, session, {
         method: "POST",
       });
+      setIntroKick((current) => current + 1);
       await loadEpisodes(seasonId);
     } catch (error) {
       setMessage(
         error instanceof Error ? error.message : "No se pudo iniciar el análisis",
       );
+    } finally {
+      setIntroRequesting(false);
     }
   };
   const updateEpisode = async (
@@ -2553,8 +3121,8 @@ function SeriesAdmin({ session }: { session: Session }) {
               >
                 Editar temporada
               </button>
-              <button onClick={() => void detectSeasonIntros()}>
-                Detectar intros automáticamente
+              <button disabled={introActive || introRequesting} onClick={() => void detectSeasonIntros()}>
+                {introRequesting ? "Iniciando análisis…" : introActive ? "Analizando intros…" : "Detectar intros automáticamente"}
               </button>
               <button
                 className="danger-action"
@@ -2588,6 +3156,15 @@ function SeriesAdmin({ session }: { session: Session }) {
               )}
             </div>
           )}
+          {seasonId && (
+            <IntroDetectionStatus
+              session={session}
+              seasonId={seasonId}
+              kick={introKick}
+              onFinished={() => void loadEpisodes(seasonId)}
+              onActiveChange={setIntroActive}
+            />
+          )}
         </section>
       </div>
       {seasonId && (
@@ -2595,8 +3172,8 @@ function SeriesAdmin({ session }: { session: Session }) {
           {episodes.map((x) => (
               <article className="content-row" key={x.id}>
                 <div className="episode-still">
-                  {x.artwork_url || x.thumbnail_url ? (
-                    <img src={x.artwork_url || x.thumbnail_url} alt="" />
+                  {x.thumbnail_url || x.artwork_url ? (
+                    <img src={x.thumbnail_url || x.artwork_url} alt="" />
                   ) : (
                     <div className="episode-still-placeholder" />
                   )}
@@ -2608,7 +3185,7 @@ function SeriesAdmin({ session }: { session: Session }) {
                   </strong>
                   <span>
                     Intro: {x.intro_start_seconds}s a {x.intro_end_seconds}s ·
-                    Créditos: {x.credits_start_seconds || "pendiente"}s
+                    Créditos: {visibleCreditsStart(x)}
                   </span>
                   <span>
                     {introDetectionLabel(x)}
@@ -2620,6 +3197,19 @@ function SeriesAdmin({ session }: { session: Session }) {
                       ? ` · sugerencia ${x.intro_suggested_start_seconds}s–${x.intro_suggested_end_seconds}s`
                       : ""}
                   </span>
+                  <span>
+                    {creditsDetectionLabel(x)}
+                    {x.credits_detection_confidence !== undefined
+                      ? ` · ${Math.round(x.credits_detection_confidence * 100)}% confianza`
+                      : ""}
+                    {x.credits_detection_status === "REVIEW" &&
+                    x.credits_suggested_start_seconds !== undefined
+                      ? ` · sugerencia desde ${x.credits_suggested_start_seconds}s`
+                      : ""}
+                  </span>
+			  {detectionEvidenceLabel(x, "INTRO") && <span>Intro V4: {detectionEvidenceLabel(x, "INTRO")}</span>}
+			  {detectionEvidenceLabel(x, "CREDITS") && <span>Créditos V4: {detectionEvidenceLabel(x, "CREDITS")}</span>}
+			  {detectionEvidenceLabel(x, "POST_CREDITS") && <span>Post-créditos V4: {detectionEvidenceLabel(x, "POST_CREDITS")}</span>}
                   <div className="status-line">
                     <Status
                       active={x.published}
@@ -2628,6 +3218,7 @@ function SeriesAdmin({ session }: { session: Session }) {
                     <Status active={x.source_status === "VALID"} label={sourceStatusLabel(x.source_status)} />
                   </div>
                   <ProcessingStatus session={session} entityType="episodes" entityId={x.id} onMessage={setMessage} kick={prepKick[x.id] || 0} />
+				  <MarkerAnalysisStatus session={session} entityType="episodes" entityId={x.id} kick={prepKick[x.id] || 0} />
                 </div>
                 <div className="row-actions">
                   <button onClick={() => setEditingEpisode(x)}>Editar</button>
@@ -2904,8 +3495,8 @@ function SeasonEditDialog({
               </td>
               <td style={{padding:"10px 8px"}}>
                 <div className="episode-still">
-                  {ep.artwork_url || ep.thumbnail_url ? (
-                    <img src={ep.artwork_url || ep.thumbnail_url} alt="" />
+                  {ep.thumbnail_url || ep.artwork_url ? (
+                    <img src={ep.thumbnail_url || ep.artwork_url} alt="" />
                   ) : (
                     <div className="episode-still-placeholder" />
                   )}
@@ -3071,6 +3662,15 @@ function EpisodeEditDialog({
     }
     return onSave(changes);
   };
+  const canApplyIntroSuggestion =
+    item.intro_detection_status === "REVIEW" &&
+    item.intro_suggested_start_seconds !== undefined &&
+    item.intro_suggested_end_seconds !== undefined &&
+    item.intro_suggested_end_seconds > item.intro_suggested_start_seconds;
+  const canApplyCreditsSuggestion =
+    item.credits_detection_status === "REVIEW" &&
+    item.credits_suggested_start_seconds !== undefined &&
+    item.credits_suggested_start_seconds > 0;
   return (
     <dialog ref={dialog} className="modal edit-modal">
       <div className="modal-head">
@@ -3123,6 +3723,33 @@ function EpisodeEditDialog({
           />
         </Field>
       </div>
+      {(canApplyIntroSuggestion || canApplyCreditsSuggestion) && (
+        <div className="detection-suggestion" role="status">
+          <strong>Resultados sugeridos — requieren tu confirmación</strong>
+          {canApplyIntroSuggestion && (
+            <div>
+              <span>Intro: {item.intro_suggested_start_seconds}s a {item.intro_suggested_end_seconds}s.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIntroStart(item.intro_suggested_start_seconds!);
+                  setIntroEnd(item.intro_suggested_end_seconds!);
+                }}
+              >
+                Usar sugerencia de intro
+              </button>
+            </div>
+          )}
+          {canApplyCreditsSuggestion && (
+            <div>
+              <span>Créditos desde {item.credits_suggested_start_seconds}s.</span>
+              <button type="button" onClick={() => setCredits(item.credits_suggested_start_seconds!)}>
+                Usar sugerencia de créditos
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <div className="modal-actions">
         <button className="button secondary" onClick={onClose}>
           Cancelar

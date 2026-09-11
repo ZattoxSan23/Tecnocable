@@ -3,6 +3,8 @@ package postgres
 import (
 	"strings"
 	"testing"
+
+	"tecnocable-go/backend/internal/admin/domain"
 )
 
 func TestPlaybackSourceContentUpdateSQLDoesNotSetMissingEpisodeTimestamp(t *testing.T) {
@@ -17,8 +19,41 @@ func TestPlaybackSourceContentUpdateSQLDoesNotSetMissingEpisodeTimestamp(t *test
 	}
 }
 
+func TestCreditsDetectionStateConfirmsOnlyAnExplicitTimestamp(t *testing.T) {
+	method, status := creditsDetectionState(601)
+	if method != "MANUAL" || status != "CONFIRMED" {
+		t.Fatalf("positive timestamp state=%q,%q", method, status)
+	}
+	method, status = creditsDetectionState(0)
+	if method != "NONE" || status != "NOT_ANALYZED" {
+		t.Fatalf("empty timestamp state=%q,%q", method, status)
+	}
+}
+
+func TestIntroDetectionStateRequiresAnActualRange(t *testing.T) {
+	method, status := introDetectionState(0, 0)
+	if method != "NONE" || status != "NOT_ANALYZED" {
+		t.Fatalf("empty range state=%q,%q", method, status)
+	}
+	method, status = introDetectionState(0, 61)
+	if method != "MANUAL" || status != "CONFIRMED" {
+		t.Fatalf("manual range state=%q,%q", method, status)
+	}
+}
+
 func TestPlaybackSourceContentUpdateSQLPreservesTimestampForMovie(t *testing.T) {
 	if statement := playbackSourceContentUpdateSQL("movies", true); !strings.Contains(statement, "updated_at=now()") {
 		t.Fatalf("movie statement must preserve updated_at: %q", statement)
+	}
+}
+
+func TestPublishedMarkerBoundsOnlyDelaysCreditsBoundary(t *testing.T) {
+	introStart, introEnd := publishedMarkerBounds(domain.MarkerCertificationEvidence{Kind: domain.DetectionIntro, StartMillis: 1_000, EndMillis: 1_300}, domain.ConfirmMarkerForPlayback())
+	if introStart != 1_000 || introEnd != 1_300 {
+		t.Fatalf("intro bounds=%d,%d", introStart, introEnd)
+	}
+	creditsStart, creditsEnd := publishedMarkerBounds(domain.MarkerCertificationEvidence{Kind: domain.DetectionCredits, StartMillis: 1_000}, domain.ConfirmMarkerForPlayback())
+	if creditsStart != 1_600 || creditsEnd != 0 {
+		t.Fatalf("credits bounds=%d,%d", creditsStart, creditsEnd)
 	}
 }

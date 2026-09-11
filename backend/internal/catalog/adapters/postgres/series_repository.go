@@ -47,14 +47,14 @@ func (repository Repository) GetSeriesDetail(ctx context.Context, customerRef, p
 	if err := seasonRows.Err(); err != nil {
 		return domain.SeriesDetail{}, err
 	}
-	episodeRows, err := repository.database.Query(ctx, `SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,COALESCE(e.intro_start_seconds,0),COALESCE(e.intro_end_seconds,0),COALESCE(e.credits_start_seconds,0),(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'') FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE s.id=$3 AND e.published=TRUE AND e.archived_at IS NULL AND sn.archived_at IS NULL AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE)) ORDER BY sn.season_number,e.display_order,e.episode_number`, profileID, customerRef, id)
+	episodeRows, err := repository.database.Query(ctx, `SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,COALESCE(e.intro_start_seconds,0),COALESCE(e.intro_end_seconds,0),COALESCE(e.intro_detection_method,'NONE'),COALESCE(e.intro_detection_status,'NOT_ANALYZED'),COALESCE(e.credits_start_seconds,0),COALESCE(e.credits_detection_method,'NONE'),COALESCE(e.credits_detection_status,'NOT_ANALYZED'),(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'') FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE s.id=$3 AND e.published=TRUE AND e.archived_at IS NULL AND sn.archived_at IS NULL AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE)) ORDER BY sn.season_number,e.display_order,e.episode_number`, profileID, customerRef, id)
 	if err != nil {
 		return domain.SeriesDetail{}, fmt.Errorf("list episodes: %w", err)
 	}
 	defer episodeRows.Close()
 	for episodeRows.Next() {
 		var episode domain.Episode
-		if err := episodeRows.Scan(&episode.ID, &episode.SeasonID, &episode.SeriesID, &episode.SeriesTitle, &episode.SeasonNumber, &episode.EpisodeNumber, &episode.Title, &episode.Description, &episode.RuntimeMinutes, &episode.ThumbnailURL, &episode.ArtworkURL, &episode.IntroStartSeconds, &episode.IntroEndSeconds, &episode.CreditsStartSeconds, &episode.Playable, &episode.ContentAdvisories, &episode.VideoPresentation.Resolution, &episode.VideoPresentation.DynamicRange); err != nil {
+		if err := episodeRows.Scan(&episode.ID, &episode.SeasonID, &episode.SeriesID, &episode.SeriesTitle, &episode.SeasonNumber, &episode.EpisodeNumber, &episode.Title, &episode.Description, &episode.RuntimeMinutes, &episode.ThumbnailURL, &episode.ArtworkURL, &episode.IntroStartSeconds, &episode.IntroEndSeconds, &episode.IntroDetectionMethod, &episode.IntroDetectionStatus, &episode.CreditsStartSeconds, &episode.CreditsDetectionMethod, &episode.CreditsDetectionStatus, &episode.Playable, &episode.ContentAdvisories, &episode.VideoPresentation.Resolution, &episode.VideoPresentation.DynamicRange); err != nil {
 			return domain.SeriesDetail{}, err
 		}
 		index, ok := indexByID[episode.SeasonID]
@@ -78,7 +78,34 @@ func (repository Repository) GetSeriesDetail(ctx context.Context, customerRef, p
 
 func (repository Repository) GetEpisode(ctx context.Context, customerRef, profileID, id string) (domain.Episode, error) {
 	var item domain.Episode
-	err := repository.database.QueryRow(ctx, `SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,COALESCE(e.intro_start_seconds,0),COALESCE(e.intro_end_seconds,0),COALESCE(e.credits_start_seconds,0),(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'') FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE e.id=$3 AND e.published=TRUE AND s.published=TRUE AND ps.active=TRUE AND ps.validation_status='VALID' AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE))`, profileID, customerRef, id).Scan(&item.ID, &item.SeasonID, &item.SeriesID, &item.SeriesTitle, &item.SeasonNumber, &item.EpisodeNumber, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.ArtworkURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.CreditsStartSeconds, &item.Playable, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
+	err := repository.database.QueryRow(ctx, `
+		SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,
+			COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,
+			CASE WHEN intro_marker.status IS NULL THEN COALESCE(e.intro_start_seconds,0)
+				 WHEN intro_marker.status IN ('AUTO_CERTIFIED','HUMAN_CERTIFIED','MANUAL') THEN (intro_marker.published_start_millis+999)/1000 ELSE 0 END,
+			CASE WHEN intro_marker.status IS NULL THEN COALESCE(e.intro_end_seconds,0)
+				 WHEN intro_marker.status IN ('AUTO_CERTIFIED','HUMAN_CERTIFIED','MANUAL') THEN (intro_marker.published_end_millis+999)/1000 ELSE 0 END,
+			CASE WHEN intro_marker.status IS NULL THEN COALESCE(e.intro_detection_method,'NONE')
+				 WHEN intro_marker.status='AUTO_CERTIFIED' THEN 'AUTOMATIC'
+				 WHEN intro_marker.status IN ('HUMAN_CERTIFIED','MANUAL') THEN 'MANUAL' ELSE 'NONE' END,
+			CASE WHEN intro_marker.status IS NULL THEN COALESCE(e.intro_detection_status,'NOT_ANALYZED')
+				 WHEN intro_marker.status='AUTO_CERTIFIED' THEN 'DETECTED'
+				 WHEN intro_marker.status IN ('HUMAN_CERTIFIED','MANUAL') THEN 'CONFIRMED' ELSE 'NOT_ANALYZED' END,
+			CASE WHEN credits_marker.status IS NULL THEN COALESCE(e.credits_start_seconds,0)
+				 WHEN credits_marker.status IN ('AUTO_CERTIFIED','HUMAN_CERTIFIED','MANUAL') THEN (credits_marker.published_start_millis+999)/1000 ELSE 0 END,
+			CASE WHEN credits_marker.status IS NULL THEN COALESCE(e.credits_detection_method,'NONE')
+				 WHEN credits_marker.status='AUTO_CERTIFIED' THEN 'AUTOMATIC'
+				 WHEN credits_marker.status IN ('HUMAN_CERTIFIED','MANUAL') THEN 'MANUAL' ELSE 'NONE' END,
+			CASE WHEN credits_marker.status IS NULL THEN COALESCE(e.credits_detection_status,'NOT_ANALYZED')
+				 WHEN credits_marker.status='AUTO_CERTIFIED' THEN 'DETECTED'
+				 WHEN credits_marker.status IN ('HUMAN_CERTIFIED','MANUAL') THEN 'CONFIRMED' ELSE 'NOT_ANALYZED' END,
+			(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'')
+		FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id
+		JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 JOIN playback_sources ps ON ps.id=e.playback_source_id
+		LEFT JOIN marker_certifications intro_marker ON intro_marker.episode_id=e.id AND intro_marker.kind='INTRO'
+		LEFT JOIN marker_certifications credits_marker ON credits_marker.episode_id=e.id AND credits_marker.kind='CREDITS'
+		WHERE e.id=$3 AND e.published=TRUE AND s.published=TRUE AND ps.active=TRUE AND ps.validation_status='VALID'
+			AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE))`, profileID, customerRef, id).Scan(&item.ID, &item.SeasonID, &item.SeriesID, &item.SeriesTitle, &item.SeasonNumber, &item.EpisodeNumber, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.ArtworkURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.CreditsStartSeconds, &item.CreditsDetectionMethod, &item.CreditsDetectionStatus, &item.Playable, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
 	if err != nil {
 		return domain.Episode{}, fmt.Errorf("get episode: %w", err)
 	}

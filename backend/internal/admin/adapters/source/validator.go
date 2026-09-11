@@ -53,24 +53,45 @@ func (validator Validator) probe(ctx context.Context, sourceType, requestURL str
 	}
 	response, err := validator.client.Do(request)
 	if err != nil {
-		return application.SourceValidation{Status: "INVALID"}
+		return application.SourceValidation{Status: "INVALID", Code: "SOURCE_UNREACHABLE"}
 	}
 	defer response.Body.Close()
 	result := application.SourceValidation{Status: "INVALID", HTTPStatus: response.StatusCode}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		result.Code = "SOURCE_HTTP_ERROR"
 		return result
 	}
 	if strings.EqualFold(sourceType, "HLS") {
 		reader := bufio.NewReader(io.LimitReader(response.Body, 64<<10))
 		prefix, _ := reader.Peek(7)
 		if !strings.HasPrefix(strings.TrimPrefix(string(prefix), "\ufeff"), "#EXTM3U") {
+			result.Code = "INVALID_HLS_MANIFEST"
 			return result
 		}
-	} else if !strings.EqualFold(sourceType, "MP4") {
+	} else if strings.EqualFold(sourceType, "MP4") {
+		if response.StatusCode != http.StatusPartialContent || !validInitialRange(response.Header.Get("Content-Range")) {
+			result.Code = "RANGE_UNSUPPORTED"
+			return result
+		}
+		_, _ = io.CopyN(io.Discard, response.Body, 1024)
+	} else {
+		result.Code = "UNSUPPORTED_SOURCE_TYPE"
 		return result
 	}
 	result.Status = "VALID"
 	return result
+}
+
+func validInitialRange(value string) bool {
+	value = strings.TrimSpace(value)
+	if !strings.HasPrefix(value, "bytes 0-") {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(value, "bytes "), "/", 2)
+	if len(parts) != 2 || parts[1] == "" || parts[1] == "*" {
+		return false
+	}
+	return strings.Contains(parts[0], "-")
 }
 
 func validationURLs(raw string, aliases map[string]string) []string {

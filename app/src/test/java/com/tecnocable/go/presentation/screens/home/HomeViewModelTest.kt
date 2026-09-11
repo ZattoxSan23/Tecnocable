@@ -131,6 +131,31 @@ class HomeViewModelTest {
 		assertEquals(com.tecnocable.go.domain.model.PlayableContent.Episode("episode-one"), item.playableContent())
 	}
 
+	@Test
+	fun continueWatchingKeepsOnlyTheMostRecentEpisodeOfEachSeries() = runTest {
+		val seasonOne = Episode("episode-t1", "season-one", 1, "Piloto", null, 1200, null, "Serie", 1, seriesId = "series-one")
+		val seasonTwo = Episode("episode-t2", "season-two", 1, "Regreso", null, 1200, null, "Serie", 2, seriesId = "series-one")
+		val progress = listOf(
+			PlaybackProgress("adult", ContentType.EPISODE, seasonTwo.id, 300, 1200, Instant.parse("2026-09-08T01:00:00Z"), false),
+			PlaybackProgress("adult", ContentType.EPISODE, seasonOne.id, 300, 1200, Instant.parse("2026-09-07T01:00:00Z"), false),
+		)
+		val viewModel = HomeViewModel(
+			profileRepository = FakeProfileRepository(),
+			channelRepository = FakeChannelRepository(AppResult.Success(emptyList()), AppResult.Success(emptyList())),
+			movieRepository = FakeMovieRepository(),
+			seriesRepository = EpisodesResultRepository(mapOf(seasonOne.id to seasonOne, seasonTwo.id to seasonTwo)),
+			favoritesRepository = FakeFavoritesRepository(),
+			catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
+			progressRepository = FakeProgressRepository(progress),
+			savedStateHandle = SavedStateHandle(),
+		)
+		advanceUntilIdle()
+
+		val items = requireSuccess(viewModel.uiState.value).sections.first().items
+		assertEquals(listOf("episode-t2"), items.map { it.id })
+		assertEquals(com.tecnocable.go.domain.model.PlayableContent.Episode("episode-t2"), items.single().playableContent())
+	}
+
     @Test
     fun failureShowsRecoverableErrorAndRetryReloads() = runTest {
         val repository = FakeChannelRepository(
@@ -391,6 +416,13 @@ class HomeViewModelTest {
 		override suspend fun getSeries(profileId: String) = AppResult.Success(emptyList<Series>())
 		override suspend fun getSeriesDetail(profileId: String, seriesId: String) = AppResult.Failure(AppError.ContentUnavailable)
 		override suspend fun getEpisode(profileId: String, episodeId: String) = AppResult.Success(episode)
+		override suspend fun getNextEpisode(profileId: String, episodeId: String) = AppResult.Failure(AppError.ContentUnavailable)
+	}
+	private class EpisodesResultRepository(private val episodes: Map<String, Episode>) : SeriesRepository {
+		override suspend fun getSeries(profileId: String) = AppResult.Success(emptyList<Series>())
+		override suspend fun getSeriesDetail(profileId: String, seriesId: String) = AppResult.Failure(AppError.ContentUnavailable)
+		override suspend fun getEpisode(profileId: String, episodeId: String) = episodes[episodeId]?.let { AppResult.Success(it) }
+			?: AppResult.Failure(AppError.ContentUnavailable)
 		override suspend fun getNextEpisode(profileId: String, episodeId: String) = AppResult.Failure(AppError.ContentUnavailable)
 	}
 

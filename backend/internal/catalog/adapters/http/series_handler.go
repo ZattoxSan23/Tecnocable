@@ -121,18 +121,26 @@ func seriesPayload(request *http.Request, item domain.Series) map[string]any {
 }
 
 func episodePayload(request *http.Request, item domain.Episode) map[string]any {
+	introStartSeconds, introEndSeconds := int64(0), int64(0)
+	if isVerifiedPlaybackSegment(item.IntroDetectionMethod, item.IntroDetectionStatus) && item.IntroEndSeconds > item.IntroStartSeconds {
+		introStartSeconds, introEndSeconds = item.IntroStartSeconds, item.IntroEndSeconds
+	}
 	var creditsStartSeconds any
-	if item.CreditsStartSeconds > 0 {
+	if isVerifiedPlaybackSegment(item.CreditsDetectionMethod, item.CreditsDetectionStatus) && item.CreditsStartSeconds > 0 {
 		creditsStartSeconds = item.CreditsStartSeconds
 	}
 	payload := map[string]any{
 		"id": item.ID, "season_id": item.SeasonID, "series_id": item.SeriesID, "series_title": item.SeriesTitle,
 		"season_number": item.SeasonNumber, "episode_number": item.EpisodeNumber, "title": item.Title, "description": item.Description,
 		"runtime_minutes": item.RuntimeMinutes, "thumbnail_url": absoluteAssetURL(request, item.ThumbnailURL), "artwork_url": absoluteAssetURL(request, item.ArtworkURL),
-		"intro_start_seconds": item.IntroStartSeconds, "intro_end_seconds": item.IntroEndSeconds, "credits_start_seconds": creditsStartSeconds, "playable": item.Playable, "content_advisories": contentAdvisoriesJSON(item.ContentAdvisories),
+		"intro_start_seconds": introStartSeconds, "intro_end_seconds": introEndSeconds, "credits_start_seconds": creditsStartSeconds, "playable": item.Playable, "content_advisories": contentAdvisoriesJSON(item.ContentAdvisories),
 	}
 	if presentation := videoPresentationJSON(item.VideoPresentation); presentation != nil {
 		payload["video_presentation"] = presentation
 	}
 	return payload
+}
+
+func isVerifiedPlaybackSegment(method, status string) bool {
+	return (method == "MANUAL" && status == "CONFIRMED") || (method == "AUTOMATIC" && status == "DETECTED")
 }

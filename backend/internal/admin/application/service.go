@@ -74,6 +74,7 @@ type SourceValidation struct {
 	Status      string                      `json:"status"`
 	HTTPStatus  int                         `json:"http_status,omitempty"`
 	LatencyMS   int64                       `json:"latency_ms,omitempty"`
+	Code        string                      `json:"code,omitempty"`
 	Preparation *MediaProcessingQueueResult `json:"preparation,omitempty"`
 }
 
@@ -148,25 +149,47 @@ type Season struct {
 	Order    int    `json:"order"`
 }
 type Episode struct {
-	ID                       string   `json:"id"`
-	SeasonID                 string   `json:"season_id"`
-	Number                   int      `json:"episode_number"`
-	Title                    string   `json:"title"`
-	Description              string   `json:"description"`
-	RuntimeMinutes           int      `json:"runtime_minutes"`
-	ThumbnailURL             string   `json:"thumbnail_url"`
-	IntroStartSeconds        int64    `json:"intro_start_seconds"`
-	IntroEndSeconds          int64    `json:"intro_end_seconds"`
-	CreditsStartSeconds      int64    `json:"credits_start_seconds"`
-	Published                bool     `json:"published"`
-	Order                    int      `json:"order"`
-	ArtworkURL               string   `json:"artwork_url"`
-	SourceStatus             string   `json:"source_status"`
-	IntroDetectionMethod     string   `json:"intro_detection_method"`
-	IntroDetectionStatus     string   `json:"intro_detection_status"`
-	IntroDetectionConfidence *float64 `json:"intro_detection_confidence,omitempty"`
-	IntroSuggestedStart      *int64   `json:"intro_suggested_start_seconds,omitempty"`
-	IntroSuggestedEnd        *int64   `json:"intro_suggested_end_seconds,omitempty"`
+	ID                         string                     `json:"id"`
+	SeasonID                   string                     `json:"season_id"`
+	Number                     int                        `json:"episode_number"`
+	Title                      string                     `json:"title"`
+	Description                string                     `json:"description"`
+	RuntimeMinutes             int                        `json:"runtime_minutes"`
+	ThumbnailURL               string                     `json:"thumbnail_url"`
+	IntroStartSeconds          int64                      `json:"intro_start_seconds"`
+	IntroEndSeconds            int64                      `json:"intro_end_seconds"`
+	CreditsStartSeconds        int64                      `json:"credits_start_seconds"`
+	Published                  bool                       `json:"published"`
+	Order                      int                        `json:"order"`
+	ArtworkURL                 string                     `json:"artwork_url"`
+	SourceStatus               string                     `json:"source_status"`
+	IntroDetectionMethod       string                     `json:"intro_detection_method"`
+	IntroDetectionStatus       string                     `json:"intro_detection_status"`
+	IntroDetectionConfidence   *float64                   `json:"intro_detection_confidence,omitempty"`
+	IntroSuggestedStart        *int64                     `json:"intro_suggested_start_seconds,omitempty"`
+	IntroSuggestedEnd          *int64                     `json:"intro_suggested_end_seconds,omitempty"`
+	CreditsDetectionMethod     string                     `json:"credits_detection_method"`
+	CreditsDetectionStatus     string                     `json:"credits_detection_status"`
+	CreditsDetectionConfidence *float64                   `json:"credits_detection_confidence,omitempty"`
+	CreditsSuggestedStart      *int64                     `json:"credits_suggested_start_seconds,omitempty"`
+	DetectionEvidence          []EpisodeDetectionEvidence `json:"detection_evidence,omitempty"`
+}
+
+// EpisodeDetectionEvidence is review data for Admin only. Catalog payloads do
+// not expose it, so unconfirmed candidates can never alter the player.
+type EpisodeDetectionEvidence struct {
+	Kind            string  `json:"kind"`
+	Scope           string  `json:"scope"`
+	StartSeconds    int64   `json:"start_seconds"`
+	EndSeconds      int64   `json:"end_seconds"`
+	RawStartSeconds int64   `json:"raw_start_seconds"`
+	RawEndSeconds   int64   `json:"raw_end_seconds"`
+	Confidence      float64 `json:"confidence"`
+	AudioScore      float64 `json:"audio_score"`
+	VisualScore     float64 `json:"visual_score"`
+	SupportCount    int     `json:"support_count"`
+	ComparedCount   int     `json:"compared_count"`
+	Class           string  `json:"class"`
 }
 
 type MetadataMovie struct {
@@ -260,6 +283,11 @@ type Repository interface {
 	UpdateEpisode(ctx context.Context, id string, command UpdateEpisodeCommand) (Episode, error)
 	QueueIntroDetection(ctx context.Context, seasonID string) error
 	QueueIntroDetectionForEpisode(ctx context.Context, episodeID string) error
+	QueueMarkerAnalysis(ctx context.Context, entityType, entityID string) error
+	GetMarkerAnalysisProgress(ctx context.Context, entityType, entityID string) (MarkerAnalysisProgress, error)
+	ListMarkerCertifications(ctx context.Context, entityType, entityID string) ([]MarkerCertificationAudit, error)
+	ReviewMarkerCertification(ctx context.Context, entityType, entityID string, review MarkerCertificationReview) error
+	GetIntroDetectionProgress(ctx context.Context, seasonID string) (IntroDetectionProgress, error)
 	GetPlaybackSource(ctx context.Context, entityType, entityID string) (PlaybackSource, error)
 	PlaybackSourceStatus(ctx context.Context, entityType, entityID string) (string, error)
 	UpdatePlaybackSourceValidation(ctx context.Context, sourceID string, result SourceValidation) error
@@ -286,6 +314,65 @@ func (service Service) QueueSeasonIntroDetection(ctx context.Context, actor Acto
 		return err
 	}
 	return service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "INTRO_DETECTION_QUEUED", EntityType: "SEASON", EntityID: seasonID, Metadata: map[string]any{"mode": "automatic"}, RequestID: actor.RequestID})
+}
+
+func (service Service) GetIntroDetectionProgress(ctx context.Context, actor Actor, seasonID string) (IntroDetectionProgress, error) {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return IntroDetectionProgress{}, ErrForbidden
+	}
+	return service.repository.GetIntroDetectionProgress(ctx, seasonID)
+}
+
+func (service Service) GetMarkerAnalysisProgress(ctx context.Context, actor Actor, entityType, entityID string) (MarkerAnalysisProgress, error) {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return MarkerAnalysisProgress{}, ErrForbidden
+	}
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	if entityType != "MOVIE" && entityType != "EPISODE" {
+		return MarkerAnalysisProgress{}, ErrUnsupportedContentType
+	}
+	return service.repository.GetMarkerAnalysisProgress(ctx, entityType, entityID)
+}
+
+func (service Service) ListMarkerCertifications(ctx context.Context, actor Actor, entityType, entityID string) ([]MarkerCertificationAudit, error) {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return nil, ErrForbidden
+	}
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	if entityType != "MOVIE" && entityType != "EPISODE" {
+		return nil, ErrUnsupportedContentType
+	}
+	return service.repository.ListMarkerCertifications(ctx, entityType, entityID)
+}
+
+func (service Service) ReviewMarkerCertification(ctx context.Context, actor Actor, entityType, entityID string, command MarkerCertificationReviewCommand) error {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return ErrForbidden
+	}
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	if entityType != "MOVIE" && entityType != "EPISODE" {
+		return ErrUnsupportedContentType
+	}
+	if !validMarkerReviewKind(command.Kind) || !validMarkerReviewAction(command.Action) {
+		return errors.New("invalid marker review")
+	}
+	if command.Action == MarkerReviewCorrect {
+		if command.StartMillis <= 0 || (command.Kind == domain.DetectionIntro && command.EndMillis <= command.StartMillis) {
+			return errors.New("corrected marker range is invalid")
+		}
+	}
+	if err := service.repository.ReviewMarkerCertification(ctx, entityType, entityID, MarkerCertificationReview{ActorID: actor.ID, Command: command}); err != nil {
+		return err
+	}
+	return service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MARKER_CERTIFICATION_" + string(command.Action), EntityType: entityType, EntityID: entityID, Metadata: map[string]any{"kind": command.Kind, "start_millis": command.StartMillis, "end_millis": command.EndMillis}, RequestID: actor.RequestID})
+}
+
+func validMarkerReviewKind(kind domain.DetectionKind) bool {
+	return kind == domain.DetectionIntro || kind == domain.DetectionCredits || kind == domain.DetectionPostCredits
+}
+
+func validMarkerReviewAction(action MarkerReviewAction) bool {
+	return action == MarkerReviewConfirm || action == MarkerReviewCorrect || action == MarkerReviewReject
 }
 
 type AuditEntry struct {
@@ -572,6 +659,9 @@ func (service Service) ValidateSource(ctx context.Context, actor Actor, entityTy
 		if err != nil {
 			return SourceValidation{}, err
 		}
+		if err := service.repository.QueueMarkerAnalysis(ctx, strings.ToUpper(entityType), entityID); err != nil {
+			return SourceValidation{}, err
+		}
 		result.Preparation = &preparation
 	}
 	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "PLAYBACK_SOURCE_VALIDATED", EntityType: strings.ToUpper(entityType), EntityID: entityID, Metadata: map[string]any{"status": result.Status, "http_status": result.HTTPStatus, "latency_ms": result.LatencyMS}, RequestID: actor.RequestID}); err != nil {
@@ -608,6 +698,9 @@ func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, en
 	}
 	preparation, err := service.queuePreparation(ctx, entityType, entityID)
 	if err != nil {
+		return MediaProcessingQueueResult{}, err
+	}
+	if err := service.repository.QueueMarkerAnalysis(ctx, entityType, entityID); err != nil {
 		return MediaProcessingQueueResult{}, err
 	}
 	if entityType == "EPISODE" {

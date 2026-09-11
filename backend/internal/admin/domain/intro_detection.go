@@ -22,16 +22,17 @@ type IntroDetectionOptions struct {
 }
 
 type IntroDetection struct {
-	EpisodeID    string
-	StartSeconds int64
-	EndSeconds   int64
-	Confidence   float64
-	IsCredits    bool // true if this detection is for credits/ED at the end
+	EpisodeID                                string
+	StartSeconds, EndSeconds                 int64
+	AudioScore, VisualScore                  float64
+	CoverageScore, PositionScore, Confidence float64
+	IsCredits                                bool // true if this detection is for credits/ED at the end
 }
 
 type SeasonDetectionResult struct {
-	Intros  []IntroDetection
-	Credits []IntroDetection
+	Evidence         []SegmentEvidence
+	EligibleEpisodes int
+	AutoApplyEnabled bool
 }
 
 type fingerprintMatch struct {
@@ -99,7 +100,13 @@ func DetectSeasonIntros(input []EpisodeFingerprint, options IntroDetectionOption
 	refStart, refEnd := commonReferenceWindow(bestCluster)
 	result := make([]IntroDetection, 0, len(bestCluster)+1)
 	result = append(result, IntroDetection{
-		EpisodeID: episodes[bestReference].EpisodeID, StartSeconds: int64(refStart), EndSeconds: int64(refEnd), Confidence: coverage,
+		EpisodeID:     episodes[bestReference].EpisodeID,
+		StartSeconds:  int64(refStart),
+		EndSeconds:    int64(refEnd),
+		AudioScore:    1,
+		CoverageScore: coverage,
+		PositionScore: 1,
+		Confidence:    coverage,
 	})
 	for _, match := range bestCluster {
 		startOffset := refStart - match.referenceStart
@@ -112,10 +119,49 @@ func DetectSeasonIntros(input []EpisodeFingerprint, options IntroDetectionOption
 		result = append(result, IntroDetection{
 			EpisodeID:    episodes[match.target].EpisodeID,
 			StartSeconds: int64(start), EndSeconds: int64(end),
+			AudioScore: match.quality, CoverageScore: coverage, PositionScore: 1,
 			Confidence: clamp01(match.quality * coverage),
 		})
 	}
 	return result
+}
+
+// ToSegmentEvidence converts the compatibility detector result into the v3
+// persistence contract. Future extractors can populate stronger independent
+// scores without changing repository or player safety rules.
+func ToSegmentEvidence(detection IntroDetection, algorithmVersion string) SegmentEvidence {
+	kind := DetectionIntro
+	class := "UNKNOWN"
+	if detection.IsCredits {
+		kind = DetectionCredits
+		class = "CREDITS"
+	}
+	audio := detection.AudioScore
+	if audio == 0 {
+		audio = detection.Confidence
+	}
+	coverage := detection.CoverageScore
+	if coverage == 0 {
+		coverage = detection.Confidence
+	}
+	position := detection.PositionScore
+	if position == 0 {
+		position = 1
+	}
+	return SegmentEvidence{
+		EpisodeID:        detection.EpisodeID,
+		AlgorithmVersion: algorithmVersion,
+		Kind:             kind,
+		StartSeconds:     detection.StartSeconds,
+		EndSeconds:       detection.EndSeconds,
+		AudioScore:       clamp01(audio),
+		VisualScore:      clamp01(detection.VisualScore),
+		CoverageScore:    clamp01(coverage),
+		PositionScore:    clamp01(position),
+		Confidence:       clamp01(detection.Confidence),
+		Class:            class,
+		Explanation:      map[string]any{"detector": "chromaprint-v1"},
+	}
 }
 
 // DetectSeasonCredits finds a repeated pattern near the end of episodes (credits/ED).
@@ -157,7 +203,6 @@ func DetectSeasonCredits(input []EpisodeFingerprint, options IntroDetectionOptio
 	if len(endEpisodes) >= 2 {
 		detections = DetectSeasonIntros(endEpisodes, options)
 	}
-	found := make(map[string]bool, len(detections))
 	for i := range detections {
 		detections[i].StartSeconds += offsets[detections[i].EpisodeID]
 		detections[i].EndSeconds += offsets[detections[i].EpisodeID]
@@ -165,27 +210,6 @@ func DetectSeasonCredits(input []EpisodeFingerprint, options IntroDetectionOptio
 		if full := fullLen[detections[i].EpisodeID]; detections[i].EndSeconds > full {
 			detections[i].EndSeconds = full
 		}
-		found[detections[i].EpisodeID] = true
-	}
-	for _, episode := range input {
-		if found[episode.EpisodeID] {
-			continue
-		}
-		total := fullLen[episode.EpisodeID]
-		start := total * 88 / 100
-		if total-start < 20 {
-			start = total - 20
-		}
-		if start < 0 {
-			start = 0
-		}
-		detections = append(detections, IntroDetection{
-			EpisodeID:    episode.EpisodeID,
-			StartSeconds: start,
-			EndSeconds:   total,
-			Confidence:   0.45,
-			IsCredits:    true,
-		})
 	}
 	return detections
 }
@@ -231,27 +255,44 @@ func fingerprintMajority(values []uint32) uint32 {
 }
 
 func longestFingerprintMatch(reference, target []uint32, maxDifference int) fingerprintMatch {
-	previous := make([]int, len(target)+1)
+	if len(reference) == 0 || len(target) == 0 || maxDifference < 0 {
+		return fingerprintMatch{}
+	}
+	// Encoded versions of the same opening can contain an occasional noisy
+	// Chromaprint frame. Match by a low average Hamming distance on each time
+	// diagonal instead of breaking an otherwise valid segment at that frame.
+	// A bounded per-frame outlier still prevents unrelated audio from forming a
+	// long match by averaging random fingerprints together.
+	softDifferenceLimit := min(32, maxDifference+8)
 	best := fingerprintMatch{}
-	for refIndex, refValue := range reference {
-		current := make([]int, len(target)+1)
-		for targetIndex, targetValue := range target {
-			difference := bits.OnesCount32(refValue ^ targetValue)
-			if difference > maxDifference {
+	for shift := 1 - len(target); shift < len(reference); shift++ {
+		referenceStart, targetStart := max(0, shift), max(0, -shift)
+		length := min(len(reference)-referenceStart, len(target)-targetStart)
+		differences := make([]int, length)
+		windowStart, distanceSum := 0, 0
+		for offset := 0; offset < length; offset++ {
+			difference := bits.OnesCount32(reference[referenceStart+offset] ^ target[targetStart+offset])
+			if difference > softDifferenceLimit {
+				windowStart, distanceSum = offset+1, 0
 				continue
 			}
-			length := previous[targetIndex] + 1
-			current[targetIndex+1] = length
-			if length > best.length {
-				best = fingerprintMatch{
-					referenceStart: refIndex - length + 1,
-					targetStart:    targetIndex - length + 1,
-					length:         length,
-					quality:        1 - float64(difference)/32,
-				}
+			differences[offset] = difference
+			distanceSum += difference
+			for windowStart <= offset && distanceSum > maxDifference*(offset-windowStart+1) {
+				distanceSum -= differences[windowStart]
+				windowStart++
+			}
+			windowLength := offset - windowStart + 1
+			if windowLength <= best.length {
+				continue
+			}
+			best = fingerprintMatch{
+				referenceStart: referenceStart + windowStart,
+				targetStart:    targetStart + windowStart,
+				length:         windowLength,
+				quality:        1 - float64(distanceSum)/float64(32*windowLength),
 			}
 		}
-		previous = current
 	}
 	return best
 }

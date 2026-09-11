@@ -71,6 +71,19 @@ func TestDeviceAuthorizationDefaults(t *testing.T) {
 	}
 }
 
+func TestIntroSegmentMapDefaults(t *testing.T) {
+	for _, name := range []string{"INTRO_DETECTION_WORKER_TICK", "INTRO_SCAN_STRIDE_SECONDS", "INTRO_DENSE_OPENING_SECONDS", "INTRO_DENSE_ENDING_SECONDS", "INTRO_SAMPLE_SECONDS", "INTRO_MAX_WINDOWS_PER_EPISODE"} {
+		t.Setenv(name, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IntroDetectionWorkerTick != 5*time.Second || cfg.IntroScanStrideSeconds != 45 || cfg.IntroDenseOpeningSeconds != 720 || cfg.IntroDenseEndingSeconds != 720 || cfg.IntroSampleSeconds != 24 || cfg.IntroMaximumWindowsPerEpisode != 160 || cfg.IntroV3AutoApplyEnabled {
+		t.Fatalf("unexpected intro map profile: %#v", cfg)
+	}
+}
+
 func TestProductionDeviceAuthorizationRequiresHTTPSVerificationURL(t *testing.T) {
 	t.Setenv("APP_ENV", EnvironmentProduction)
 	t.Setenv("CUSTOMER_PROVIDER", CustomerProviderPHP)

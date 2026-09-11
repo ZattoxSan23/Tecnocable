@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -136,7 +138,10 @@ func (repository Repository) ListAdmins(ctx context.Context) ([]domain.Admin, er
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func (repository Repository) CreateAdmin(ctx context.Context, username, passwordHash string, role domain.Role) (domain.Admin, error) {
@@ -230,7 +235,10 @@ func (repository Repository) ListMovies(ctx context.Context) ([]application.Movi
 		}
 		items = append(items, movie)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 func (repository Repository) UpdateMovie(ctx context.Context, id string, command application.UpdateMovieCommand) (application.Movie, error) {
 	var item application.Movie
@@ -434,14 +442,12 @@ func (repository Repository) SaveEpisode(ctx context.Context, item application.E
 		}
 		sourceID = &id
 	}
-	manualIntro := item.IntroEndSeconds > item.IntroStartSeconds
-	method, status := "NONE", "NOT_ANALYZED"
-	if manualIntro {
-		method, status = "MANUAL", "CONFIRMED"
-	} else if sourceID != nil {
+	method, status := introDetectionState(item.IntroStartSeconds, item.IntroEndSeconds)
+	if method != "MANUAL" && sourceID != nil {
 		status = "PENDING"
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO episodes(season_id,playback_source_id,episode_number,title,synopsis,duration_seconds,thumbnail_url,intro_start_seconds,intro_end_seconds,credits_start_seconds,published,display_order,intro_detection_method,intro_detection_status) VALUES($1,$2,$3,$4,$5,NULLIF($6,0)*60,NULLIF($7,''),$8,$9,NULLIF($10,0),$11,$12,$13,$14) RETURNING id::text`, item.SeasonID, sourceID, item.Number, item.Title, item.Description, item.RuntimeMinutes, item.ThumbnailURL, item.IntroStartSeconds, item.IntroEndSeconds, item.CreditsStartSeconds, item.Published, item.Order, method, status).Scan(&item.ID)
+	creditsMethod, creditsStatus := creditsDetectionState(item.CreditsStartSeconds)
+	err = tx.QueryRow(ctx, `INSERT INTO episodes(season_id,playback_source_id,episode_number,title,synopsis,duration_seconds,thumbnail_url,intro_start_seconds,intro_end_seconds,credits_start_seconds,published,display_order,intro_detection_method,intro_detection_status,credits_detection_method,credits_detection_status) VALUES($1,$2,$3,$4,$5,NULLIF($6,0)*60,NULLIF($7,''),$8,$9,NULLIF($10,0),$11,$12,$13,$14,$15,$16) RETURNING id::text`, item.SeasonID, sourceID, item.Number, item.Title, item.Description, item.RuntimeMinutes, item.ThumbnailURL, item.IntroStartSeconds, item.IntroEndSeconds, item.CreditsStartSeconds, item.Published, item.Order, method, status, creditsMethod, creditsStatus).Scan(&item.ID)
 	if err != nil {
 		return application.Episode{}, fmt.Errorf("create episode: %w", err)
 	}
@@ -451,13 +457,29 @@ func (repository Repository) SaveEpisode(ctx context.Context, item application.E
 		}
 	}
 	item.IntroDetectionMethod, item.IntroDetectionStatus = method, status
+	item.CreditsDetectionMethod, item.CreditsDetectionStatus = creditsMethod, creditsStatus
 	if err := tx.Commit(ctx); err != nil {
 		return application.Episode{}, err
 	}
 	return item, nil
 }
+
+func creditsDetectionState(startSeconds int64) (method, status string) {
+	if startSeconds > 0 {
+		return "MANUAL", "CONFIRMED"
+	}
+	return "NONE", "NOT_ANALYZED"
+}
+
+func introDetectionState(startSeconds, endSeconds int64) (method, status string) {
+	if endSeconds > startSeconds {
+		return "MANUAL", "CONFIRMED"
+	}
+	return "NONE", "NOT_ANALYZED"
+}
+
 func (repository Repository) ListEpisodes(ctx context.Context, seasonID string) ([]application.Episode, error) {
-	rows, err := repository.database.Query(ctx, `SELECT id::text,season_id::text,episode_number,title,synopsis,COALESCE(duration_seconds/60,0),COALESCE(thumbnail_url,''),COALESCE(intro_start_seconds,0),COALESCE(intro_end_seconds,0),COALESCE(credits_start_seconds,0),published,display_order,COALESCE(artwork_url,''),COALESCE((SELECT validation_status FROM playback_sources ps WHERE ps.id=episodes.playback_source_id),'MISSING'),intro_detection_method,intro_detection_status,intro_detection_confidence,intro_suggested_start_seconds,intro_suggested_end_seconds FROM episodes WHERE season_id=$1 AND archived_at IS NULL ORDER BY display_order,episode_number`, seasonID)
+	rows, err := repository.database.Query(ctx, `SELECT id::text,season_id::text,episode_number,title,synopsis,COALESCE(duration_seconds/60,0),COALESCE(thumbnail_url,''),COALESCE(intro_start_seconds,0),COALESCE(intro_end_seconds,0),COALESCE(credits_start_seconds,0),published,display_order,COALESCE(artwork_url,''),COALESCE((SELECT validation_status FROM playback_sources ps WHERE ps.id=episodes.playback_source_id),'MISSING'),intro_detection_method,intro_detection_status,intro_detection_confidence,intro_suggested_start_seconds,intro_suggested_end_seconds,credits_detection_method,credits_detection_status,credits_detection_confidence,credits_suggested_start_seconds FROM episodes WHERE season_id=$1 AND archived_at IS NULL ORDER BY display_order,episode_number`, seasonID)
 	if err != nil {
 		return nil, err
 	}
@@ -465,12 +487,40 @@ func (repository Repository) ListEpisodes(ctx context.Context, seasonID string) 
 	items := []application.Episode{}
 	for rows.Next() {
 		var item application.Episode
-		if err := rows.Scan(&item.ID, &item.SeasonID, &item.Number, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.CreditsStartSeconds, &item.Published, &item.Order, &item.ArtworkURL, &item.SourceStatus, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.IntroDetectionConfidence, &item.IntroSuggestedStart, &item.IntroSuggestedEnd); err != nil {
+		if err := rows.Scan(&item.ID, &item.SeasonID, &item.Number, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.CreditsStartSeconds, &item.Published, &item.Order, &item.ArtworkURL, &item.SourceStatus, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.IntroDetectionConfidence, &item.IntroSuggestedStart, &item.IntroSuggestedEnd, &item.CreditsDetectionMethod, &item.CreditsDetectionStatus, &item.CreditsDetectionConfidence, &item.CreditsSuggestedStart); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+	byEpisode := make(map[string]*application.Episode, len(items))
+	for index := range items {
+		byEpisode[items[index].ID] = &items[index]
+	}
+	evidenceRows, err := repository.database.Query(ctx, `SELECT evidence.episode_id::text,evidence.kind,evidence.scope,evidence.start_seconds,evidence.end_seconds,COALESCE(evidence.raw_start_seconds,0),COALESCE(evidence.raw_end_seconds,0),evidence.confidence,evidence.audio_score,COALESCE(evidence.visual_score,0),evidence.support_count,evidence.compared_count,evidence.class FROM episode_detection_evidence evidence JOIN episodes episode ON episode.id=evidence.episode_id WHERE episode.season_id=$1 AND evidence.algorithm_version LIKE 'intro-v4-%' ORDER BY evidence.episode_id,evidence.kind,evidence.scope,evidence.created_at DESC`, seasonID)
+	if err != nil {
+		return nil, fmt.Errorf("list v4 detection evidence: %w", err)
+	}
+	defer evidenceRows.Close()
+	for evidenceRows.Next() {
+		var episodeID string
+		var evidence application.EpisodeDetectionEvidence
+		if err := evidenceRows.Scan(&episodeID, &evidence.Kind, &evidence.Scope, &evidence.StartSeconds, &evidence.EndSeconds, &evidence.RawStartSeconds, &evidence.RawEndSeconds, &evidence.Confidence, &evidence.AudioScore, &evidence.VisualScore, &evidence.SupportCount, &evidence.ComparedCount, &evidence.Class); err != nil {
+			return nil, fmt.Errorf("scan v4 detection evidence: %w", err)
+		}
+		if item := byEpisode[episodeID]; item != nil {
+			item.DetectionEvidence = append(item.DetectionEvidence, evidence)
+		}
+	}
+	if err := evidenceRows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 func (repository Repository) UpdateSeason(ctx context.Context, id string, command application.UpdateSeasonCommand) (application.Season, error) {
 	var item application.Season
@@ -482,7 +532,7 @@ func (repository Repository) UpdateSeason(ctx context.Context, id string, comman
 }
 func (repository Repository) UpdateEpisode(ctx context.Context, id string, command application.UpdateEpisodeCommand) (application.Episode, error) {
 	var item application.Episode
-	err := repository.database.QueryRow(ctx, `UPDATE episodes SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),published=COALESCE($4,published),intro_start_seconds=COALESCE($5,intro_start_seconds),intro_end_seconds=COALESCE($6,intro_end_seconds),credits_start_seconds=COALESCE($7,credits_start_seconds),display_order=COALESCE($8,display_order),episode_number=COALESCE($9,episode_number),intro_detection_method=CASE WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN 'MANUAL' ELSE intro_detection_method END,intro_detection_status=CASE WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN 'CONFIRMED' ELSE intro_detection_status END,intro_detection_confidence=CASE WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN NULL ELSE intro_detection_confidence END WHERE id=$1 RETURNING id::text,season_id::text,episode_number,title,synopsis,COALESCE(duration_seconds/60,0),COALESCE(thumbnail_url,''),COALESCE(intro_start_seconds,0),COALESCE(intro_end_seconds,0),COALESCE(credits_start_seconds,0),published,display_order,intro_detection_method,intro_detection_status,intro_detection_confidence,intro_suggested_start_seconds,intro_suggested_end_seconds`, id, command.Title, command.Description, command.Published, command.IntroStartSeconds, command.IntroEndSeconds, command.CreditsStartSeconds, command.Order, command.Number).Scan(&item.ID, &item.SeasonID, &item.Number, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.CreditsStartSeconds, &item.Published, &item.Order, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.IntroDetectionConfidence, &item.IntroSuggestedStart, &item.IntroSuggestedEnd)
+	err := repository.database.QueryRow(ctx, `UPDATE episodes SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),published=COALESCE($4,published),intro_start_seconds=COALESCE($5,intro_start_seconds),intro_end_seconds=COALESCE($6,intro_end_seconds),credits_start_seconds=COALESCE($7,credits_start_seconds),display_order=COALESCE($8,display_order),episode_number=COALESCE($9,episode_number),intro_detection_method=CASE WHEN ($5::bigint IS NOT NULL OR $6::bigint IS NOT NULL) AND COALESCE($6::bigint,intro_end_seconds)>COALESCE($5::bigint,intro_start_seconds) THEN 'MANUAL' WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN 'NONE' ELSE intro_detection_method END,intro_detection_status=CASE WHEN ($5::bigint IS NOT NULL OR $6::bigint IS NOT NULL) AND COALESCE($6::bigint,intro_end_seconds)>COALESCE($5::bigint,intro_start_seconds) THEN 'CONFIRMED' WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN 'NOT_ANALYZED' ELSE intro_detection_status END,intro_detection_confidence=CASE WHEN $5::bigint IS NOT NULL OR $6::bigint IS NOT NULL THEN NULL ELSE intro_detection_confidence END,credits_detection_method=CASE WHEN $7::bigint IS NOT NULL AND $7::bigint > 0 THEN 'MANUAL' WHEN $7::bigint IS NOT NULL THEN 'NONE' ELSE credits_detection_method END,credits_detection_status=CASE WHEN $7::bigint IS NOT NULL AND $7::bigint > 0 THEN 'CONFIRMED' WHEN $7::bigint IS NOT NULL THEN 'NOT_ANALYZED' ELSE credits_detection_status END,credits_detection_confidence=CASE WHEN $7::bigint IS NOT NULL THEN NULL ELSE credits_detection_confidence END,credits_suggested_start_seconds=CASE WHEN $7::bigint IS NOT NULL THEN NULL ELSE credits_suggested_start_seconds END WHERE id=$1 RETURNING id::text,season_id::text,episode_number,title,synopsis,COALESCE(duration_seconds/60,0),COALESCE(thumbnail_url,''),COALESCE(intro_start_seconds,0),COALESCE(intro_end_seconds,0),COALESCE(credits_start_seconds,0),published,display_order,intro_detection_method,intro_detection_status,intro_detection_confidence,intro_suggested_start_seconds,intro_suggested_end_seconds,credits_detection_method,credits_detection_status,credits_detection_confidence,credits_suggested_start_seconds`, id, command.Title, command.Description, command.Published, command.IntroStartSeconds, command.IntroEndSeconds, command.CreditsStartSeconds, command.Order, command.Number).Scan(&item.ID, &item.SeasonID, &item.Number, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.CreditsStartSeconds, &item.Published, &item.Order, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.IntroDetectionConfidence, &item.IntroSuggestedStart, &item.IntroSuggestedEnd, &item.CreditsDetectionMethod, &item.CreditsDetectionStatus, &item.CreditsDetectionConfidence, &item.CreditsSuggestedStart)
 	if err != nil {
 		return application.Episode{}, fmt.Errorf("update episode: %w", err)
 	}
@@ -497,12 +547,351 @@ func (repository Repository) QueueIntroDetectionForEpisode(ctx context.Context, 
 	return repository.QueueIntroDetection(ctx, seasonID)
 }
 
+func (repository Repository) QueueMarkerAnalysis(ctx context.Context, entityType, entityID string) error {
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	var query string
+	switch entityType {
+	case "EPISODE":
+		query = `
+			INSERT INTO marker_analysis_jobs(episode_id,status,stage,progress_percent,run_id,requested_at,next_attempt_at,updated_at)
+			VALUES($1,'PENDING','QUEUED',0,gen_random_uuid(),now(),now(),now())
+			ON CONFLICT(episode_id) WHERE episode_id IS NOT NULL DO UPDATE SET
+				run_id=gen_random_uuid(),status='PENDING',stage='QUEUED',progress_percent=0,
+				source_fingerprint='',current_message='',safe_error=NULL,attempts=0,
+				requested_at=now(),next_attempt_at=now(),started_at=NULL,completed_at=NULL,updated_at=now()`
+	case "MOVIE":
+		query = `
+			INSERT INTO marker_analysis_jobs(movie_id,status,stage,progress_percent,run_id,requested_at,next_attempt_at,updated_at)
+			VALUES($1,'PENDING','QUEUED',0,gen_random_uuid(),now(),now(),now())
+			ON CONFLICT(movie_id) WHERE movie_id IS NOT NULL DO UPDATE SET
+				run_id=gen_random_uuid(),status='PENDING',stage='QUEUED',progress_percent=0,
+				source_fingerprint='',current_message='',safe_error=NULL,attempts=0,
+				requested_at=now(),next_attempt_at=now(),started_at=NULL,completed_at=NULL,updated_at=now()`
+	default:
+		return fmt.Errorf("queue marker analysis: unsupported entity type %q", entityType)
+	}
+	if _, err := repository.database.Exec(ctx, query, entityID); err != nil {
+		return fmt.Errorf("queue marker analysis: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) GetMarkerAnalysisProgress(ctx context.Context, entityType, entityID string) (application.MarkerAnalysisProgress, error) {
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	column := ""
+	switch entityType {
+	case "EPISODE":
+		column = "episode_id"
+	case "MOVIE":
+		column = "movie_id"
+	default:
+		return application.MarkerAnalysisProgress{}, fmt.Errorf("marker analysis progress: unsupported entity type %q", entityType)
+	}
+	var progress application.MarkerAnalysisProgress
+	err := repository.database.QueryRow(ctx, `SELECT id::text,status,stage,progress_percent,run_id::text,current_message,COALESCE(safe_error,''),updated_at FROM marker_analysis_jobs WHERE `+column+`=$1`, entityID).
+		Scan(&progress.ID, &progress.Status, &progress.Stage, &progress.ProgressPercent, &progress.RunID, &progress.Message, &progress.SafeError, &progress.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.MarkerAnalysisProgress{Status: "IDLE", Stage: "IDLE"}, nil
+	}
+	if err != nil {
+		return application.MarkerAnalysisProgress{}, fmt.Errorf("marker analysis progress: %w", err)
+	}
+	return progress, nil
+}
+
+func (repository Repository) ListMarkerCertifications(ctx context.Context, entityType, entityID string) ([]application.MarkerCertificationAudit, error) {
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	column := ""
+	switch entityType {
+	case "EPISODE":
+		column = "episode_id"
+	case "MOVIE":
+		column = "movie_id"
+	default:
+		return nil, fmt.Errorf("list marker certifications: unsupported entity type %q", entityType)
+	}
+	rows, err := repository.database.Query(ctx, `
+		SELECT kind,status,locked,predicted_start_millis,predicted_end_millis,published_start_millis,published_end_millis,
+			COALESCE(existence_confidence,0),COALESCE(boundary_confidence,0),decision_reason,evidence
+		FROM marker_certifications WHERE `+column+`=$1
+		ORDER BY CASE kind WHEN 'INTRO' THEN 1 WHEN 'CREDITS' THEN 2 ELSE 3 END`, entityID)
+	if err != nil {
+		return nil, fmt.Errorf("list marker certifications: %w", err)
+	}
+	defer rows.Close()
+	items := make([]application.MarkerCertificationAudit, 0, 3)
+	for rows.Next() {
+		var item application.MarkerCertificationAudit
+		var evidence []byte
+		if err := rows.Scan(&item.Kind, &item.Status, &item.Locked, &item.PredictedStartMillis, &item.PredictedEndMillis, &item.PublishedStartMillis, &item.PublishedEndMillis, &item.ExistenceConfidence, &item.BoundaryConfidence, &item.Reason, &evidence); err != nil {
+			return nil, fmt.Errorf("scan marker certification: %w", err)
+		}
+		if err := json.Unmarshal(evidence, &item.Evidence); err != nil {
+			return nil, fmt.Errorf("decode marker certification evidence: %w", err)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (repository Repository) ReviewMarkerCertification(ctx context.Context, entityType, entityID string, review application.MarkerCertificationReview) error {
+	entityType = strings.ToUpper(strings.TrimSpace(entityType))
+	column := ""
+	switch entityType {
+	case "EPISODE":
+		column = "episode_id"
+	case "MOVIE":
+		column = "movie_id"
+	default:
+		return fmt.Errorf("review marker certification: unsupported entity type %q", entityType)
+	}
+	var query string
+	var args []any
+	switch review.Command.Action {
+	case application.MarkerReviewConfirm:
+		query = `UPDATE marker_certifications
+			SET status='HUMAN_CERTIFIED',locked=TRUE,
+				published_start_millis=CASE WHEN predicted_start_millis=0 THEN 0 WHEN kind='INTRO' THEN predicted_start_millis ELSE predicted_start_millis+600 END,
+				published_end_millis=predicted_end_millis,human_reviewed_by=$3,locked_at=now(),updated_at=now()
+			WHERE ` + column + `=$1 AND kind=$2`
+		args = []any{entityID, review.Command.Kind, review.ActorID}
+	case application.MarkerReviewCorrect:
+		query = `UPDATE marker_certifications
+			SET status='HUMAN_CERTIFIED',locked=TRUE,predicted_start_millis=$3,predicted_end_millis=$4,
+				published_start_millis=CASE WHEN kind='INTRO' THEN $3 ELSE $3+600 END,published_end_millis=$4,human_reviewed_by=$5,locked_at=now(),
+				evidence=evidence || jsonb_build_object('human_correction',jsonb_build_object('start_millis',$3,'end_millis',$4)),updated_at=now()
+			WHERE ` + column + `=$1 AND kind=$2`
+		args = []any{entityID, review.Command.Kind, review.Command.StartMillis, review.Command.EndMillis, review.ActorID}
+	case application.MarkerReviewReject:
+		query = `UPDATE marker_certifications
+			SET status='REJECTED',locked=FALSE,published_start_millis=0,published_end_millis=0,
+				human_reviewed_by=$3,locked_at=NULL,
+				evidence=evidence || jsonb_build_object('human_rejection',TRUE),updated_at=now()
+			WHERE ` + column + `=$1 AND kind=$2`
+		args = []any{entityID, review.Command.Kind, review.ActorID}
+	default:
+		return fmt.Errorf("review marker certification: unsupported action %q", review.Command.Action)
+	}
+	tag, err := repository.database.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("review marker certification: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("review marker certification: marker not found")
+	}
+	return nil
+}
+
+func (repository Repository) ClaimMarkerAnalysisJob(ctx context.Context) (application.MarkerAnalysisJob, error) {
+	var job application.MarkerAnalysisJob
+	var encryptedURL []byte
+	err := repository.database.QueryRow(ctx, `
+		WITH due AS (
+			SELECT j.id
+			FROM marker_analysis_jobs j
+			LEFT JOIN episodes e ON e.id=j.episode_id
+			LEFT JOIN movies m ON m.id=j.movie_id
+			JOIN playback_sources ps ON ps.id=COALESCE(e.playback_source_id,m.playback_source_id)
+			WHERE ps.active=TRUE AND ps.validation_status='VALID' AND (
+				(j.status IN ('PENDING','FAILED') AND j.attempts<3 AND j.next_attempt_at<=now()) OR
+				(j.status='RUNNING' AND j.started_at<now()-interval '45 minutes')
+			)
+			ORDER BY j.requested_at
+			FOR UPDATE OF j SKIP LOCKED
+			LIMIT 1
+		), claimed AS (
+			UPDATE marker_analysis_jobs j
+			SET status='RUNNING',stage='PROBING',progress_percent=5,current_message='Comprobando la fuente antes de analizarla.',safe_error=NULL,
+				attempts=j.attempts+1,started_at=now(),completed_at=NULL,updated_at=now()
+			FROM due
+			WHERE j.id=due.id
+			RETURNING j.id::text AS id,j.run_id::text AS run_id,
+				CASE WHEN j.episode_id IS NOT NULL THEN 'EPISODE' ELSE 'MOVIE' END AS entity_type,
+				COALESCE(j.episode_id,j.movie_id)::text AS entity_id,j.analyzer_version AS analyzer_version,
+				j.episode_id AS episode_id,j.movie_id AS movie_id
+		)
+		SELECT c.id,c.run_id,c.entity_type,c.entity_id,c.analyzer_version,
+			ps.id::text,ps.source_url_encrypted,ps.source_type,ps.active,ps.priority
+		FROM claimed c
+		LEFT JOIN episodes e ON e.id=c.episode_id
+		LEFT JOIN movies m ON m.id=c.movie_id
+		JOIN playback_sources ps ON ps.id=COALESCE(e.playback_source_id,m.playback_source_id)`).
+		Scan(&job.ID, &job.RunID, &job.EntityType, &job.EntityID, &job.AnalyzerVersion,
+			&job.Source.ID, &encryptedURL, &job.Source.Type, &job.Source.Enabled, &job.Source.Priority)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.MarkerAnalysisJob{}, application.ErrNoMarkerAnalysisJob
+	}
+	if err != nil {
+		return application.MarkerAnalysisJob{}, fmt.Errorf("claim marker analysis: %w", err)
+	}
+	job.Source.URL, err = repository.cipher.Decrypt(encryptedURL)
+	if err != nil {
+		return application.MarkerAnalysisJob{}, fmt.Errorf("decrypt marker analysis source: %w", err)
+	}
+	job.SourceFingerprint = sourceIdentityFingerprint(job.Source.URL)
+	return job, nil
+}
+
+func (repository Repository) StoreMediaFeatures(ctx context.Context, job application.MarkerAnalysisJob, features application.MediaFeatureSet) error {
+	manifest, err := json.Marshal(map[string]any{"schema": "credits-v5-features", "features": features})
+	if err != nil {
+		return fmt.Errorf("encode media features: %w", err)
+	}
+	var query string
+	switch job.EntityType {
+	case "EPISODE":
+		query = `
+			INSERT INTO media_analysis_artifacts(episode_id,source_fingerprint,analyzer_version,status,duration_millis,feature_manifest,updated_at)
+			VALUES($1,$2,$3,'COMPLETED',$4,$5,now())
+			ON CONFLICT(episode_id,source_fingerprint,analyzer_version) WHERE episode_id IS NOT NULL DO UPDATE SET
+				status='COMPLETED',duration_millis=EXCLUDED.duration_millis,feature_manifest=EXCLUDED.feature_manifest,error_message=NULL,updated_at=now()`
+	case "MOVIE":
+		query = `
+			INSERT INTO media_analysis_artifacts(movie_id,source_fingerprint,analyzer_version,status,duration_millis,feature_manifest,updated_at)
+			VALUES($1,$2,$3,'COMPLETED',$4,$5,now())
+			ON CONFLICT(movie_id,source_fingerprint,analyzer_version) WHERE movie_id IS NOT NULL DO UPDATE SET
+				status='COMPLETED',duration_millis=EXCLUDED.duration_millis,feature_manifest=EXCLUDED.feature_manifest,error_message=NULL,updated_at=now()`
+	default:
+		return fmt.Errorf("store media features: unsupported entity type %q", job.EntityType)
+	}
+	if _, err := repository.database.Exec(ctx, query, job.EntityID, job.SourceFingerprint, markerAnalyzerVersion(job), features.DurationMillis, manifest); err != nil {
+		return fmt.Errorf("store media features: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) StoreMarkerCertification(ctx context.Context, job application.MarkerAnalysisJob, evidence domain.MarkerCertificationEvidence, certification domain.MarkerCertification) error {
+	payload, err := json.Marshal(evidence)
+	if err != nil {
+		return fmt.Errorf("encode marker certification: %w", err)
+	}
+	publishedStart, publishedEnd := publishedMarkerBounds(evidence, certification)
+	var query string
+	switch job.EntityType {
+	case "EPISODE":
+		query = `
+			INSERT INTO marker_certifications(episode_id,kind,status,locked,predicted_start_millis,predicted_end_millis,published_start_millis,published_end_millis,existence_confidence,boundary_confidence,source_fingerprint,analyzer_version,decision_reason,evidence,updated_at)
+			VALUES($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
+			ON CONFLICT(episode_id,kind) WHERE episode_id IS NOT NULL DO UPDATE SET
+				status=EXCLUDED.status,predicted_start_millis=EXCLUDED.predicted_start_millis,predicted_end_millis=EXCLUDED.predicted_end_millis,
+				published_start_millis=EXCLUDED.published_start_millis,published_end_millis=EXCLUDED.published_end_millis,
+				existence_confidence=EXCLUDED.existence_confidence,boundary_confidence=EXCLUDED.boundary_confidence,
+				source_fingerprint=EXCLUDED.source_fingerprint,analyzer_version=EXCLUDED.analyzer_version,decision_reason=EXCLUDED.decision_reason,
+				evidence=EXCLUDED.evidence,updated_at=now()
+			WHERE marker_certifications.locked=FALSE AND marker_certifications.status NOT IN ('HUMAN_CERTIFIED','MANUAL')`
+	case "MOVIE":
+		query = `
+			INSERT INTO marker_certifications(movie_id,kind,status,locked,predicted_start_millis,predicted_end_millis,published_start_millis,published_end_millis,existence_confidence,boundary_confidence,source_fingerprint,analyzer_version,decision_reason,evidence,updated_at)
+			VALUES($1,$2,$3,FALSE,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
+			ON CONFLICT(movie_id,kind) WHERE movie_id IS NOT NULL DO UPDATE SET
+				status=EXCLUDED.status,predicted_start_millis=EXCLUDED.predicted_start_millis,predicted_end_millis=EXCLUDED.predicted_end_millis,
+				published_start_millis=EXCLUDED.published_start_millis,published_end_millis=EXCLUDED.published_end_millis,
+				existence_confidence=EXCLUDED.existence_confidence,boundary_confidence=EXCLUDED.boundary_confidence,
+				source_fingerprint=EXCLUDED.source_fingerprint,analyzer_version=EXCLUDED.analyzer_version,decision_reason=EXCLUDED.decision_reason,
+				evidence=EXCLUDED.evidence,updated_at=now()
+			WHERE marker_certifications.locked=FALSE AND marker_certifications.status NOT IN ('HUMAN_CERTIFIED','MANUAL')`
+	default:
+		return fmt.Errorf("store marker certification: unsupported entity type %q", job.EntityType)
+	}
+	if _, err := repository.database.Exec(ctx, query, job.EntityID, evidence.Kind, certification.Status,
+		evidence.StartMillis, evidence.EndMillis, publishedStart, publishedEnd,
+		evidence.ExistenceConfidence, evidence.BoundaryConfidence, job.SourceFingerprint, markerAnalyzerVersion(job), certification.Reason, payload); err != nil {
+		return fmt.Errorf("store marker certification: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) UpdateMarkerAnalysisProgress(ctx context.Context, job application.MarkerAnalysisJob, progress application.MarkerAnalysisProgress) error {
+	_, err := repository.database.Exec(ctx, `
+		UPDATE marker_analysis_jobs
+		SET status=$3,stage=$4,progress_percent=$5,current_message=$6,safe_error=NULLIF($7,''),updated_at=now()
+		WHERE id=$1 AND run_id=$2 AND status IN ('RUNNING','FAILED')`,
+		job.ID, job.RunID, progress.Status, progress.Stage, progress.ProgressPercent, progress.Message, progress.SafeError)
+	if err != nil {
+		return fmt.Errorf("update marker analysis progress: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) CompleteMarkerAnalysis(ctx context.Context, job application.MarkerAnalysisJob) error {
+	_, err := repository.database.Exec(ctx, `UPDATE marker_analysis_jobs SET status='COMPLETED',stage='COMPLETED',progress_percent=100,completed_at=now(),safe_error=NULL,updated_at=now() WHERE id=$1 AND run_id=$2 AND status='RUNNING'`, job.ID, job.RunID)
+	if err != nil {
+		return fmt.Errorf("complete marker analysis: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) FailMarkerAnalysis(ctx context.Context, job application.MarkerAnalysisJob, _ error) error {
+	_, err := repository.database.Exec(ctx, `UPDATE marker_analysis_jobs SET status='FAILED',stage='FAILED',safe_error='ANALYSIS_FAILED',next_attempt_at=now()+CASE WHEN attempts>=3 THEN interval '2 hours' ELSE interval '15 minutes' END,completed_at=now(),updated_at=now() WHERE id=$1 AND run_id=$2 AND status='RUNNING'`, job.ID, job.RunID)
+	if err != nil {
+		return fmt.Errorf("fail marker analysis: %w", err)
+	}
+	return nil
+}
+
+func (repository Repository) ListLegacyMarkerEvidence(ctx context.Context, job application.MarkerAnalysisJob) ([]domain.SegmentEvidence, error) {
+	if job.EntityType != "EPISODE" {
+		return nil, nil
+	}
+	rows, err := repository.database.Query(ctx, `
+		SELECT kind,algorithm_version,scope,start_seconds,end_seconds,
+			audio_score,COALESCE(visual_score,0),COALESCE(scene_score,0),COALESCE(text_score,0),
+			coverage_score,position_score,confidence,support_count,compared_count,class
+		FROM episode_detection_evidence
+		WHERE episode_id=$1 AND scope='SEASON_CONSENSUS' AND algorithm_version LIKE 'intro-v4-%'
+		ORDER BY created_at DESC`, job.EntityID)
+	if err != nil {
+		return nil, fmt.Errorf("list legacy marker evidence: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.SegmentEvidence, 0, 3)
+	for rows.Next() {
+		var item domain.SegmentEvidence
+		item.EpisodeID = job.EntityID
+		if err := rows.Scan(&item.Kind, &item.AlgorithmVersion, &item.Scope, &item.StartSeconds, &item.EndSeconds,
+			&item.AudioScore, &item.VisualScore, &item.SceneScore, &item.TextScore,
+			&item.CoverageScore, &item.PositionScore, &item.Confidence, &item.SupportCount, &item.ComparedCount, &item.Class); err != nil {
+			return nil, fmt.Errorf("scan legacy marker evidence: %w", err)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func sourceIdentityFingerprint(sourceURL string) string {
+	sum := sha256.Sum256([]byte(sourceURL))
+	return fmt.Sprintf("sha256:%x", sum[:])
+}
+
+func markerAnalyzerVersion(job application.MarkerAnalysisJob) string {
+	if job.AnalyzerVersion != "" {
+		return job.AnalyzerVersion
+	}
+	return "credits-v5"
+}
+
+func publishedMarkerBounds(evidence domain.MarkerCertificationEvidence, certification domain.MarkerCertification) (int64, int64) {
+	if !certification.PlaybackEligible() {
+		return 0, 0
+	}
+	const safetyOffsetMillis int64 = 600
+	start := evidence.StartMillis
+	if evidence.Kind != domain.DetectionIntro {
+		start += safetyOffsetMillis
+	}
+	end := evidence.EndMillis
+	if evidence.Kind == domain.DetectionIntro && end > 0 && end <= start {
+		return 0, 0
+	}
+	return start, end
+}
+
 func (repository Repository) QueueIntroDetection(ctx context.Context, seasonID string) error {
-	_, err := repository.database.Exec(ctx, `INSERT INTO intro_detection_jobs(season_id,status,next_attempt_at,requested_at) VALUES($1,'PENDING',now(),now()) ON CONFLICT(season_id) DO UPDATE SET status='PENDING',next_attempt_at=now(),requested_at=now(),completed_at=NULL,last_error=NULL`, seasonID)
+	_, err := repository.database.Exec(ctx, `INSERT INTO intro_detection_jobs(season_id,status,stage,progress_percent,next_attempt_at,requested_at,updated_at) VALUES($1,'PENDING','QUEUED',0,now(),now(),now()) ON CONFLICT(season_id) DO UPDATE SET run_id=gen_random_uuid(),status='PENDING',stage='QUEUED',progress_percent=0,episodes_total=0,episodes_completed=0,eligible_episode_count=0,current_episode_id=NULL,windows_total=0,windows_completed=0,next_attempt_at=now(),requested_at=now(),completed_at=NULL,last_error=NULL,result_code=NULL,result_message=NULL,updated_at=now() WHERE intro_detection_jobs.status <> 'RUNNING'`, seasonID)
 	if err != nil {
 		return fmt.Errorf("queue intro detection: %w", err)
 	}
-	_, err = repository.database.Exec(ctx, `UPDATE episodes SET intro_detection_status='PENDING' WHERE season_id=$1 AND intro_detection_method<>'MANUAL'`, seasonID)
+	_, err = repository.database.Exec(ctx, `UPDATE episodes SET intro_detection_status=CASE WHEN intro_detection_method<>'MANUAL' THEN 'PENDING' ELSE intro_detection_status END,credits_detection_status=CASE WHEN credits_detection_method<>'MANUAL' THEN 'PENDING' ELSE credits_detection_status END WHERE season_id=$1`, seasonID)
 	return err
 }
 
@@ -513,14 +902,14 @@ func (repository Repository) ClaimIntroDetectionJob(ctx context.Context) (applic
 	}
 	defer tx.Rollback(ctx)
 	var job application.IntroDetectionJob
-	err = tx.QueryRow(ctx, `SELECT season_id::text FROM intro_detection_jobs WHERE status IN ('PENDING','FAILED') AND next_attempt_at<=now() ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&job.SeasonID)
+	err = tx.QueryRow(ctx, `SELECT season_id::text,run_id::text FROM intro_detection_jobs WHERE status IN ('PENDING','FAILED') AND next_attempt_at<=now() ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(&job.SeasonID, &job.RunID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.IntroDetectionJob{}, application.ErrNoIntroDetectionJob
 	}
 	if err != nil {
 		return application.IntroDetectionJob{}, fmt.Errorf("claim intro detection: %w", err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE intro_detection_jobs SET status='RUNNING',started_at=now(),attempts=attempts+1 WHERE season_id=$1`, job.SeasonID); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE intro_detection_jobs SET status='RUNNING',stage='PROBING_SOURCES',progress_percent=5,started_at=now(),attempts=attempts+1,updated_at=now() WHERE season_id=$1`, job.SeasonID); err != nil {
 		return application.IntroDetectionJob{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -546,38 +935,104 @@ func (repository Repository) ClaimIntroDetectionJob(ctx context.Context) (applic
 	return job, rows.Err()
 }
 
-func (repository Repository) CompleteIntroDetection(ctx context.Context, seasonID string, detections []domain.IntroDetection, autoApplyConfidence float64) error {
+func (repository Repository) UpdateIntroDetectionProgress(ctx context.Context, seasonID string, progress application.IntroDetectionProgress) error {
+	_, err := repository.database.Exec(ctx, `UPDATE intro_detection_jobs SET status=$2,stage=$3,progress_percent=$4,episodes_total=$5,episodes_completed=$6,eligible_episode_count=$7,current_episode_id=NULLIF($8,'')::uuid,windows_total=$9,windows_completed=$10,result_code=NULLIF($11,''),result_message=NULLIF($12,''),updated_at=now() WHERE season_id=$1`, seasonID, progress.Status, progress.Stage, progress.ProgressPercent, progress.EpisodesTotal, progress.EpisodesCompleted, progress.EligibleEpisodeCount, progress.CurrentEpisodeID, progress.WindowsTotal, progress.WindowsCompleted, progress.ResultCode, progress.ResultMessage)
+	return err
+}
+
+func (repository Repository) GetIntroDetectionProgress(ctx context.Context, seasonID string) (application.IntroDetectionProgress, error) {
+	var progress application.IntroDetectionProgress
+	err := repository.database.QueryRow(ctx, `SELECT status,stage,progress_percent,episodes_total,episodes_completed,eligible_episode_count,run_id::text,COALESCE(current_episode_id::text,''),windows_total,windows_completed,COALESCE(result_code,''),COALESCE(result_message,''),updated_at FROM intro_detection_jobs WHERE season_id=$1`, seasonID).Scan(&progress.Status, &progress.Stage, &progress.ProgressPercent, &progress.EpisodesTotal, &progress.EpisodesCompleted, &progress.EligibleEpisodeCount, &progress.RunID, &progress.CurrentEpisodeID, &progress.WindowsTotal, &progress.WindowsCompleted, &progress.ResultCode, &progress.ResultMessage, &progress.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return application.IntroDetectionProgress{Status: "IDLE", Stage: "IDLE"}, nil
+	}
+	return progress, err
+}
+
+func (repository Repository) CompleteSeasonDetection(ctx context.Context, seasonID string, result domain.SeasonDetectionResult) error {
 	tx, err := repository.database.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `UPDATE episodes SET intro_detection_status='NOT_FOUND',intro_detection_confidence=NULL,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL,intro_detected_at=now() WHERE season_id=$1 AND intro_detection_method<>'MANUAL'`, seasonID); err != nil {
+	if _, err = tx.Exec(ctx, `DELETE FROM episode_detection_evidence WHERE episode_id IN (SELECT id FROM episodes WHERE season_id=$1) AND (algorithm_version IN ('intro-v3-foundation','intro-v3-segment-map') OR algorithm_version LIKE 'intro-v4-%')`, seasonID); err != nil {
+		return fmt.Errorf("clear previous detection evidence: %w", err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE episodes SET intro_start_seconds=CASE WHEN intro_detection_method='AUTOMATIC' THEN 0 ELSE intro_start_seconds END,intro_end_seconds=CASE WHEN intro_detection_method='AUTOMATIC' THEN 0 ELSE intro_end_seconds END,intro_detection_status='NOT_FOUND',intro_detection_confidence=NULL,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL,intro_detected_at=now(),intro_algorithm_version='intro-v3-foundation' WHERE season_id=$1 AND intro_detection_method<>'MANUAL'`, seasonID); err != nil {
 		return err
 	}
-	for _, detection := range detections {
-		if detection.IsCredits {
-			// Set credits for ending
-			_, err = tx.Exec(ctx, `UPDATE episodes SET credits_start_seconds=$2 WHERE id=$1`, detection.EpisodeID, detection.StartSeconds)
-		} else if detection.Confidence >= autoApplyConfidence {
-			_, err = tx.Exec(ctx, `UPDATE episodes SET intro_start_seconds=$2,intro_end_seconds=$3,intro_detection_method='AUTOMATIC',intro_detection_status='DETECTED',intro_detection_confidence=$4,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL,intro_detected_at=now() WHERE id=$1 AND intro_detection_method<>'MANUAL'`, detection.EpisodeID, detection.StartSeconds, detection.EndSeconds, detection.Confidence)
-		} else {
-			_, err = tx.Exec(ctx, `UPDATE episodes SET intro_detection_status='REVIEW',intro_detection_confidence=$4,intro_suggested_start_seconds=$2,intro_suggested_end_seconds=$3,intro_detected_at=now() WHERE id=$1 AND intro_detection_method<>'MANUAL'`, detection.EpisodeID, detection.StartSeconds, detection.EndSeconds, detection.Confidence)
+	if _, err = tx.Exec(ctx, `UPDATE episodes SET credits_start_seconds=CASE WHEN credits_detection_method='AUTOMATIC' THEN NULL ELSE credits_start_seconds END,credits_detection_status='NOT_FOUND',credits_detection_confidence=NULL,credits_suggested_start_seconds=NULL,credits_detected_at=now(),credits_algorithm_version='intro-v3-foundation' WHERE season_id=$1 AND credits_detection_method<>'MANUAL'`, seasonID); err != nil {
+		return err
+	}
+	for _, evidence := range result.Evidence {
+		scope := evidence.Scope
+		if scope == "" {
+			scope = domain.DetectionScopeSeasonConsensus
+		}
+		explanation, marshalErr := json.Marshal(evidence.Explanation)
+		if marshalErr != nil {
+			return fmt.Errorf("encode detection evidence: %w", marshalErr)
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO episode_detection_evidence(episode_id,kind,algorithm_version,scope,start_seconds,end_seconds,raw_start_seconds,raw_end_seconds,audio_score,visual_score,scene_score,text_score,coverage_score,position_score,confidence,support_count,compared_count,class,explanation) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,0),NULLIF($8,0),$9,NULLIF($10,0),NULLIF($11,0),NULLIF($12,0),$13,$14,$15,GREATEST($16,1),GREATEST($17,1),$18,$19) ON CONFLICT(episode_id,kind,algorithm_version) DO UPDATE SET scope=EXCLUDED.scope,start_seconds=EXCLUDED.start_seconds,end_seconds=EXCLUDED.end_seconds,raw_start_seconds=EXCLUDED.raw_start_seconds,raw_end_seconds=EXCLUDED.raw_end_seconds,audio_score=EXCLUDED.audio_score,visual_score=EXCLUDED.visual_score,scene_score=EXCLUDED.scene_score,text_score=EXCLUDED.text_score,coverage_score=EXCLUDED.coverage_score,position_score=EXCLUDED.position_score,confidence=EXCLUDED.confidence,support_count=EXCLUDED.support_count,compared_count=EXCLUDED.compared_count,class=EXCLUDED.class,explanation=EXCLUDED.explanation,created_at=now()`, evidence.EpisodeID, evidence.Kind, evidence.AlgorithmVersion, scope, evidence.StartSeconds, evidence.EndSeconds, evidence.RawStartSeconds, evidence.RawEndSeconds, evidence.AudioScore, evidence.VisualScore, evidence.SceneScore, evidence.TextScore, evidence.CoverageScore, evidence.PositionScore, evidence.Confidence, evidence.SupportCount, evidence.ComparedCount, evidence.Class, explanation); err != nil {
+			return fmt.Errorf("save detection evidence: %w", err)
+		}
+		decision := domain.DecideDetection(evidence, result.EligibleEpisodes)
+		if strings.HasPrefix(evidence.AlgorithmVersion, "intro-v4-") {
+			decision = domain.DecideCandidate(domain.DetectionCandidate{
+				EpisodeID: evidence.EpisodeID, Kind: evidence.Kind, Scope: evidence.Scope,
+				StartSeconds: evidence.StartSeconds, EndSeconds: evidence.EndSeconds,
+				AudioScore: evidence.AudioScore, VisualScore: evidence.VisualScore,
+				CoverageScore: evidence.CoverageScore, PositionScore: evidence.PositionScore,
+				Confidence: evidence.Confidence, SupportCount: evidence.SupportCount, ComparedCount: evidence.ComparedCount,
+			}, domain.CandidateDecisionPolicy{AutoApplyEnabled: result.AutoApplyEnabled, RequireVisual: true})
+		}
+		if !result.AutoApplyEnabled && decision == domain.DecisionAutoApply {
+			decision = domain.DecisionReview
+		}
+		switch evidence.Kind {
+		case domain.DetectionCredits:
+			switch decision {
+			case domain.DecisionAutoApply:
+				_, err = tx.Exec(ctx, `UPDATE episodes SET credits_start_seconds=$2,credits_detection_method='AUTOMATIC',credits_detection_status='DETECTED',credits_detection_confidence=$3,credits_suggested_start_seconds=NULL,credits_detected_at=now(),credits_algorithm_version=$4 WHERE id=$1 AND credits_detection_method<>'MANUAL'`, evidence.EpisodeID, evidence.StartSeconds, evidence.Confidence, evidence.AlgorithmVersion)
+			case domain.DecisionReview:
+				_, err = tx.Exec(ctx, `UPDATE episodes SET credits_detection_status='REVIEW',credits_detection_confidence=$3,credits_suggested_start_seconds=$2,credits_detected_at=now(),credits_algorithm_version=$4 WHERE id=$1 AND credits_detection_method<>'MANUAL'`, evidence.EpisodeID, evidence.StartSeconds, evidence.Confidence, evidence.AlgorithmVersion)
+			}
+		case domain.DetectionIntro:
+			switch decision {
+			case domain.DecisionAutoApply:
+				_, err = tx.Exec(ctx, `UPDATE episodes SET intro_start_seconds=$2,intro_end_seconds=$3,intro_detection_method='AUTOMATIC',intro_detection_status='DETECTED',intro_detection_confidence=$4,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL,intro_detected_at=now(),intro_algorithm_version=$5 WHERE id=$1 AND intro_detection_method<>'MANUAL'`, evidence.EpisodeID, evidence.StartSeconds, evidence.EndSeconds, evidence.Confidence, evidence.AlgorithmVersion)
+			case domain.DecisionReview:
+				_, err = tx.Exec(ctx, `UPDATE episodes SET intro_detection_status='REVIEW',intro_detection_confidence=$4,intro_suggested_start_seconds=$2,intro_suggested_end_seconds=$3,intro_detected_at=now(),intro_algorithm_version=$5 WHERE id=$1 AND intro_detection_method<>'MANUAL'`, evidence.EpisodeID, evidence.StartSeconds, evidence.EndSeconds, evidence.Confidence, evidence.AlgorithmVersion)
+			}
+		case domain.DetectionPostCredits:
+			// Post-credit evidence is retained for review but never changes the
+			// existing player marker until the product has a dedicated action.
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if _, err = tx.Exec(ctx, `UPDATE intro_detection_jobs SET status='COMPLETED',completed_at=now(),last_error=NULL WHERE season_id=$1`, seasonID); err != nil {
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO marker_analysis_jobs(episode_id,status,stage,progress_percent,run_id,requested_at,next_attempt_at,updated_at)
+		SELECT id,'PENDING','QUEUED',0,gen_random_uuid(),now(),now(),now()
+		FROM episodes WHERE season_id=$1 AND archived_at IS NULL
+		ON CONFLICT(episode_id) WHERE episode_id IS NOT NULL DO UPDATE SET
+			run_id=gen_random_uuid(),status='PENDING',stage='QUEUED',progress_percent=0,
+			source_fingerprint='',current_message='',safe_error=NULL,attempts=0,
+			requested_at=now(),next_attempt_at=now(),started_at=NULL,completed_at=NULL,updated_at=now()
+		WHERE marker_analysis_jobs.status <> 'RUNNING'`, seasonID); err != nil {
+		return fmt.Errorf("queue V5 marker analysis: %w", err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE intro_detection_jobs SET status='COMPLETED',stage='COMPLETED',progress_percent=100,completed_at=now(),last_error=NULL,updated_at=now() WHERE season_id=$1`, seasonID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
 func (repository Repository) FailIntroDetection(ctx context.Context, seasonID string, _ error) error {
-	_, err := repository.database.Exec(ctx, `UPDATE intro_detection_jobs SET status='FAILED',next_attempt_at=now()+CASE WHEN attempts>=3 THEN interval '2 hours' ELSE interval '15 minutes' END,last_error='intro analysis failed' WHERE season_id=$1`, seasonID)
+	_, err := repository.database.Exec(ctx, `UPDATE intro_detection_jobs SET status='FAILED',stage='FAILED',next_attempt_at=now()+CASE WHEN attempts>=3 THEN interval '2 hours' ELSE interval '15 minutes' END,last_error='intro analysis failed',result_code='FAILED',result_message='No se pudo completar el análisis.',updated_at=now() WHERE season_id=$1`, seasonID)
 	if err == nil {
-		_, err = repository.database.Exec(ctx, `UPDATE episodes SET intro_detection_status='FAILED' WHERE season_id=$1 AND intro_detection_method<>'MANUAL'`, seasonID)
+		_, err = repository.database.Exec(ctx, `UPDATE episodes SET intro_detection_status=CASE WHEN intro_detection_method<>'MANUAL' THEN 'FAILED' ELSE intro_detection_status END,credits_detection_status=CASE WHEN credits_detection_method<>'MANUAL' THEN 'FAILED' ELSE credits_detection_status END WHERE season_id=$1`, seasonID)
 	}
 	return err
 }
@@ -693,7 +1148,7 @@ func (repository Repository) ReplacePlaybackSource(ctx context.Context, entityTy
 		}
 	}
 	if entityType == "EPISODE" {
-		if _, err := tx.Exec(ctx, `UPDATE episodes SET intro_start_seconds=CASE WHEN intro_detection_method='MANUAL' THEN intro_start_seconds ELSE 0 END,intro_end_seconds=CASE WHEN intro_detection_method='MANUAL' THEN intro_end_seconds ELSE 0 END,intro_detection_status=CASE WHEN intro_detection_method='MANUAL' THEN intro_detection_status ELSE 'PENDING' END,intro_detection_confidence=NULL,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL WHERE id=$1`, entityID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE episodes SET intro_start_seconds=CASE WHEN intro_detection_method='MANUAL' THEN intro_start_seconds ELSE 0 END,intro_end_seconds=CASE WHEN intro_detection_method='MANUAL' THEN intro_end_seconds ELSE 0 END,intro_detection_status=CASE WHEN intro_detection_method='MANUAL' THEN intro_detection_status ELSE 'PENDING' END,intro_detection_confidence=NULL,intro_suggested_start_seconds=NULL,intro_suggested_end_seconds=NULL,credits_start_seconds=CASE WHEN credits_detection_method='MANUAL' THEN credits_start_seconds ELSE 0 END,credits_detection_status=CASE WHEN credits_detection_method='MANUAL' THEN credits_detection_status ELSE 'PENDING' END,credits_detection_confidence=NULL,credits_suggested_start_seconds=NULL WHERE id=$1`, entityID); err != nil {
 			return fmt.Errorf("reset episode intro detection: %w", err)
 		}
 	}

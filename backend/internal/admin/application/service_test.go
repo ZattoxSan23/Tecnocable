@@ -121,6 +121,21 @@ func TestValidateMovieSourceRecordsValidResult(t *testing.T) {
 	}
 }
 
+func TestValidateMovieSourceQueuesAutomaticMarkerAnalysis(t *testing.T) {
+	repository := &repositorySpy{source: PlaybackSource{ID: "source-1", URL: "https://vod.example/movie.mp4", Type: "MP4", Enabled: true}}
+	service := NewService(repository, metadataStub{}).WithSourceValidator(sourceValidatorStub{result: SourceValidation{Status: "VALID"}})
+
+	if _, err := service.ValidateSource(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedMarkerAnalyses) != 1 {
+		t.Fatalf("queued marker analyses=%v, want exactly one", repository.queuedMarkerAnalyses)
+	}
+	if got := repository.queuedMarkerAnalyses[0]; got.entityType != "MOVIE" || got.entityID != "movie-1" {
+		t.Fatalf("queued marker analysis=%#v, want MOVIE/movie-1", got)
+	}
+}
+
 func TestValidateEpisodeSourceWithMetadataImageQueuesOnlyScrubPreview(t *testing.T) {
 	repository := &repositorySpy{
 		source:         PlaybackSource{ID: "source-1", URL: "https://vod.example/episode.mp4", Type: "MP4", Enabled: true},
@@ -148,6 +163,51 @@ func TestInvalidSourceDoesNotQueueMediaProcessing(t *testing.T) {
 	}
 	if len(repository.queuedProcessing) != 0 {
 		t.Fatalf("invalid source queued processing=%v", repository.queuedProcessing)
+	}
+}
+
+func TestGetMarkerAnalysisProgressReturnsLiveSafeState(t *testing.T) {
+	repository := &repositorySpy{markerProgress: MarkerAnalysisProgress{
+		Status:          "RUNNING",
+		Stage:           "EXTRACTING_FEATURES",
+		ProgressPercent: 32,
+		Message:         "Extrayendo señales de audio e imagen.",
+	}}
+	service := NewService(repository, metadataStub{})
+
+	progress, err := service.GetMarkerAnalysisProgress(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil || !progress.Active() || progress.ProgressPercent != 32 || progress.Stage != "EXTRACTING_FEATURES" {
+		t.Fatalf("GetMarkerAnalysisProgress()=%#v,%v", progress, err)
+	}
+	if _, err := service.GetMarkerAnalysisProgress(context.Background(), Actor{Role: domain.RoleSupport}, "MOVIE", "movie-1"); err != ErrForbidden {
+		t.Fatalf("support progress error=%v, want forbidden", err)
+	}
+}
+
+func TestListMarkerCertificationsReturnsAuditEvidence(t *testing.T) {
+	repository := &repositorySpy{markerCertifications: []MarkerCertificationAudit{{
+		Kind: domain.DetectionCredits, Status: domain.CertificationAutoReview,
+		PredictedStartMillis: 2_843_438, ExistenceConfidence: .9996, BoundaryConfidence: .994,
+		Reason: "BOUNDARY_CONFIDENCE",
+	}}}
+	service := NewService(repository, metadataStub{})
+
+	items, err := service.ListMarkerCertifications(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1")
+	if err != nil || len(items) != 1 || items[0].Kind != domain.DetectionCredits || items[0].Status != domain.CertificationAutoReview {
+		t.Fatalf("ListMarkerCertifications()=%#v,%v", items, err)
+	}
+	if _, err := service.ListMarkerCertifications(context.Background(), Actor{Role: domain.RoleSupport}, "MOVIE", "movie-1"); err != ErrForbidden {
+		t.Fatalf("support certifications error=%v, want forbidden", err)
+	}
+}
+
+func TestReviewMarkerCertificationConfirmsAndLocksIt(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+
+	err := service.ReviewMarkerCertification(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "EPISODE", "episode-1", MarkerCertificationReviewCommand{Kind: domain.DetectionCredits, Action: MarkerReviewConfirm})
+	if err != nil || repository.markerReview.ActorID != "admin-1" || repository.markerReview.Command.Action != MarkerReviewConfirm {
+		t.Fatalf("ReviewMarkerCertification() review=%#v err=%v", repository.markerReview, err)
 	}
 }
 
@@ -184,6 +244,18 @@ func TestRetryMediaProcessingPreservesExistingMovieArtwork(t *testing.T) {
 	}
 	if !result.ArtworkPreserved || len(result.QueuedJobTypes) != 1 || result.QueuedJobTypes[0] != ProcessingJobScrubPreview {
 		t.Fatalf("retry result=%#v", result)
+	}
+}
+
+func TestRetryMediaProcessingQueuesMarkerReanalysis(t *testing.T) {
+	repository := &repositorySpy{sourceStatus: "VALID"}
+	service := NewService(repository, metadataStub{})
+
+	if _, err := service.RetryMediaProcessing(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "MOVIE", "movie-1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.queuedMarkerAnalyses) != 1 {
+		t.Fatalf("queued marker analyses=%v, want exactly one", repository.queuedMarkerAnalyses)
 	}
 }
 
@@ -420,28 +492,32 @@ func TestContentManagerQueuesSeasonIntroDetection(t *testing.T) {
 }
 
 type repositorySpy struct {
-	movies            []Movie
-	categories        []Category
-	channels          []Channel
-	audits            []AuditEntry
-	series            []Series
-	seasons           []Season
-	episodes          []Episode
-	source            PlaybackSource
-	sourceStatus      string
-	validation        SourceValidation
-	replacedSource    PlaybackSource
-	artworkURL        string
-	archivedID        string
-	deletedID         string
-	deletedType       string
-	seriesPlayable    bool
-	preview           PreviewThumbnails
-	previewSaved      chan PreviewThumbnails
-	queuedIntroSeason string
-	queuedProcessing  []string
-	processingJobs    []MediaProcessingJob
-	artworkPresent    bool
+	movies               []Movie
+	categories           []Category
+	channels             []Channel
+	audits               []AuditEntry
+	series               []Series
+	seasons              []Season
+	episodes             []Episode
+	source               PlaybackSource
+	sourceStatus         string
+	validation           SourceValidation
+	replacedSource       PlaybackSource
+	artworkURL           string
+	archivedID           string
+	deletedID            string
+	deletedType          string
+	seriesPlayable       bool
+	preview              PreviewThumbnails
+	previewSaved         chan PreviewThumbnails
+	queuedIntroSeason    string
+	queuedMarkerAnalyses []markerAnalysisQueue
+	markerProgress       MarkerAnalysisProgress
+	markerCertifications []MarkerCertificationAudit
+	markerReview         MarkerCertificationReview
+	queuedProcessing     []string
+	processingJobs       []MediaProcessingJob
+	artworkPresent       bool
 }
 
 func (spy *repositorySpy) QueueIntroDetection(_ context.Context, seasonID string) error {
@@ -451,6 +527,30 @@ func (spy *repositorySpy) QueueIntroDetection(_ context.Context, seasonID string
 func (spy *repositorySpy) QueueIntroDetectionForEpisode(_ context.Context, episodeID string) error {
 	spy.queuedIntroSeason = episodeID
 	return nil
+}
+
+type markerAnalysisQueue struct {
+	entityType string
+	entityID   string
+}
+
+func (spy *repositorySpy) QueueMarkerAnalysis(_ context.Context, entityType, entityID string) error {
+	spy.queuedMarkerAnalyses = append(spy.queuedMarkerAnalyses, markerAnalysisQueue{entityType: entityType, entityID: entityID})
+	return nil
+}
+
+func (spy *repositorySpy) GetMarkerAnalysisProgress(context.Context, string, string) (MarkerAnalysisProgress, error) {
+	return spy.markerProgress, nil
+}
+func (spy *repositorySpy) ListMarkerCertifications(context.Context, string, string) ([]MarkerCertificationAudit, error) {
+	return spy.markerCertifications, nil
+}
+func (spy *repositorySpy) ReviewMarkerCertification(_ context.Context, _ string, _ string, review MarkerCertificationReview) error {
+	spy.markerReview = review
+	return nil
+}
+func (spy *repositorySpy) GetIntroDetectionProgress(context.Context, string) (IntroDetectionProgress, error) {
+	return IntroDetectionProgress{Status: "IDLE", Stage: "IDLE"}, nil
 }
 
 func (spy *repositorySpy) QueueMediaProcessing(_ context.Context, _, _ string, jobTypes ...string) error {

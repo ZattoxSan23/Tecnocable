@@ -120,3 +120,49 @@ func TestEpisodeWithoutCreditsReturnsNullTimestamp(t *testing.T) {
 		t.Fatalf("unconfigured credits must be null: %s", body)
 	}
 }
+
+func TestEpisodePayloadHidesUnconfirmedDetectionSegments(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{episode: domain.Episode{
+		ID:                  "episode-1",
+		Title:               "Piloto",
+		IntroStartSeconds:   300,
+		IntroEndSeconds:     360,
+		CreditsStartSeconds: 528,
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
+	request.SetPathValue("episode_id", "episode-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+
+	handler.GetEpisode(response, request)
+
+	body := response.Body.String()
+	if strings.Contains(body, `"intro_start_seconds":300`) || strings.Contains(body, `"intro_end_seconds":360`) || !strings.Contains(body, `"credits_start_seconds":null`) {
+		t.Fatalf("unconfirmed detector data must never reach the player: %s", body)
+	}
+}
+
+func TestEpisodePayloadExposesVerifiedManualAndAutomaticSegments(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{episode: domain.Episode{
+		ID:                     "episode-1",
+		Title:                  "Piloto",
+		IntroStartSeconds:      300,
+		IntroEndSeconds:        360,
+		IntroDetectionMethod:   "AUTOMATIC",
+		IntroDetectionStatus:   "DETECTED",
+		CreditsStartSeconds:    528,
+		CreditsDetectionMethod: "MANUAL",
+		CreditsDetectionStatus: "CONFIRMED",
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
+	request.SetPathValue("episode_id", "episode-1")
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+
+	handler.GetEpisode(response, request)
+
+	body := response.Body.String()
+	if !strings.Contains(body, `"intro_start_seconds":300`) || !strings.Contains(body, `"intro_end_seconds":360`) || !strings.Contains(body, `"credits_start_seconds":528`) {
+		t.Fatalf("verified detector data must reach the player: %s", body)
+	}
+}

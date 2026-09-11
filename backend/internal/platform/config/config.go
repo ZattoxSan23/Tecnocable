@@ -76,6 +76,13 @@ type Config struct {
 	IntroDetectionMaximumBitDifference int
 	IntroDetectionCoveragePercent      int
 	IntroDetectionConfidencePercent    int
+	IntroScanStrideSeconds             int
+	IntroDenseOpeningSeconds           int
+	IntroDenseEndingSeconds            int
+	IntroSampleSeconds                 int
+	IntroMaximumWindowsPerEpisode      int
+	IntroV3AutoApplyEnabled            bool
+	IntroV4AutoApplyEnabled            bool
 }
 
 func Load() (Config, error) {
@@ -111,6 +118,8 @@ func Load() (Config, error) {
 		DeviceAuthEnabled:              boolFromEnv("DEVICE_AUTH_ENABLED", true),
 		DeviceAuthVerificationURL:      envOrDefaultPreserveCase("DEVICE_AUTH_VERIFICATION_URL", "http://localhost:8088/activate"),
 		IntroDetectionWorkerEnabled:    boolFromEnv("INTRO_DETECTION_WORKER_ENABLED", true),
+		IntroV3AutoApplyEnabled:        boolFromEnv("INTRO_DETECTION_V3_AUTO_APPLY_ENABLED", false),
+		IntroV4AutoApplyEnabled:        boolFromEnv("INTRO_DETECTION_V4_AUTO_APPLY_ENABLED", false),
 	}
 
 	var err error
@@ -165,32 +174,50 @@ func Load() (Config, error) {
 	if cfg.DeviceAuthPollInterval, err = durationFromEnv("DEVICE_AUTH_POLL_INTERVAL", 3*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionWorkerTick, err = durationFromEnv("INTRO_DETECTION_WORKER_TICK", time.Minute); err != nil {
+	if cfg.IntroDetectionWorkerTick, err = durationFromEnv("INTRO_DETECTION_WORKER_TICK", 5*time.Second); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionTimeout, err = durationFromEnv("INTRO_DETECTION_TIMEOUT", 3*time.Minute); err != nil {
+	if cfg.IntroDetectionTimeout, err = durationFromEnv("INTRO_DETECTION_TIMEOUT", 20*time.Minute); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionAnalysisSeconds, err = positiveIntFromEnv("INTRO_DETECTION_ANALYSIS_SECONDS", 600); err != nil {
+	if cfg.IntroDetectionAnalysisSeconds, err = positiveIntFromEnv("INTRO_DETECTION_ANALYSIS_SECONDS", 7200); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionMinimumSeconds, err = positiveIntFromEnv("INTRO_DETECTION_MIN_SECONDS", 20); err != nil {
+	if cfg.IntroDetectionMinimumSeconds, err = positiveIntFromEnv("INTRO_DETECTION_MIN_SECONDS", 8); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionMaximumSeconds, err = positiveIntFromEnv("INTRO_DETECTION_MAX_SECONDS", 180); err != nil {
+	if cfg.IntroDetectionMaximumSeconds, err = positiveIntFromEnv("INTRO_DETECTION_MAX_SECONDS", 600); err != nil {
 		return Config{}, err
 	}
 	if cfg.IntroDetectionMaximumBitDifference, err = positiveIntFromEnv("INTRO_DETECTION_MAX_BIT_DIFFERENCE", 10); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionCoveragePercent, err = percentageFromEnv("INTRO_DETECTION_COVERAGE_PERCENT", 66); err != nil {
+	if cfg.IntroDetectionCoveragePercent, err = percentageFromEnv("INTRO_DETECTION_COVERAGE_PERCENT", 75); err != nil {
 		return Config{}, err
 	}
-	if cfg.IntroDetectionConfidencePercent, err = percentageFromEnv("INTRO_DETECTION_CONFIDENCE_PERCENT", 90); err != nil {
+	if cfg.IntroDetectionConfidencePercent, err = percentageFromEnv("INTRO_DETECTION_CONFIDENCE_PERCENT", 99); err != nil {
+		return Config{}, err
+	}
+	if cfg.IntroScanStrideSeconds, err = positiveIntFromEnv("INTRO_SCAN_STRIDE_SECONDS", 45); err != nil {
+		return Config{}, err
+	}
+	if cfg.IntroDenseOpeningSeconds, err = positiveIntFromEnv("INTRO_DENSE_OPENING_SECONDS", 720); err != nil {
+		return Config{}, err
+	}
+	if cfg.IntroDenseEndingSeconds, err = positiveIntFromEnv("INTRO_DENSE_ENDING_SECONDS", 720); err != nil {
+		return Config{}, err
+	}
+	if cfg.IntroSampleSeconds, err = positiveIntFromEnv("INTRO_SAMPLE_SECONDS", 24); err != nil {
+		return Config{}, err
+	}
+	if cfg.IntroMaximumWindowsPerEpisode, err = positiveIntFromEnv("INTRO_MAX_WINDOWS_PER_EPISODE", 160); err != nil {
 		return Config{}, err
 	}
 	if cfg.IntroDetectionMaximumSeconds < cfg.IntroDetectionMinimumSeconds || cfg.IntroDetectionAnalysisSeconds < cfg.IntroDetectionMaximumSeconds {
 		return Config{}, errors.New("intro detection durations must satisfy minimum <= maximum <= analysis window")
+	}
+	if cfg.IntroScanStrideSeconds < 10 || cfg.IntroSampleSeconds < 8 || cfg.IntroSampleSeconds > cfg.IntroScanStrideSeconds || cfg.IntroMaximumWindowsPerEpisode < 8 {
+		return Config{}, errors.New("intro segment map configuration is outside safe bounds")
 	}
 	if cfg.DeviceAuthTTL <= cfg.DeviceAuthPollInterval {
 		return Config{}, errors.New("DEVICE_AUTH_TTL must be longer than DEVICE_AUTH_POLL_INTERVAL")
