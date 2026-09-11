@@ -60,8 +60,11 @@ export function MarkerTimelineEditorDialog(props: {
   }, [durationMillis, marker.kind, marker.predictedStartMillis, marker.predictedEndMillis]);
 
   // Open dialog
+  const startHandleRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     dialogRef.current?.showModal();
+    // Initial focus to start handle
+    setTimeout(() => startHandleRef.current?.focus(), 0);
     return () => dialogRef.current?.close();
   }, []);
 
@@ -332,6 +335,7 @@ export function MarkerTimelineEditorDialog(props: {
           ))}
           {/* Start handle */}
           <input
+            ref={startHandleRef}
             type="range"
             className="marker-handle-input"
             min={precisionWindow.start}

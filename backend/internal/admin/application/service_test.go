@@ -738,3 +738,24 @@ func (stub metadataStub) SearchSeries(context.Context, string) ([]MetadataSeries
 func (stub metadataStub) GetSeries(context.Context, string) (MetadataSeries, error) {
 	return stub.series, nil
 }
+
+func TestReviewMarkerCertificationKeepsExactMillis(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	cases := []struct {
+		kind domain.DetectionKind
+		start, end int64
+	}{
+		{domain.DetectionCredits, 2_843_438, 0},
+		{domain.DetectionIntro, 312_438, 324_763},
+	}
+	for _, tc := range cases {
+		err := service.ReviewMarkerCertification(context.Background(), Actor{ID:"admin-1", Role:domain.RoleContentManager}, "EPISODE", "episode-1", MarkerCertificationReviewCommand{
+			Kind: tc.kind, Action: MarkerReviewCorrect, StartMillis: tc.start, EndMillis: tc.end,
+		})
+		got := repository.markerReview.Command
+		if err != nil || got.StartMillis != tc.start || got.EndMillis != tc.end {
+			t.Fatalf("review=%+v err=%v", got, err)
+		}
+	}
+}
