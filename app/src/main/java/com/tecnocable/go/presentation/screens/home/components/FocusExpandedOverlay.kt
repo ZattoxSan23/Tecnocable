@@ -60,9 +60,9 @@ fun FocusExpandedOverlay(
                 overflow = TextOverflow.Ellipsis,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xs)) {
-                ActionLabel(stringResource(R.string.home_card_play), primary = true)
+                ActionLabel(stringResource(if (content is HomeContentItem.Live) R.string.home_card_play_hint else R.string.home_card_details_hint), primary = true)
                 ActionLabel(
-                    stringResource(if (favorite) R.string.home_card_remove_list else R.string.home_card_add_list),
+                    stringResource(if (favorite) R.string.home_card_remove_list else R.string.home_card_list_hint),
                     primary = false,
                 )
             }

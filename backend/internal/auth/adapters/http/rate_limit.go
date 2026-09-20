@@ -16,11 +16,7 @@ type AttemptLimiter interface {
 
 func RateLimit(limiter AttemptLimiter, scope string, limit int, window time.Duration, next nethttp.Handler) nethttp.Handler {
 	return nethttp.HandlerFunc(func(response nethttp.ResponseWriter, request *nethttp.Request) {
-		identity := request.Header.Get("X-Real-IP")
-		if identity == "" {
-			identity, _, _ = net.SplitHostPort(request.RemoteAddr)
-		}
-		identity = strings.TrimSpace(identity)
+		identity := rateLimitIdentity(request)
 		sum := sha256.Sum256([]byte(identity))
 		allowed, err := limiter.Allow(request.Context(), "auth-rate:"+scope+":"+hex.EncodeToString(sum[:]), limit, window)
 		if err != nil {
@@ -34,4 +30,16 @@ func RateLimit(limiter AttemptLimiter, scope string, limit int, window time.Dura
 		}
 		next.ServeHTTP(response, request)
 	})
+}
+
+func rateLimitIdentity(request *nethttp.Request) string {
+	if customerRef := strings.TrimSpace(CustomerRef(request.Context())); customerRef != "" {
+		return "customer:" + customerRef
+	}
+
+	host, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err != nil || strings.TrimSpace(host) == "" {
+		return "remote:unknown"
+	}
+	return "remote:" + strings.TrimSpace(host)
 }

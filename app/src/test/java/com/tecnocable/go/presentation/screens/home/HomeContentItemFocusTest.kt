@@ -14,8 +14,8 @@ class HomeContentItemFocusTest {
                 id = "movie",
                 title = "Interstellar",
                 description = "Viaje espacial",
-                posterUrl = null,
-                backdropUrl = null,
+                posterUrl = "https://cdn.example/poster.jpg",
+                backdropUrl = "https://cdn.example/backdrop.jpg",
                 year = 2014,
                 durationSeconds = 10_140,
                 ageRating = "+12",
@@ -28,6 +28,8 @@ class HomeContentItemFocusTest {
         )
 
         assertTrue(content.hasPlayablePreview)
+        assertEquals("https://cdn.example/poster.jpg", content.posterUrl)
+        assertEquals("https://cdn.example/backdrop.jpg", content.artworkUrl)
         assertEquals(listOf("Ciencia ficción", "Drama", "Aventura"), content.focusGenres)
         assertEquals("2014 · 2 h 49 min", content.secondaryMetadata)
     }

@@ -16,6 +16,11 @@ interface TvRemoteDataSource {
     suspend fun episode(profileId: String, episodeId: String): EpisodeDto = error("episode not implemented")
     suspend fun nextEpisode(profileId: String, episodeId: String): NextEpisodeDto = error("next episode not implemented")
     suspend fun profiles(): List<com.tecnocable.go.data.remote.auth.ProfileDto> = error("profiles not implemented")
+    suspend fun createProfile(parentalGrant: String?, request: CreateProfileDto): com.tecnocable.go.data.remote.auth.ProfileDto = error("profiles not implemented")
+    suspend fun updateProfile(parentalGrant: String?, profileId: String, request: UpdateProfileDto): com.tecnocable.go.data.remote.auth.ProfileDto = error("profiles not implemented")
+    suspend fun setParentalPin(request: SetParentalPinDto): Unit = error("parental PIN not implemented")
+    suspend fun createParentalGrant(pin: String): ParentalGrantDto = error("parental grants not implemented")
+    suspend fun topMovies(profileId: String, limit: Int): List<RankedMovieDto> = error("top movies not implemented")
     suspend fun createPlayback(request: CreatePlaybackDto): PlaybackDto
     suspend fun heartbeat(playbackId: String)
     suspend fun release(playbackId: String)

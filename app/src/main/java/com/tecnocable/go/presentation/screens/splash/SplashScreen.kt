@@ -2,6 +2,11 @@ package com.tecnocable.go.presentation.screens.splash
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -72,15 +77,21 @@ fun SplashScreen() {
         )
         val loadingDescription = stringResource(R.string.loading)
         val indicatorColor = MaterialTheme.colorScheme.primary
+        val rotation = rememberInfiniteTransition(label = "splash-loading").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing)),
+            label = "splash-rotation",
+        )
         Canvas(
             modifier = Modifier
                 .padding(top = TecnocableSpacing.sm)
-                .size(20.dp)
+                .size(28.dp)
                 .semantics { stateDescription = loadingDescription },
         ) {
             drawArc(
                 color = indicatorColor,
-                startAngle = -90f,
+                startAngle = rotation.value - 90f,
                 sweepAngle = 250f,
                 useCenter = false,
                 size = Size(size.width, size.height),

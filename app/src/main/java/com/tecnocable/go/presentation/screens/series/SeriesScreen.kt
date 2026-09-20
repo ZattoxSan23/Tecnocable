@@ -27,6 +27,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,7 +128,7 @@ private fun SeriesCatalog(
         Text(
             stringResource(R.string.series_episodes),
             color = TecnocableColors.TextPrimary,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = TecnocableSpacing.sm, bottom = TecnocableSpacing.xs),
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xs), modifier = Modifier.padding(bottom = TecnocableSpacing.sm)) {
@@ -174,16 +175,18 @@ private fun EpisodeRow(
     focusRequester: FocusRequester,
 ) {
     val context = LocalContext.current
+    val thumbnailWidth = (LocalConfiguration.current.screenWidthDp * .24f).dp.coerceIn(144.dp, 260.dp)
+    val rowHeight = (thumbnailWidth * (9f / 16f)).coerceAtLeast(104.dp)
     Card(
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(118.dp)
+            .height(rowHeight)
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onFocused() },
         colors = CardDefaults.colors(
-            containerColor = TecnocableColors.StreamingRaised,
-            focusedContainerColor = TecnocableColors.StreamingSurface,
+            containerColor = TecnocableColors.StreamingSurface,
+            focusedContainerColor = TecnocableColors.StreamingRaised,
         ),
         border = CardDefaults.border(
             border = Border(border = BorderStroke(1.dp, TecnocableColors.StreamingRaised), shape = MaterialTheme.shapes.small),
@@ -196,7 +199,7 @@ private fun EpisodeRow(
                 model = ImageRequest.Builder(context).data(episode.thumbnailUrl).build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.width(210.dp).height(118.dp).background(TecnocableColors.Night800),
+                modifier = Modifier.width(thumbnailWidth).height(rowHeight).background(TecnocableColors.Night800),
             )
             Column(
                 modifier = Modifier.padding(horizontal = TecnocableSpacing.sm).weight(1f),
@@ -210,8 +213,11 @@ private fun EpisodeRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 episode.description?.takeIf(String::isNotBlank)?.let {
-                    Text(it, color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(it, color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            episode.durationSeconds?.let { duration ->
+                Text("${duration / 60} min", style = MaterialTheme.typography.labelMedium, color = TecnocableColors.TextSecondary, modifier = Modifier.padding(end = 16.dp))
             }
         }
     }

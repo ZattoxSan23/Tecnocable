@@ -1,17 +1,40 @@
 package com.tecnocable.go
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.unit.dp
+import com.tecnocable.go.domain.model.Movie
+import com.tecnocable.go.domain.model.Series
+import com.tecnocable.go.presentation.screens.home.components.CenteredChannelRail
+import com.tecnocable.go.presentation.screens.home.components.ChannelPosterCard
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import com.tecnocable.go.domain.model.Channel
 import com.tecnocable.go.domain.model.PlayableContent
@@ -19,7 +42,10 @@ import com.tecnocable.go.presentation.screens.home.HomeContentItem
 import com.tecnocable.go.presentation.screens.home.HomeContentSection
 import com.tecnocable.go.presentation.screens.home.HomeScreen
 import com.tecnocable.go.presentation.screens.home.HomeUiState
+import com.tecnocable.go.presentation.screens.home.HomeTopTenItem
+import com.tecnocable.go.presentation.screens.home.HomeTopTenState
 import com.tecnocable.go.presentation.screens.home.TopNavTab
+import com.tecnocable.go.presentation.screens.home.components.TopTenRail
 import com.tecnocable.go.presentation.theme.TecnocableTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -28,6 +54,179 @@ import org.junit.Test
 class HomeScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun posterExpansionPushesItsFollowingCardAndCollapsesOnDpad() {
+        val first = FocusRequester()
+        val second = FocusRequester()
+        val movie = Movie("poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            TecnocableTheme {
+                Row(Modifier.padding(32.dp)) {
+                    listOf(first, second).forEachIndexed { index, requester ->
+                        ChannelPosterCard(
+                            content = HomeContentItem.VodMovie(movie.copy(id = "poster-$index")),
+                            onClick = {}, onToggleFavorite = {}, onFocused = { focusedIndex.intValue = index },
+                            focusRequester = requester, favorite = false,
+                            portrait = true, restingWidth = 120.dp, restingHeight = 180.dp,
+                            expandedWidth = 320.dp,
+                            expanded = focusedIndex.intValue == index,
+                        )
+                    }
+                }
+            }
+        }
+        val neighborLeftAtRest = composeRule.onNodeWithTag("home-content-poster-1")
+            .fetchSemanticsNode().boundsInRoot.left
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithTag("home-preview-poster-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        val expanded = composeRule.onNodeWithTag("home-preview-poster-0").fetchSemanticsNode().boundsInRoot
+        assertTrue(expanded.width > expanded.height)
+        val neighborLeftFocused = composeRule.onNodeWithTag("home-content-poster-1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue(neighborLeftFocused > neighborLeftAtRest)
+        composeRule.onNodeWithTag("home-content-poster-0")
+            .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.onNodeWithTag("home-content-poster-1").assertIsFocused()
+        composeRule.onNodeWithTag("home-preview-poster-0").assertDoesNotExist()
+        val collapsed = composeRule.onNodeWithTag("home-content-poster-0").fetchSemanticsNode().boundsInRoot
+        assertTrue(collapsed.width < collapsed.height)
+        val neighborLeftCollapsed = composeRule.onNodeWithTag("home-content-poster-1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertEquals(neighborLeftAtRest, neighborLeftCollapsed, 1f)
+    }
+
+    @Test
+    fun centeredRailExpansionPushesItsFollowingSlot() {
+        val first = FocusRequester()
+        val second = FocusRequester()
+        val movie = Movie("rail-poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            val focusRequesters = remember { mutableListOf(first, second) }
+            TecnocableTheme {
+                Box(Modifier.width(640.dp)) {
+                    CenteredChannelRail(
+                        section = HomeContentSection(
+                            id = "movies",
+                            title = "Películas",
+                            items = listOf(
+                                HomeContentItem.VodMovie(movie.copy(id = "rail-poster-0")),
+                                HomeContentItem.VodMovie(movie.copy(id = "rail-poster-1")),
+                            ),
+                        ),
+                        focusedIndex = focusedIndex.intValue,
+                        onItemFocused = { focusedIndex.intValue = it },
+                        onPlay = {},
+                        focusRequesters = focusRequesters,
+                    )
+                }
+            }
+        }
+
+        val neighborLeftAtRest = composeRule.onNodeWithTag("home-content-rail-poster-1")
+            .fetchSemanticsNode().boundsInRoot.left
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-rail-poster-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        val neighborLeftFocused = composeRule.onNodeWithTag("home-content-rail-poster-1")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue(neighborLeftFocused > neighborLeftAtRest)
+    }
+
+    @Test
+    fun finalPortraitPreviewIsFullyVisibleAfterDpadFocus() {
+        val first = FocusRequester()
+        val second = FocusRequester()
+        val movie = Movie("last-poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            val focusRequesters = remember { mutableListOf(first, second) }
+            TecnocableTheme {
+                Box(Modifier.width(320.dp).testTag("portrait-rail-viewport")) {
+                    CenteredChannelRail(
+                        section = HomeContentSection(
+                            id = "movies",
+                            title = "Películas",
+                            items = listOf(
+                                HomeContentItem.VodMovie(movie.copy(id = "last-poster-0")),
+                                HomeContentItem.VodMovie(movie.copy(id = "last-poster-1")),
+                            ),
+                        ),
+                        focusedIndex = focusedIndex.intValue,
+                        onItemFocused = { focusedIndex.intValue = it },
+                        onPlay = {},
+                        focusRequesters = focusRequesters,
+                    )
+                }
+            }
+        }
+
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-last-poster-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("home-content-last-poster-0")
+            .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-last-poster-1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val preview = composeRule.onNodeWithTag("home-preview-last-poster-1")
+            .fetchSemanticsNode().boundsInRoot
+        val viewport = composeRule.onNodeWithTag("portrait-rail-viewport")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(preview.right <= viewport.right)
+    }
+
+    @Test
+    fun leavingFinalPortraitImmediatelyDoesNotRestoreItsPreviewOrFocus() {
+        val requesters = List(4) { FocusRequester() }
+        val movie = Movie("race-poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            val focusRequesters = remember { requesters.toMutableList() }
+            TecnocableTheme {
+                Box(Modifier.width(320.dp)) {
+                    CenteredChannelRail(
+                        section = HomeContentSection(
+                            id = "movies",
+                            title = "Películas",
+                            items = List(4) { index ->
+                                HomeContentItem.VodMovie(movie.copy(id = "race-poster-$index"))
+                            },
+                        ),
+                        focusedIndex = focusedIndex.intValue,
+                        onItemFocused = { focusedIndex.intValue = it },
+                        onPlay = {},
+                        focusRequesters = focusRequesters,
+                    )
+                }
+            }
+        }
+
+        composeRule.runOnIdle { requesters.first().requestFocus() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-race-poster-0").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("home-content-race-poster-0")
+            .performKeyInput {
+                repeat(3) {
+                    keyDown(Key.DirectionRight)
+                    keyUp(Key.DirectionRight)
+                }
+            }
+        composeRule.onNodeWithTag("home-content-race-poster-3")
+            .performKeyInput { keyDown(Key.DirectionLeft); keyUp(Key.DirectionLeft) }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-content-race-poster-2").assertIsFocused()
+        composeRule.onNodeWithTag("home-preview-race-poster-3").assertDoesNotExist()
+    }
 
     @Test
     fun firstCardReceivesFocusAndDpadNavigatesRows() {
@@ -67,6 +266,60 @@ class HomeScreenTest {
     }
 
     @Test
+    fun topTenRailMovesWithDpadAndOpensTheSelectedMovieDetails() {
+        var openedMovieId: String? = null
+        val topTen = HomeTopTenState(
+            items = listOf(
+                HomeTopTenItem(1, HomeContentItem.VodMovie(movie("top-one", "Primera"))),
+                HomeTopTenItem(2, HomeContentItem.VodMovie(movie("top-two", "Segunda"))),
+            ),
+        )
+        composeRule.setContent {
+            TecnocableTheme {
+                TopTenRail(topTen = topTen, onOpenDetails = { openedMovieId = it.id })
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Puesto 1. Primera").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-top-ten-top-one")
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+            .assertIsFocused()
+            .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.onNodeWithTag("home-top-ten-top-two").assertIsFocused()
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+
+        composeRule.runOnIdle { assertEquals("top-two", openedMovieId) }
+    }
+
+    @Test
+    fun topTenIsShownOnlyOnHomeAfterTheHero() {
+        val topTen = HomeTopTenState(
+            items = listOf(HomeTopTenItem(1, HomeContentItem.VodMovie(movie("top-home", "Top Inicio")))),
+        )
+        val state = mutableStateOf(catalog().copy(topTen = topTen))
+        composeRule.setContent {
+            TecnocableTheme {
+                HomeScreen(
+                    uiState = state.value,
+                    onContentFocused = {},
+                    onPlay = {},
+                    onTabSelected = { tab -> state.value = state.value.copy(currentTab = tab) },
+                    onRetry = {},
+                )
+            }
+        }
+
+        val hero = composeRule.onNodeWithTag("home-hero").fetchSemanticsNode().boundsInRoot
+        val heading = composeRule.onNodeWithText("Top 10 en películas")
+        heading.assertIsDisplayed()
+        assertTrue(heading.fetchSemanticsNode().boundsInRoot.top >= hero.bottom)
+
+        composeRule.runOnIdle { state.value = state.value.copy(currentTab = TopNavTab.MOVIES) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Top 10 en películas").assertDoesNotExist()
+    }
+
+    @Test
     fun focusedChannelShowsLegalClassificationAndRating() {
         composeRule.setContent {
             TecnocableTheme {
@@ -94,6 +347,69 @@ class HomeScreenTest {
         composeRule.runOnIdle { assertEquals(TopNavTab.MYLIST, selected) }
     }
 
+    @Test
+    fun selectingCatalogTabsResetsToTheMatchingHero() {
+        composeRule.setContent {
+            val state = remember { mutableStateOf(catalogForTab(TopNavTab.HOME)) }
+            TecnocableTheme {
+                HomeScreen(
+                    uiState = state.value,
+                    onContentFocused = {},
+                    onPlay = {},
+                    onTabSelected = { tab -> state.value = catalogForTab(tab) },
+                    onRetry = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("home-catalog-list").performScrollToIndex(2)
+        composeRule.onNodeWithTag("home-tab-movies")
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-tab-movies").assertIsSelected().assertIsFocused()
+        composeRule.onNodeWithTag("home-hero").assert(hasAnyDescendant(hasText("Película destacada")))
+        composeRule.onNodeWithTag("home-tab-movies")
+            .performKeyInput { keyDown(Key.DirectionDown); keyUp(Key.DirectionDown) }
+        composeRule.onNodeWithTag("home-hero-play").assertIsFocused()
+
+        composeRule.onNodeWithTag("home-catalog-list").performScrollToIndex(1)
+        composeRule.onNodeWithTag("home-tab-series")
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home-tab-series").assertIsSelected().assertIsFocused()
+        composeRule.onNodeWithTag("home-hero").assert(hasAnyDescendant(hasText("Serie destacada")))
+    }
+
+    @Test
+    fun heroHeightUsesTheConstrainedCatalogHeight() {
+        composeRule.setContent {
+            TecnocableTheme {
+                Box(Modifier.width(960.dp).requiredHeight(1_200.dp)) {
+                    HomeScreen(uiState = catalog(), onContentFocused = {}, onPlay = {}, onRetry = {})
+                }
+            }
+        }
+
+        val heroHeight = composeRule.onNodeWithTag("home-hero").fetchSemanticsNode().layoutInfo.coordinates.size.height.toFloat()
+        assertEquals(640.dp.value * composeRule.density.density, heroHeight, 1f)
+    }
+
+    @Test
+    fun heroHeightKeepsItsMinimumInAShortCatalog() {
+        composeRule.setContent {
+            TecnocableTheme {
+                Box(Modifier.width(960.dp).requiredHeight(400.dp)) {
+                    HomeScreen(uiState = catalog(), onContentFocused = {}, onPlay = {}, onRetry = {})
+                }
+            }
+        }
+
+        val heroHeight = composeRule.onNodeWithTag("home-hero").fetchSemanticsNode().layoutInfo.coordinates.size.height.toFloat()
+        assertEquals(360.dp.value * composeRule.density.density, heroHeight, 1f)
+    }
+
     private fun catalog() = HomeUiState.Success(
         profileName = "Principal",
         heroContent = HomeContentItem.Live(channel("one")),
@@ -103,6 +419,58 @@ class HomeScreenTest {
             HomeContentSection("sports", "Deportes", listOf(channel("three")).map(HomeContentItem::Live)),
         ),
     )
+
+    private fun catalogForTab(tab: TopNavTab): HomeUiState.Success {
+        val live = HomeContentItem.Live(channel("live"))
+        val movie = HomeContentItem.VodMovie(
+            Movie(
+                id = "movie",
+                title = "Película destacada",
+                description = null,
+                posterUrl = null,
+                backdropUrl = null,
+                year = 2026,
+                durationSeconds = 60,
+                ageRating = "ATP",
+                genres = emptyList(),
+                cast = emptyList(),
+                director = null,
+                isAdult = false,
+                featured = true,
+            ),
+        )
+        val series = HomeContentItem.VodSeries(
+            Series(
+                id = "series",
+                title = "Serie destacada",
+                description = null,
+                posterUrl = null,
+                backdropUrl = null,
+                year = 2026,
+                ageRating = "ATP",
+                genres = emptyList(),
+                cast = emptyList(),
+                isAdult = false,
+                featured = true,
+                firstEpisodeId = "episode",
+            ),
+        )
+        val content = when (tab) {
+            TopNavTab.MOVIES -> movie
+            TopNavTab.SERIES -> series
+            else -> live
+        }
+        return HomeUiState.Success(
+            profileName = "Principal",
+            heroContent = content,
+            focusedContentId = content.id,
+            currentTab = tab,
+            sections = listOf(
+                HomeContentSection("first", "Primero", listOf(content)),
+                HomeContentSection("second", "Segundo", listOf(live)),
+            ),
+        )
+    }
 
     private fun channel(id: String) = Channel(
         id = id,
@@ -114,5 +482,20 @@ class HomeScreenTest {
         ageRating = "ATP",
         rating = 8.0,
         currentProgram = null,
+    )
+
+    private fun movie(id: String, title: String) = Movie(
+        id = id,
+        title = title,
+        description = null,
+        posterUrl = null,
+        backdropUrl = null,
+        year = 2026,
+        durationSeconds = 60,
+        ageRating = "ATP",
+        genres = emptyList(),
+        cast = emptyList(),
+        director = null,
+        isAdult = false,
     )
 }

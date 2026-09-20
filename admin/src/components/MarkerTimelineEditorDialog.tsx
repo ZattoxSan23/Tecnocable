@@ -7,6 +7,7 @@ import {
   parseMarkerClock,
   clampMarkerDraft,
   pointerMillis,
+  shouldStartMouseDrag,
   MIN_RANGE_MILLIS,
 } from "./markerTimeline";
 
@@ -41,8 +42,7 @@ export function MarkerTimelineEditorDialog(props: {
   });
   const [precisionWindow, setPrecisionWindow] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [draggingHandle, setDraggingHandle] = useState<DraggingHandle>(null);
-  const rafRef = useRef<number | null>(null);
-  const pendingDraftRef = useRef<MarkerDraft | null>(null);
+  const draggingHandleRef = useRef<DraggingHandle>(null);
 
   // Initialize draft and precision window on duration available
   useEffect(() => {
@@ -62,19 +62,9 @@ export function MarkerTimelineEditorDialog(props: {
   }, [durationMillis, marker.kind, marker.predictedStartMillis, marker.predictedEndMillis]);
 
   // Open dialog
-  const startHandleRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     dialogRef.current?.showModal();
-    // Initial focus to start handle
-    setTimeout(() => startHandleRef.current?.focus(), 0);
     return () => dialogRef.current?.close();
-  }, []);
-
-  // Cleanup RAF on unmount
-  useEffect(() => {
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    };
   }, []);
 
   // Handle video events
@@ -118,111 +108,46 @@ export function MarkerTimelineEditorDialog(props: {
   // Drag handlers for precision handles
   const getTrackRect = useCallback(() => precisionTrackRef.current?.getBoundingClientRect(), []);
 
-  const updateHandleFromClientX = useCallback((clientX: number) => {
+  const updateHandleFromClientX = useCallback((handle: Exclude<DraggingHandle, null>, clientX: number) => {
     const rect = getTrackRect();
-    if (!rect || durationMillis <= 0 || !draggingHandle) return;
+    if (!rect || durationMillis <= 0 || precisionWindow.end <= precisionWindow.start) return;
     const offsetX = clientX - rect.left;
     const ratio = Math.min(1, Math.max(0, offsetX / rect.width));
     const ms = Math.round(ratio * (precisionWindow.end - precisionWindow.start)) + precisionWindow.start;
 
-    const newDraft = { ...draft };
-    if (draggingHandle === "start") {
-      const maxStart = marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS;
-      newDraft.startMillis = Math.min(Math.max(precisionWindow.start, ms), maxStart);
-    } else {
-      newDraft.endMillis = Math.min(Math.max(draft.startMillis + MIN_RANGE_MILLIS, ms), precisionWindow.end);
-    }
-    const clamped = clampMarkerDraft(marker.kind, newDraft, durationMillis);
-    setDraft(clamped);
-  }, [draggingHandle, draft, durationMillis, precisionWindow, marker.kind, getTrackRect]);
+    setDraft((current) => {
+      const next = { ...current };
+      if (handle === "start") {
+        const maxStart = marker.kind === "CREDITS" ? precisionWindow.end : current.endMillis - MIN_RANGE_MILLIS;
+        next.startMillis = Math.min(Math.max(precisionWindow.start, ms), maxStart);
+      } else {
+        next.endMillis = Math.min(Math.max(current.startMillis + MIN_RANGE_MILLIS, ms), precisionWindow.end);
+      }
+      return clampMarkerDraft(marker.kind, next, durationMillis);
+    });
+  }, [durationMillis, precisionWindow, marker.kind, getTrackRect]);
 
-  const handleTrackMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.target !== precisionTrackRef.current) return;
+  const startPointerDrag = (event: React.PointerEvent<HTMLDivElement>, handle: Exclude<DraggingHandle, null>) => {
+    if (!shouldStartMouseDrag(event.pointerType, event.button)) return;
     event.preventDefault();
-    const rect = precisionTrackRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const clickX = event.clientX;
-    const startX = rect.left + ((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width;
-    const endX = marker.kind !== "CREDITS" ? rect.left + ((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width : null;
-    const handle = endX && Math.abs(clickX - endX) < Math.abs(clickX - startX) ? "end" : "start";
+    event.currentTarget.setPointerCapture(event.pointerId);
+    draggingHandleRef.current = handle;
     setDraggingHandle(handle);
-    updateHandleFromClientX(clickX);
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
   };
 
-  const handleMouseMove = (event: MouseEvent) => {
-    updateHandleFromClientX(event.clientX);
-  };
-
-  const handleMouseUp = () => {
-    setDraggingHandle(null);
-    window.removeEventListener("mousemove", handleMouseMove);
-    window.removeEventListener("mouseup", handleMouseUp);
-  };
-
-  const handleTrackTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
-    const touch = event.touches[0];
-    const rect = precisionTrackRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const clickX = touch.clientX;
-    const startX = rect.left + ((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width;
-    const endX = marker.kind !== "CREDITS" ? rect.left + ((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * rect.width : null;
-    const handle = endX && Math.abs(clickX - endX) < Math.abs(clickX - startX) ? "end" : "start";
-    setDraggingHandle(handle);
-    updateHandleFromClientX(clickX);
-    window.addEventListener("touchmove", handleTouchMove, { passive: false });
-    window.addEventListener("touchend", handleTouchEnd);
-  };
-
-  const handleTouchMove = (event: TouchEvent) => {
+  const continuePointerDrag = (event: React.PointerEvent<HTMLDivElement>, handle: Exclude<DraggingHandle, null>) => {
+    if (draggingHandleRef.current !== handle) return;
     event.preventDefault();
-    updateHandleFromClientX(event.touches[0].clientX);
+    updateHandleFromClientX(handle, event.clientX);
   };
 
-  const handleTouchEnd = () => {
+  const finishPointerDrag = (event: React.PointerEvent<HTMLDivElement>, handle: Exclude<DraggingHandle, null>) => {
+    if (draggingHandleRef.current !== handle) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    draggingHandleRef.current = null;
     setDraggingHandle(null);
-    window.removeEventListener("touchmove", handleTouchMove);
-    window.removeEventListener("touchend", handleTouchEnd);
-  };
-
-  // Handle keyboard for precision handles
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>, handle: "start" | "end") => {
-    const step = event.shiftKey ? 1_000 : 100; // 1s or 100ms
-    const current = handle === "start" ? draft.startMillis : draft.endMillis;
-    let newValue = current;
-    switch (event.key) {
-      case "ArrowLeft":
-        newValue = Math.max(0, current - step);
-        break;
-      case "ArrowRight":
-        newValue = Math.min(durationMillis, current + step);
-        break;
-      case "PageUp":
-        newValue = Math.min(durationMillis, current + 1_000);
-        break;
-      case "PageDown":
-        newValue = Math.max(0, current - 1_000);
-        break;
-      case "Home":
-        newValue = 0;
-        break;
-      case "End":
-        newValue = durationMillis;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const newDraft = { ...draft };
-    if (handle === "start") {
-      const maxStart = marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS;
-      newDraft.startMillis = Math.min(Math.max(precisionWindow.start, newValue), maxStart);
-    } else {
-      newDraft.endMillis = Math.min(Math.max(draft.startMillis + MIN_RANGE_MILLIS, newValue), precisionWindow.end);
-    }
-    const clamped = clampMarkerDraft(marker.kind, newDraft, durationMillis);
-    setDraft(clamped);
   };
 
   // Use current position as start/end
@@ -388,10 +313,7 @@ export function MarkerTimelineEditorDialog(props: {
 
       {/* Precision track */}
       <div className="marker-precision" role="region" aria-label="Regla de precisión ampliada 90s">
-        <div className="marker-track" ref={precisionTrackRef}
-          onMouseDown={handleTrackMouseDown}
-          onTouchStart={handleTrackTouchStart}
-        >
+        <div className="marker-track" ref={precisionTrackRef}>
           {precisionMarks.map((ms) => (
             <div
               key={ms}
@@ -405,18 +327,12 @@ export function MarkerTimelineEditorDialog(props: {
           <div
             className="marker-handle"
             style={{ left: `${((draft.startMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%` }}
-            role="slider"
-            aria-label={kindLabels[marker.kind].start}
-            aria-valuemin={precisionWindow.start}
-            aria-valuemax={marker.kind === "CREDITS" ? precisionWindow.end : draft.endMillis - MIN_RANGE_MILLIS}
-            aria-valuenow={draft.startMillis}
-            aria-valuetext={formatMarkerClock(draft.startMillis)}
-            tabIndex={0}
-            onKeyDown={(e) => handleKeyDown(e, "start")}
-            onFocus={() => setDraggingHandle("start")}
-            onBlur={() => setDraggingHandle(null)}
+            aria-hidden="true"
+            onPointerDown={(event) => startPointerDrag(event, "start")}
+            onPointerMove={(event) => continuePointerDrag(event, "start")}
+            onPointerUp={(event) => finishPointerDrag(event, "start")}
+            onPointerCancel={(event) => finishPointerDrag(event, "start")}
             data-dragging={draggingHandle === "start"}
-            ref={startHandleRef}
           />
           {marker.kind !== "CREDITS" && (
             <>
@@ -424,16 +340,11 @@ export function MarkerTimelineEditorDialog(props: {
               <div
                 className="marker-handle"
                 style={{ left: `${((draft.endMillis - precisionWindow.start) / (precisionWindow.end - precisionWindow.start)) * 100}%` }}
-                role="slider"
-                aria-label={kindLabels[marker.kind].end}
-                aria-valuemin={draft.startMillis + MIN_RANGE_MILLIS}
-                aria-valuemax={precisionWindow.end}
-                aria-valuenow={draft.endMillis}
-                aria-valuetext={formatMarkerClock(draft.endMillis)}
-                tabIndex={0}
-                onKeyDown={(e) => handleKeyDown(e, "end")}
-                onFocus={() => setDraggingHandle("end")}
-                onBlur={() => setDraggingHandle(null)}
+                aria-hidden="true"
+                onPointerDown={(event) => startPointerDrag(event, "end")}
+                onPointerMove={(event) => continuePointerDrag(event, "end")}
+                onPointerUp={(event) => finishPointerDrag(event, "end")}
+                onPointerCancel={(event) => finishPointerDrag(event, "end")}
                 data-dragging={draggingHandle === "end"}
               />
             </>

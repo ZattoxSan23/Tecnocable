@@ -11,6 +11,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -140,19 +144,21 @@ fun LoginScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = TecnocableSpacing.xxl, vertical = TecnocableSpacing.xl),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier
+                .widthIn(max = TecnocableSpacing.loginContentMaxWidth)
                 .fillMaxWidth()
-                .widthIn(max = TecnocableSpacing.loginContentMaxWidth),
+                .verticalScroll(rememberScrollState()),
+            maxItemsInEachRow = if (maxWidth < 760.dp) 1 else 2,
             horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xxl),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
         ) {
             DeviceLoginPanel(
                 state = deviceLoginState,

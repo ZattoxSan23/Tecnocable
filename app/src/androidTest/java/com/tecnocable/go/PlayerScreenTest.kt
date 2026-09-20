@@ -66,6 +66,25 @@ class PlayerScreenTest {
         composeRule.onNodeWithTag("parental-submit").assertIsDisplayed()
     }
 
+    @Test
+    fun parentalSetupOffersDpadNavigationToProfileManagement() {
+        var openedManagement = 0
+        composeRule.setContent {
+            TecnocableTheme {
+                PlayerScreen(
+                    uiState = PlayerUiState.ParentalSetup(channel()),
+                    onRetry = {},
+                    onOpenProfileManagement = { openedManagement++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Configura el control parental").assertIsDisplayed()
+        composeRule.onNodeWithTag("player-parental-setup")
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals(1, openedManagement) }
+    }
+
     private fun channel() = PlayerContent(
         id = "adult-one",
         title = "Canal Adulto",

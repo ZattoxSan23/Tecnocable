@@ -11,7 +11,10 @@ import com.tecnocable.go.data.remote.auth.PlanDto
 import com.tecnocable.go.data.remote.auth.ProfileDto
 import com.tecnocable.go.data.remote.auth.RemoteAuthRepository
 import com.tecnocable.go.data.remote.auth.TokenStore
+import com.tecnocable.go.data.remote.tv.InMemoryParentalGrantStore
+import com.tecnocable.go.domain.model.ParentalGrant
 import com.tecnocable.go.domain.model.Session
+import java.time.Instant
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +29,7 @@ class RemoteAuthRepositoryTest {
         val remote = FakeAuthRemoteDataSource(result = validResponse())
         val sessionStore = FakeSessionStore()
         val tokenStore = FakeTokenStore()
-        val repository = RemoteAuthRepository(remote, sessionStore, tokenStore)
+        val repository = RemoteAuthRepository(remote, sessionStore, tokenStore, InMemoryParentalGrantStore())
 
         val result = repository.login("12345678", "123456")
 
@@ -46,6 +49,7 @@ class RemoteAuthRepositoryTest {
             FakeAuthRemoteDataSource(error = AuthRemoteException(401, "INVALID_CREDENTIALS")),
             FakeSessionStore(),
             FakeTokenStore(),
+            InMemoryParentalGrantStore(),
         )
 
         assertEquals(AppResult.Failure(AppError.InvalidCredentials), repository.login("12345678", "bad"))
@@ -57,6 +61,7 @@ class RemoteAuthRepositoryTest {
             FakeAuthRemoteDataSource(error = AuthRemoteException(502, null)),
             FakeSessionStore(),
             FakeTokenStore(),
+            InMemoryParentalGrantStore(),
         )
 
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), repository.login("12345678", "123456"))
@@ -68,6 +73,7 @@ class RemoteAuthRepositoryTest {
             FakeAuthRemoteDataSource(error = IOException("offline")),
             FakeSessionStore(),
             FakeTokenStore(),
+            InMemoryParentalGrantStore(),
         )
 
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), repository.login("12345678", "123456"))
@@ -77,12 +83,29 @@ class RemoteAuthRepositoryTest {
     fun logoutClearsTokensAndTheLocalSession() = runTest {
         val sessionStore = FakeSessionStore().apply { saveSession(expectedSession()) }
         val tokenStore = FakeTokenStore().apply { save("access", "refresh") }
-        val repository = RemoteAuthRepository(FakeAuthRemoteDataSource(validResponse()), sessionStore, tokenStore)
+        val repository = RemoteAuthRepository(FakeAuthRemoteDataSource(validResponse()), sessionStore, tokenStore, InMemoryParentalGrantStore())
 
         assertEquals(AppResult.Success(Unit), repository.logout())
         assertNull(sessionStore.current.value)
         assertNull(tokenStore.accessToken)
         assertNull(tokenStore.refreshToken)
+    }
+
+    @Test
+    fun logoutAlsoClearsTheProcessOnlyParentalGrant() = runTest {
+        val grants = InMemoryParentalGrantStore().apply {
+            save(ParentalGrant("opaque-grant", Instant.now().plusSeconds(60)))
+        }
+        val repository = RemoteAuthRepository(
+            FakeAuthRemoteDataSource(validResponse()),
+            FakeSessionStore(),
+            FakeTokenStore(),
+            grants,
+        )
+
+        assertEquals(AppResult.Success(Unit), repository.logout())
+
+        assertNull(grants.currentTokenForPlayback())
     }
 
     private class FakeAuthRemoteDataSource(

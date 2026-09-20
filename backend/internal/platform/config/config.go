@@ -50,6 +50,7 @@ type Config struct {
 	AdminBootstrapPassword             string
 	AllowPrivatePlaybackSources        bool
 	DevelopmentPlaybackSourceAlias     string
+	LocalMediaPublicBaseURL            string
 	ThumbnailWorkerEnabled             bool
 	ThumbnailWorkerTick                time.Duration
 	ThumbnailCaptureTimeout            time.Duration
@@ -113,6 +114,7 @@ func Load() (Config, error) {
 		AdminBootstrapPassword:         strings.TrimSpace(os.Getenv("ADMIN_BOOTSTRAP_PASSWORD")),
 		AllowPrivatePlaybackSources:    boolFromEnv("ALLOW_PRIVATE_PLAYBACK_SOURCES", false),
 		DevelopmentPlaybackSourceAlias: envOrDefaultPreserveCase("DEV_PLAYBACK_SOURCE_ALIAS", "host.docker.internal"),
+		LocalMediaPublicBaseURL:        strings.TrimSpace(os.Getenv("LOCAL_MEDIA_PUBLIC_BASE_URL")),
 		ThumbnailWorkerEnabled:         boolFromEnv("THUMBNAIL_WORKER_ENABLED", true),
 		MediaProcessingWorkerEnabled:   boolFromEnv("MEDIA_PROCESSING_WORKER_ENABLED", true),
 		DeviceAuthEnabled:              boolFromEnv("DEVICE_AUTH_ENABLED", true),

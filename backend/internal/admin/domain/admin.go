@@ -11,10 +11,12 @@ const (
 type Permission string
 
 const (
-	PermissionManageAdministrators Permission = "MANAGE_ADMINISTRATORS"
-	PermissionManageCatalog        Permission = "MANAGE_CATALOG"
-	PermissionReadCustomers        Permission = "READ_CUSTOMERS"
-	PermissionManageConfiguration  Permission = "MANAGE_CONFIGURATION"
+	PermissionManageAdministrators   Permission = "MANAGE_ADMINISTRATORS"
+	PermissionManageCatalog          Permission = "MANAGE_CATALOG"
+	PermissionReadCustomers          Permission = "READ_CUSTOMERS"
+	PermissionManageConfiguration    Permission = "MANAGE_CONFIGURATION"
+	PermissionManageProfileTemplates Permission = "MANAGE_PROFILE_TEMPLATES"
+	PermissionClassifyAdultContent   Permission = "CLASSIFY_ADULT_CONTENT"
 )
 
 func (role Role) Allows(permission Permission) bool {

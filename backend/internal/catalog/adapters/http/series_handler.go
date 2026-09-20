@@ -4,16 +4,16 @@ import (
 	"context"
 	"github.com/google/uuid"
 	"net/http"
-	authhttp "tecnocable-go/backend/internal/auth/adapters/http"
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
 type seriesUseCase interface {
-	ListSeries(context.Context, string, string) ([]domain.Series, error)
-	GetSeriesDetail(context.Context, string, string, string) (domain.SeriesDetail, error)
-	GetEpisode(context.Context, string, string, string) (domain.Episode, error)
-	GetNextEpisode(context.Context, string, string, string) (domain.Episode, error)
-	GetSimilarSeries(context.Context, string, string, string) ([]domain.Series, error)
+	ListSeries(context.Context, application.Query) ([]domain.Series, error)
+	GetSeriesDetail(context.Context, application.Query, string) (domain.SeriesDetail, error)
+	GetEpisode(context.Context, application.Query, string) (domain.Episode, error)
+	GetNextEpisode(context.Context, application.Query, string) (domain.Episode, error)
+	GetSimilarSeries(context.Context, application.Query, string) ([]domain.Series, error)
 }
 
 func (handler SeriesHandler) GetNextEpisode(w http.ResponseWriter, r *http.Request) {
@@ -22,24 +22,37 @@ func (handler SeriesHandler) GetNextEpisode(w http.ResponseWriter, r *http.Reque
 		writeError(w, 400, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	item, err := handler.service.GetNextEpisode(r.Context(), authhttp.CustomerRef(r.Context()), profileID, r.PathValue("episode_id"))
+	query, ok := catalogQuery(w, r, handler.access)
+	if !ok {
+		return
+	}
+	item, err := handler.service.GetNextEpisode(r.Context(), query, r.PathValue("episode_id"))
 	if err != nil {
-		writeError(w, 404, "CONTENT_NOT_FOUND", "No hay siguiente episodio")
+		writeError(w, 404, "CONTENT_UNAVAILABLE", "No hay siguiente episodio")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": item.ID, "title": item.Title, "episode_number": item.EpisodeNumber, "season_number": item.SeasonNumber})
 }
 
-type SeriesHandler struct{ service seriesUseCase }
+type SeriesHandler struct {
+	service seriesUseCase
+	access  catalogQueryResolver
+}
 
-func NewSeriesHandler(service seriesUseCase) SeriesHandler { return SeriesHandler{service} }
+func NewSeriesHandler(service seriesUseCase, access catalogQueryResolver) SeriesHandler {
+	return SeriesHandler{service: service, access: access}
+}
 func (handler SeriesHandler) Similar(w http.ResponseWriter, r *http.Request) {
 	profileID := r.Header.Get("X-Profile-ID")
 	if _, err := uuid.Parse(profileID); err != nil {
 		writeError(w, 400, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	items, err := handler.service.GetSimilarSeries(r.Context(), authhttp.CustomerRef(r.Context()), profileID, r.PathValue("series_id"))
+	query, ok := catalogQuery(w, r, handler.access)
+	if !ok {
+		return
+	}
+	items, err := handler.service.GetSimilarSeries(r.Context(), query, r.PathValue("series_id"))
 	if err != nil {
 		writeError(w, 500, "INTERNAL_ERROR", "No pudimos cargar títulos similares")
 		return
@@ -59,7 +72,11 @@ func (handler SeriesHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	items, err := handler.service.ListSeries(r.Context(), authhttp.CustomerRef(r.Context()), profileID)
+	query, ok := catalogQuery(w, r, handler.access)
+	if !ok {
+		return
+	}
+	items, err := handler.service.ListSeries(r.Context(), query)
 	if err != nil {
 		writeError(w, 500, "INTERNAL_ERROR", "No pudimos cargar las series")
 		return
@@ -77,9 +94,13 @@ func (handler SeriesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	item, err := handler.service.GetSeriesDetail(r.Context(), authhttp.CustomerRef(r.Context()), profileID, r.PathValue("series_id"))
+	query, ok := catalogQuery(w, r, handler.access)
+	if !ok {
+		return
+	}
+	item, err := handler.service.GetSeriesDetail(r.Context(), query, r.PathValue("series_id"))
 	if err != nil {
-		writeError(w, 404, "CONTENT_NOT_FOUND", "Serie no disponible")
+		writeError(w, 404, "CONTENT_UNAVAILABLE", "Serie no disponible")
 		return
 	}
 	seasons := make([]map[string]any, 0, len(item.Seasons))
@@ -100,9 +121,13 @@ func (handler SeriesHandler) GetEpisode(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 400, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	item, err := handler.service.GetEpisode(r.Context(), authhttp.CustomerRef(r.Context()), profileID, r.PathValue("episode_id"))
+	query, ok := catalogQuery(w, r, handler.access)
+	if !ok {
+		return
+	}
+	item, err := handler.service.GetEpisode(r.Context(), query, r.PathValue("episode_id"))
 	if err != nil {
-		writeError(w, 404, "CONTENT_NOT_FOUND", "Episodio no disponible")
+		writeError(w, 404, "CONTENT_UNAVAILABLE", "Episodio no disponible")
 		return
 	}
 	writeJSON(w, 200, episodePayload(r, item))

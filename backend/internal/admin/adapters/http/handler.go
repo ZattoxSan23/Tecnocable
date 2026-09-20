@@ -13,12 +13,16 @@ import (
 	"tecnocable-go/backend/internal/admin/application"
 	"tecnocable-go/backend/internal/admin/domain"
 	"tecnocable-go/backend/internal/platform/httpapi"
+	profiledomain "tecnocable-go/backend/internal/profile/domain"
 )
 
 type authUseCase interface {
 	Login(context.Context, string, string) (string, domain.Admin, error)
 }
 type contentUseCase interface {
+	ListProfileTemplates(context.Context, application.Actor) ([]application.ProfileTemplate, error)
+	CreateProfileTemplate(context.Context, application.Actor, application.CreateProfileTemplateCommand) (application.ProfileTemplate, error)
+	UpdateProfileTemplate(context.Context, application.Actor, string, application.UpdateProfileTemplateCommand) (application.ProfileTemplate, error)
 	SearchMovies(context.Context, application.Actor, string) ([]application.MetadataMovie, error)
 	GetMovieMetadata(context.Context, application.Actor, string) (application.MetadataMovie, error)
 	SearchSeriesMetadata(context.Context, application.Actor, string) ([]application.MetadataSeries, error)
@@ -709,6 +713,47 @@ func (handler Handler) UpdateMovie(response nethttp.ResponseWriter, request *net
 	writeJSON(response, nethttp.StatusOK, item)
 }
 
+func (handler Handler) ListProfileTemplates(response nethttp.ResponseWriter, request *nethttp.Request) {
+	items, err := handler.content.ListProfileTemplates(request.Context(), Actor(request.Context()))
+	if err != nil {
+		writeUseCaseError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusOK, map[string]any{"items": items})
+}
+
+func (handler Handler) CreateProfileTemplate(response nethttp.ResponseWriter, request *nethttp.Request) {
+	var command application.CreateProfileTemplateCommand
+	if err := decode(response, request, &command); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de plantilla inválidos")
+		return
+	}
+	actor := Actor(request.Context())
+	actor.RequestID = httpapi.RequestIDFromContext(request.Context())
+	template, err := handler.content.CreateProfileTemplate(request.Context(), actor, command)
+	if err != nil {
+		writeUseCaseError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusCreated, template)
+}
+
+func (handler Handler) UpdateProfileTemplate(response nethttp.ResponseWriter, request *nethttp.Request) {
+	var command application.UpdateProfileTemplateCommand
+	if err := decode(response, request, &command); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de plantilla inválidos")
+		return
+	}
+	actor := Actor(request.Context())
+	actor.RequestID = httpapi.RequestIDFromContext(request.Context())
+	template, err := handler.content.UpdateProfileTemplate(request.Context(), actor, request.PathValue("template_id"), command)
+	if err != nil {
+		writeUseCaseError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusOK, template)
+}
+
 func decode(response nethttp.ResponseWriter, request *nethttp.Request, target any) error {
 	decoder := json.NewDecoder(nethttp.MaxBytesReader(response, request.Body, 32*1024))
 	decoder.DisallowUnknownFields()
@@ -718,6 +763,10 @@ func writeUseCaseError(response nethttp.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, application.ErrForbidden):
 		writeError(response, nethttp.StatusForbidden, "FORBIDDEN", "No tienes permiso para esta acción")
+	case errors.Is(err, profiledomain.ErrInvalidTemplate):
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de plantilla inválidos")
+	case errors.Is(err, application.ErrProfileTemplateNotFound):
+		writeError(response, nethttp.StatusNotFound, "NOT_FOUND", "Plantilla no encontrada")
 	case errors.Is(err, application.ErrInvalidPlayback):
 		writeError(response, nethttp.StatusBadRequest, "INVALID_PLAYBACK_SOURCE", "La fuente HLS/MP4 no está permitida en este entorno")
 	case errors.Is(err, application.ErrSourceNotValid):

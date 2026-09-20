@@ -11,6 +11,7 @@ import com.tecnocable.go.domain.model.Episode
 import com.tecnocable.go.domain.model.ContentType
 import com.tecnocable.go.domain.model.PlaybackProgress
 import com.tecnocable.go.domain.model.PlayableContent
+import com.tecnocable.go.domain.model.RankedMovie
 import com.tecnocable.go.domain.model.Series
 import com.tecnocable.go.domain.repository.ChannelRepository
 import com.tecnocable.go.domain.repository.CatalogUpdatesRepository
@@ -19,6 +20,7 @@ import com.tecnocable.go.domain.repository.MovieRepository
 import com.tecnocable.go.domain.repository.PlaybackProgressRepository
 import com.tecnocable.go.domain.repository.ProfileRepository
 import com.tecnocable.go.domain.repository.SeriesRepository
+import com.tecnocable.go.domain.repository.TopMoviesRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ sealed interface HomeContentItem {
     val description: String?
     val ageRating: String
     val artworkUrl: String?
+    val posterUrl: String? get() = artworkUrl
     val backdropUrl: String?
     val rating: Double?
     val previewUrl: String?
@@ -59,6 +62,7 @@ sealed interface HomeContentItem {
     }
 
     data class VodMovie(val movie: Movie) : HomeContentItem {
+        override val posterUrl = movie.posterUrl ?: movie.backdropUrl
         override val id = movie.id
         override val title = movie.title
         override val description = movie.description
@@ -73,6 +77,7 @@ sealed interface HomeContentItem {
     }
 
     data class VodSeries(val series: Series) : HomeContentItem {
+        override val posterUrl = series.posterUrl ?: series.backdropUrl
         override val id = series.id
         override val title = series.title
         override val description = series.description
@@ -144,6 +149,8 @@ sealed interface HomeUiState {
         val currentTab: TopNavTab = TopNavTab.HOME,
         val favoriteIds: Set<String> = emptySet(),
         val progress: Map<String, Float> = emptyMap(),
+        val hero: HomeHero = HomeHero(currentTab, heroContent),
+        val topTen: HomeTopTenState = HomeTopTenState.Empty,
     ) : HomeUiState
 
     data object Empty : HomeUiState
@@ -154,11 +161,57 @@ enum class TopNavTab { HOME, MOVIES, SERIES, LIVE, MYLIST }
 
 data class HomeContentSection(val id: String, val title: String, val items: List<HomeContentItem>)
 
+data class HomeHero(
+    val tab: TopNavTab,
+    val content: HomeContentItem,
+)
+
+data class HomeTopTenState(
+    val items: List<HomeTopTenItem>,
+) {
+    val isNotEmpty: Boolean get() = items.isNotEmpty()
+
+    companion object {
+        val Empty = HomeTopTenState(emptyList())
+    }
+}
+
+data class HomeTopTenItem(
+    val rank: Int,
+    val content: HomeContentItem.VodMovie,
+)
+
+internal fun normalizeTopTen(rankedMovies: List<RankedMovie>): HomeTopTenState = HomeTopTenState(
+    rankedMovies.take(10).mapIndexed { index, rankedMovie ->
+        HomeTopTenItem(rank = index + 1, content = HomeContentItem.VodMovie(rankedMovie.movie))
+    },
+)
+
+internal fun selectHero(
+    tab: TopNavTab,
+    movies: List<HomeContentItem.VodMovie>,
+    series: List<HomeContentItem.VodSeries>,
+    fallback: HomeContentItem,
+): HomeHero {
+    val content = when (tab) {
+        TopNavTab.HOME -> movies.firstOrNull { it.movie.featured }
+            ?: series.firstOrNull { it.series.featured }
+            ?: movies.firstOrNull()
+            ?: series.firstOrNull()
+            ?: fallback
+        TopNavTab.MOVIES -> movies.firstOrNull { it.movie.featured } ?: movies.firstOrNull() ?: fallback
+        TopNavTab.SERIES -> series.firstOrNull { it.series.featured } ?: series.firstOrNull() ?: fallback
+        TopNavTab.LIVE, TopNavTab.MYLIST -> fallback
+    }
+    return HomeHero(tab, content)
+}
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val profileRepository: ProfileRepository,
     private val channelRepository: ChannelRepository,
     private val movieRepository: MovieRepository,
+    private val topMoviesRepository: TopMoviesRepository,
     private val seriesRepository: SeriesRepository,
     private val favoritesRepository: FavoritesRepository,
     private val catalogUpdatesRepository: CatalogUpdatesRepository,
@@ -177,6 +230,7 @@ class HomeViewModel @Inject constructor(
     private var channels: List<Channel> = emptyList()
     private var movies: List<Movie> = emptyList()
     private var series: List<Series> = emptyList()
+    private var topTen = HomeTopTenState.Empty
     private var favoriteIds: Set<String> = emptySet()
     private var playbackProgress: List<PlaybackProgress> = emptyList()
 	private var progressEpisodes: List<Episode> = emptyList()
@@ -207,9 +261,13 @@ class HomeViewModel @Inject constructor(
     fun onContentFocused(contentId: String) {
         val success = _uiState.value as? HomeUiState.Success ?: return
         val content = success.sections.flatMap { it.items }.firstOrNull { it.id == contentId } ?: return
-        if (success.focusedContentId == contentId) return
+        if (success.focusedContentId == contentId || !contentBelongsToTab(content, success.currentTab)) return
         savedStateHandle[FOCUSED_CONTENT_ID_KEY] = contentId
-        _uiState.value = success.copy(focusedContentId = contentId, heroContent = content)
+        _uiState.value = success.copy(
+            focusedContentId = contentId,
+            heroContent = content,
+            hero = HomeHero(success.currentTab, content),
+        )
     }
 
     fun onTabSelected(tab: TopNavTab) {
@@ -261,17 +319,27 @@ class HomeViewModel @Inject constructor(
         val categoriesResult = async { channelRepository.getCategories(profileId) }
         val channelsResult = async { channelRepository.getChannels(profileId) }
         val moviesResult = async { movieRepository.getMovies(profileId) }
+        val topMoviesResult = async { topMoviesRepository.getTopMovies(profileId) }
         val seriesResult = async { seriesRepository.getSeries(profileId) }
 		val progressResult = async { progressRepository.listProgress(profileId) }
         val loadedCategories = (categoriesResult.await() as? AppResult.Success)?.value ?: return@coroutineScope null
         val loadedChannels = (channelsResult.await() as? AppResult.Success)?.value ?: return@coroutineScope null
         val loadedMovies = (moviesResult.await() as? AppResult.Success)?.value ?: return@coroutineScope null
         val loadedSeries = (seriesResult.await() as? AppResult.Success)?.value ?: return@coroutineScope null
+		val loadedTopMovies = (topMoviesResult.await() as? AppResult.Success)?.value.orEmpty()
 		val loadedProgress = (progressResult.await() as? AppResult.Success)?.value.orEmpty()
 		val loadedEpisodes = loadedProgress.filter { it.contentType == ContentType.EPISODE && !it.completed }
 			.map { progress -> async { (seriesRepository.getEpisode(profileId, progress.contentId) as? AppResult.Success)?.value } }
 			.awaitAll().filterNotNull()
-        CatalogSnapshot(loadedCategories, loadedChannels, loadedMovies, loadedSeries, loadedProgress, loadedEpisodes)
+        CatalogSnapshot(
+            loadedCategories,
+            loadedChannels,
+            loadedMovies,
+            loadedSeries,
+            normalizeTopTen(loadedTopMovies),
+            loadedProgress,
+            loadedEpisodes,
+        )
     }
 
     private fun applyCatalog(snapshot: CatalogSnapshot) {
@@ -279,6 +347,7 @@ class HomeViewModel @Inject constructor(
         channels = snapshot.channels
         movies = snapshot.movies
         series = snapshot.series
+		topTen = snapshot.topTen
 		playbackProgress = snapshot.progress
 		progressEpisodes = snapshot.progressEpisodes
         if (channels.isEmpty() && movies.isEmpty() && series.isEmpty()) {
@@ -335,10 +404,36 @@ class HomeViewModel @Inject constructor(
         }
         val visible = sections.flatMap { it.items }
         val fallback = visible.firstOrNull() ?: movieItems.firstOrNull() ?: seriesItems.firstOrNull() ?: channelItems.firstOrNull() ?: return
-        val restoredId = savedStateHandle.get<String>(FOCUSED_CONTENT_ID_KEY)
-        val hero = visible.firstOrNull { it.id == restoredId } ?: fallback
-        savedStateHandle[FOCUSED_CONTENT_ID_KEY] = hero.id
-        _uiState.value = HomeUiState.Success(profileName, hero, sections, hero.id, currentTab, favoriteIds, progressByContent)
+        val existingHero = (_uiState.value as? HomeUiState.Success)?.hero
+        val selectedHero = selectHero(currentTab, movieItems, seriesItems, fallback)
+        val restoredLiveHero = savedStateHandle.get<String>(FOCUSED_CONTENT_ID_KEY)
+            ?.let { restoredId -> visible.firstOrNull { it.id == restoredId } }
+            ?.takeIf { currentTab == TopNavTab.HOME && movieItems.isEmpty() && seriesItems.isEmpty() }
+            ?.let { HomeHero(currentTab, it) }
+        val hero = existingHero
+            ?.takeIf { it.tab == currentTab && contentBelongsToTab(it.content, currentTab) }
+            ?.let { currentHero -> visible.firstOrNull { it.id == currentHero.content.id }?.let { HomeHero(currentTab, it) } }
+            ?: restoredLiveHero
+            ?: selectedHero
+        savedStateHandle[FOCUSED_CONTENT_ID_KEY] = hero.content.id
+        _uiState.value = HomeUiState.Success(
+            profileName = profileName,
+            heroContent = hero.content,
+            sections = sections,
+            focusedContentId = hero.content.id,
+            currentTab = currentTab,
+            favoriteIds = favoriteIds,
+            progress = progressByContent,
+            hero = hero,
+            topTen = topTen,
+        )
+    }
+
+    private fun contentBelongsToTab(content: HomeContentItem, tab: TopNavTab): Boolean = when (tab) {
+        TopNavTab.HOME, TopNavTab.MYLIST -> true
+        TopNavTab.MOVIES -> content is HomeContentItem.VodMovie
+        TopNavTab.SERIES -> content is HomeContentItem.VodSeries
+        TopNavTab.LIVE -> content is HomeContentItem.Live
     }
 
     private fun showError() {
@@ -351,6 +446,7 @@ class HomeViewModel @Inject constructor(
         val channels: List<Channel>,
         val movies: List<Movie>,
         val series: List<Series>,
+		val topTen: HomeTopTenState,
 		val progress: List<PlaybackProgress>,
 		val progressEpisodes: List<Episode>,
     )

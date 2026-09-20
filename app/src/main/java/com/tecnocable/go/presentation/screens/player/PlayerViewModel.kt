@@ -73,6 +73,7 @@ sealed interface PlayerUiState {
     data class ParentalUnlock(val content: PlayerContent, val invalidPin: Boolean = false, val isSubmitting: Boolean = false) : PlayerUiState {
         val channel get() = content
     }
+    data class ParentalSetup(val content: PlayerContent) : PlayerUiState
     data class Denied(val message: PlayerUiMessage) : PlayerUiState
     data class Error(val message: PlayerUiMessage = PlayerUiMessage.PlaybackFailed) : PlayerUiState
 }
@@ -317,12 +318,19 @@ class PlayerViewModel @Inject constructor(
 					)
                     loadPreviewFrames(content.id, readyInfo, retries = 6)
                 }
-                is AppResult.Failure -> if (result.error == AppError.ParentalAuthorizationRequired) {
-                    pendingProfileId = profile.id
-                    _uiState.value = PlayerUiState.ParentalUnlock(content)
-                } else {
-                    pendingProfileId = null
-                    publishFailure(result.error)
+                is AppResult.Failure -> when (result.error) {
+                    AppError.ParentalAuthorizationRequired -> {
+                        pendingProfileId = profile.id
+                        _uiState.value = PlayerUiState.ParentalUnlock(content)
+                    }
+                    AppError.ParentalSetupRequired -> {
+                        pendingProfileId = null
+                        _uiState.value = PlayerUiState.ParentalSetup(content)
+                    }
+                    else -> {
+                        pendingProfileId = null
+                        publishFailure(result.error)
+                    }
                 }
             }
         }

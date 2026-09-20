@@ -2,6 +2,9 @@ package com.tecnocable.go.presentation.screens.profiles
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +51,9 @@ import com.tecnocable.go.presentation.theme.TvDimensions
 @Composable
 fun ProfilesRoute(
     onProfileSelected: () -> Unit,
+    onManageProfiles: () -> Unit = {},
+    requestManagementFocus: Boolean = false,
+    onManagementFocusHandled: () -> Unit = {},
     viewModel: ProfilesViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -58,7 +64,14 @@ fun ProfilesRoute(
             onProfileSelected()
         }
     }
-    ProfilesScreen(uiState, viewModel::selectProfile, viewModel::retry)
+    ProfilesScreen(
+        uiState = uiState,
+        onSelectProfile = viewModel::selectProfile,
+        onRetry = viewModel::retry,
+        onManageProfiles = onManageProfiles,
+        requestManagementFocus = requestManagementFocus,
+        onManagementFocusHandled = onManagementFocusHandled,
+    )
 }
 
 @Composable
@@ -66,6 +79,9 @@ fun ProfilesScreen(
     uiState: ProfilesUiState,
     onSelectProfile: (String) -> Unit,
     onRetry: () -> Unit,
+    onManageProfiles: () -> Unit = {},
+    requestManagementFocus: Boolean = false,
+    onManagementFocusHandled: () -> Unit = {},
 ) {
     Box(
         modifier = Modifier
@@ -85,13 +101,26 @@ fun ProfilesScreen(
         when (uiState) {
             ProfilesUiState.Loading -> ProfilesStatus(stringResource(R.string.profiles_loading))
             ProfilesUiState.Error -> ProfilesError(onRetry)
-            is ProfilesUiState.Success -> ProfilesContent(uiState, onSelectProfile)
+            is ProfilesUiState.Success -> ProfilesContent(
+                uiState,
+                onSelectProfile,
+                onManageProfiles,
+                requestManagementFocus,
+                onManagementFocusHandled,
+            )
         }
     }
 }
 
 @Composable
-private fun ProfilesContent(state: ProfilesUiState.Success, onSelectProfile: (String) -> Unit) {
+private fun ProfilesContent(
+    state: ProfilesUiState.Success,
+    onSelectProfile: (String) -> Unit,
+    onManageProfiles: () -> Unit,
+    requestManagementFocus: Boolean,
+    onManagementFocusHandled: () -> Unit,
+) {
+    var initialProfileFocusConsumed by remember(state.selectedProfileId) { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -118,10 +147,70 @@ private fun ProfilesContent(state: ProfilesUiState.Success, onSelectProfile: (St
                     profile = profile,
                     selected = profile.id == state.selectedProfileId,
                     loading = profile.id == state.selectingProfileId,
-                    requestInitialFocus = profile.id == state.selectedProfileId,
+                    requestInitialFocus = !requestManagementFocus &&
+                        !initialProfileFocusConsumed &&
+                        profile.id == state.selectedProfileId,
+                    onInitialFocusHandled = { initialProfileFocusConsumed = true },
                     onClick = { onSelectProfile(profile.id) },
                 )
             }
+            item(key = "manage-profiles") {
+                ManageProfilesCard(
+                    requestInitialFocus = requestManagementFocus,
+                    onFocusHandled = onManagementFocusHandled,
+                    onClick = onManageProfiles,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManageProfilesCard(
+    requestInitialFocus: Boolean,
+    onFocusHandled: () -> Unit,
+    onClick: () -> Unit,
+) {
+    val requester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(requestInitialFocus) {
+        if (requestInitialFocus) runCatching { requester.requestFocus() }
+    }
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .size(196.dp, 196.dp)
+            .focusRequester(requester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused && requestInitialFocus) onFocusHandled()
+            }
+            .testTag("profiles-manage"),
+        colors = CardDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+        ),
+        border = CardDefaults.border(
+            border = Border(BorderStroke(TecnocableSpacing.restingBorder, MaterialTheme.colorScheme.borderVariant)),
+            focusedBorder = Border(BorderStroke(TecnocableSpacing.focusBorder, TecnocableColors.Cyan300)),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(TecnocableSpacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.profiles_manage),
+                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(TecnocableSpacing.xs))
+            Text(
+                text = stringResource(R.string.profiles_manage_hint),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }
@@ -132,25 +221,30 @@ private fun ProfileCard(
     selected: Boolean,
     loading: Boolean,
     requestInitialFocus: Boolean,
+    onInitialFocusHandled: () -> Unit,
     onClick: () -> Unit,
 ) {
     val requester = remember(profile.id) { FocusRequester() }
     var focused by remember(profile.id) { mutableStateOf(false) }
+    val avatarSize = (LocalConfiguration.current.screenWidthDp * .16f).dp.coerceIn(128.dp, 216.dp)
     LaunchedEffect(requestInitialFocus) {
         if (requestInitialFocus) requester.requestFocus()
     }
     Card(
         onClick = onClick,
         modifier = Modifier
-            .size(TvDimensions.profileCardWidth, TvDimensions.profileCardHeight)
+            .size(avatarSize + 32.dp, avatarSize + 104.dp)
             .focusRequester(requester)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused && requestInitialFocus) onInitialFocusHandled()
+            }
             .semantics { this.selected = selected }
             .testTag("profile-${profile.id}"),
         colors = CardDefaults.colors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            containerColor = MaterialTheme.colorScheme.background,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            focusedContainerColor = MaterialTheme.colorScheme.background,
             focusedContentColor = MaterialTheme.colorScheme.onSurface,
             pressedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         ),
@@ -158,11 +252,11 @@ private fun ProfileCard(
         border = CardDefaults.border(
             border = Border(
                 BorderStroke(
-                    TecnocableSpacing.restingBorder,
-                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.borderVariant,
+                    0.dp,
+                    MaterialTheme.colorScheme.background,
                 ),
             ),
-            focusedBorder = Border(BorderStroke(TecnocableSpacing.focusBorder, MaterialTheme.colorScheme.border)),
+            focusedBorder = Border(BorderStroke(0.dp, TecnocableColors.Cyan300)),
         ),
     ) {
         Column(
@@ -170,10 +264,11 @@ private fun ProfileCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
         ) {
-            ProfileAvatar(profile, Modifier.size(TvDimensions.profileAvatarSize))
+            ProfileAvatar(profile, Modifier.size(avatarSize)
+                .border(if (focused) 3.dp else 0.dp, TecnocableColors.Cyan300, MaterialTheme.shapes.medium))
             Text(
                 text = if (loading) stringResource(R.string.profiles_entering) else profile.name,
-                color = if (focused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
             )

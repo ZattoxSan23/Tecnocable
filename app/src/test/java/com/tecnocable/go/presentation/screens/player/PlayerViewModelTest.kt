@@ -459,6 +459,19 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun parentalSetupRequiredOffersTheDedicatedSetupFlow() = runTest {
+        val viewModel = playerViewModel(
+            playback = FakePlaybackRepository(AppResult.Failure(AppError.ParentalSetupRequired)),
+        )
+
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as PlayerUiState.ParentalSetup
+        assertEquals("channel-one", state.content.id)
+        assertFalse(state.toString().contains("m3u8", ignoreCase = true))
+    }
+
+    @Test
     fun invalidParentalPinStaysBlockedAndNeverRetriesPlayback() = runTest {
         val playback = FakePlaybackRepository(AppResult.Failure(AppError.ParentalAuthorizationRequired))
         val parental = FakeParentalRepository(AppResult.Failure(AppError.ParentalPinInvalid))
@@ -471,7 +484,7 @@ class PlayerViewModelTest {
         val state = viewModel.uiState.value as PlayerUiState.ParentalUnlock
         assertTrue(state.invalidPin)
         assertFalse(state.isSubmitting)
-        assertEquals(listOf("profile-one" to "0000"), parental.requests)
+        assertEquals(listOf("0000"), parental.requests)
         assertEquals(1, playback.requests.size)
     }
 
@@ -498,7 +511,7 @@ class PlayerViewModelTest {
             nextResult = nextPlayback,
         )
         val parental = FakeParentalRepository(
-            AppResult.Success(ParentalGrant(Instant.parse("2026-08-25T21:00:00Z"))),
+            AppResult.Success(ParentalGrant("grant", Instant.parse("2026-08-25T21:00:00Z"))),
         )
         val viewModel = playerViewModel(playback = playback, parental = parental)
         advanceUntilIdle()
@@ -507,7 +520,7 @@ class PlayerViewModelTest {
         advanceUntilIdle()
 
         assertTrue(viewModel.uiState.value is PlayerUiState.Ready)
-        assertEquals(listOf("profile-one" to "1234"), parental.requests)
+        assertEquals(listOf("1234"), parental.requests)
         assertEquals(2, playback.requests.size)
     }
 
@@ -823,12 +836,16 @@ class PlayerViewModelTest {
     private class FakeParentalRepository(
         private val result: AppResult<ParentalGrant>,
     ) : ParentalRepository {
-        val requests = mutableListOf<Pair<String, String>>()
+        val requests = mutableListOf<String>()
 
-        override suspend fun validatePin(profileId: String, pin: String): AppResult<ParentalGrant> {
-            requests += profileId to pin
+        override suspend fun authorize(pin: String): AppResult<ParentalGrant> {
+            requests += pin
             return result
         }
+
+        override fun currentGrantTokenForPlayback(): String? = null
+
+        override fun clearGrant() = Unit
     }
 
     private class BlockingParentalRepository(
@@ -836,9 +853,13 @@ class PlayerViewModelTest {
     ) : ParentalRepository {
         var requests = 0
 
-        override suspend fun validatePin(profileId: String, pin: String): AppResult<ParentalGrant> {
+        override suspend fun authorize(pin: String): AppResult<ParentalGrant> {
             requests++
             return result.await()
         }
+
+        override fun currentGrantTokenForPlayback(): String? = null
+
+        override fun clearGrant() = Unit
     }
 }

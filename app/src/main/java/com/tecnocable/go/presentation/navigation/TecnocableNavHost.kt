@@ -24,8 +24,11 @@ import com.tecnocable.go.presentation.screens.series.SeriesRoute
 import com.tecnocable.go.presentation.screens.login.LoginRoute
 import com.tecnocable.go.presentation.screens.player.PlayerRoute
 import com.tecnocable.go.presentation.screens.profiles.ProfilesRoute
+import com.tecnocable.go.presentation.screens.profiles.ProfileManagementRoute
 import com.tecnocable.go.presentation.screens.account.AccountDestination
 import com.tecnocable.go.presentation.screens.account.AccountRoute
+
+private const val RESTORE_PROFILE_MANAGEMENT_FOCUS = "restore-profile-management-focus"
 
 @Composable
 fun TecnocableNavHost() {
@@ -57,13 +60,25 @@ fun TecnocableNavHost() {
                 },
             )
         }
-        composable(AppRoute.Profiles.route) {
-            ProfilesRoute(onProfileSelected = {
-                navController.navigate(AppRoute.Home.route) {
-                    popUpTo(AppRoute.Profiles.route) { inclusive = true }
-                    launchSingleTop = true
-                }
-            })
+        composable(AppRoute.Profiles.route) { entry ->
+            val restoreManagementFocus by entry.savedStateHandle
+                .getStateFlow(RESTORE_PROFILE_MANAGEMENT_FOCUS, false)
+                .collectAsStateWithLifecycle()
+            ProfilesRoute(
+                onProfileSelected = {
+                    navController.navigate(AppRoute.Home.route) {
+                        popUpTo(AppRoute.Profiles.route) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+                onManageProfiles = {
+                    navController.navigate(AppRoute.ProfileManagement.route) { launchSingleTop = true }
+                },
+                requestManagementFocus = restoreManagementFocus,
+                onManagementFocusHandled = {
+                    entry.savedStateHandle[RESTORE_PROFILE_MANAGEMENT_FOCUS] = false
+                },
+            )
         }
         composable(AppRoute.Home.route) {
             val homeViewModel: HomeViewModel = hiltViewModel()
@@ -119,11 +134,20 @@ fun TecnocableNavHost() {
                         popUpTo(AppRoute.Account.route) { inclusive = true }
                         launchSingleTop = true
                     }
+                    AccountDestination.ProfileManagement -> navController.navigate(AppRoute.ProfileManagement.route) {
+                        launchSingleTop = true
+                    }
                     AccountDestination.Login -> navController.navigate(AppRoute.Login.route) {
                         popUpTo(AppRoute.Home.route) { inclusive = true }
                         launchSingleTop = true
                     }
                 }
+            })
+        }
+        composable(AppRoute.ProfileManagement.route) {
+            ProfileManagementRoute(onBack = {
+                navController.previousBackStackEntry?.savedStateHandle?.set(RESTORE_PROFILE_MANAGEMENT_FOCUS, true)
+                navController.popBackStack()
             })
         }
         composable(
@@ -140,6 +164,8 @@ fun TecnocableNavHost() {
                 }
             }, onOpenSeries = { seriesId ->
                 navController.navigate(AppRoute.Series.create(seriesId))
+            }, onOpenProfileManagement = {
+                navController.navigate(AppRoute.ProfileManagement.route) { launchSingleTop = true }
             })
         }
     }

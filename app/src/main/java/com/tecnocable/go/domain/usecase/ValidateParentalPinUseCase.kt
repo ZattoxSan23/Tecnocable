@@ -12,7 +12,7 @@ class ValidateParentalPinUseCase(
         if (pin.length != PIN_LENGTH || pin.any { !it.isDigit() }) {
             return AppResult.Failure(AppError.ParentalPinInvalid)
         }
-        return parentalRepository.validatePin(profileId, pin)
+        return parentalRepository.authorize(pin)
     }
 
     private companion object {

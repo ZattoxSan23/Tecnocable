@@ -120,7 +120,13 @@ import kotlin.math.min
 import kotlinx.coroutines.delay
 
 @Composable
-fun PlayerRoute(onBack: () -> Unit = {}, onPlayNextEpisode: (String) -> Unit = {}, onOpenSeries: (String) -> Unit = {}, viewModel: PlayerViewModel = hiltViewModel()) {
+fun PlayerRoute(
+    onBack: () -> Unit = {},
+    onPlayNextEpisode: (String) -> Unit = {},
+    onOpenSeries: (String) -> Unit = {},
+    onOpenProfileManagement: () -> Unit = {},
+    viewModel: PlayerViewModel = hiltViewModel(),
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     PlayerScreen(
         uiState = uiState,
@@ -130,6 +136,7 @@ fun PlayerRoute(onBack: () -> Unit = {}, onPlayNextEpisode: (String) -> Unit = {
         onReleasePlayback = viewModel::releasePlayback,
         onPlayNextEpisode = onPlayNextEpisode,
         onOpenSeries = onOpenSeries,
+        onOpenProfileManagement = onOpenProfileManagement,
         onBack = onBack,
         viewModel = viewModel,
     )
@@ -144,6 +151,7 @@ fun PlayerScreen(
     onReleasePlayback: () -> Unit = {},
     onPlayNextEpisode: (String) -> Unit = {},
     onOpenSeries: (String) -> Unit = {},
+    onOpenProfileManagement: () -> Unit = {},
     onBack: () -> Unit = {},
     viewModel: PlayerViewModel? = null,
 ) {
@@ -161,8 +169,67 @@ fun PlayerScreen(
             requireNotNull(viewModel) { "PlayerViewModel is required for a ready player" },
         )
         is PlayerUiState.ParentalUnlock -> ParentalUnlockScreen(uiState, onSubmitParentalPin)
+        is PlayerUiState.ParentalSetup -> ParentalSetupScreen(uiState, onOpenProfileManagement, onRetry)
         is PlayerUiState.Denied -> PlayerFailure(messageText(uiState.message), onRetry)
         is PlayerUiState.Error -> PlayerFailure(messageText(uiState.message), onRetry)
+    }
+}
+
+@Composable
+private fun ParentalSetupScreen(
+    state: PlayerUiState.ParentalSetup,
+    onOpenProfileManagement: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val manageRequester = remember { FocusRequester() }
+    val retryRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { manageRequester.requestFocus() }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = TecnocableSpacing.xxl, vertical = TecnocableSpacing.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        AgeRatingBadge(state.content.ageRating)
+        Spacer(Modifier.height(TecnocableSpacing.sm))
+        Text(
+            text = stringResource(R.string.player_parental_setup_title),
+            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.displayLarge,
+        )
+        Spacer(Modifier.height(TecnocableSpacing.xs))
+        Text(
+            text = state.content.title,
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Spacer(Modifier.height(TecnocableSpacing.xs))
+        Text(
+            text = stringResource(R.string.player_parental_setup_supporting),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.height(TecnocableSpacing.md))
+        Row(horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.md)) {
+            Button(
+                onClick = onOpenProfileManagement,
+                modifier = Modifier.focusRequester(manageRequester).testTag("player-parental-setup"),
+            ) {
+                Text(stringResource(R.string.player_parental_setup_action))
+            }
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.focusRequester(retryRequester).testTag("player-parental-setup-retry"),
+                colors = androidx.tv.material3.ButtonDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
+            ) {
+                Text(stringResource(R.string.player_retry))
+            }
+        }
     }
 }
 

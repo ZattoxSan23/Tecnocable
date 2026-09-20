@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
@@ -127,6 +127,8 @@ function App() {
             <Categories session={session} />
           ) : page === "featured" ? (
             <Featured session={session} />
+          ) : page === "profile-templates" && session.role === "SUPER_ADMIN" ? (
+            <ProfileTemplates session={session} />
           ) : page === "administrators" ? (
             <Administrators session={session} />
           ) : (
@@ -252,10 +254,10 @@ function DeviceActivation() {
           <>
             <p className="eyebrow">ACTIVAR TELEVISOR</p>
             <h1 id="activation-title">Inicia sesión desde tu celular</h1>
-            <p className="activation-help">Confirma el código que aparece en tu TV e ingresa los datos de tu cuenta.</p>
+            <p className="activation-help">Confirma el código de vinculación que aparece en tu TV e ingresa los datos de tu cuenta.</p>
             <form onSubmit={submit}>
               <label>
-                Código de la TV
+                Código de vinculación del televisor
                 <input
                   value={code}
                   onChange={(event) => setCode(event.target.value.toUpperCase())}
@@ -292,7 +294,7 @@ function DeviceActivation() {
                 {status === "loading" ? "Vinculando…" : "Vincular televisor"}
               </button>
             </form>
-            <small>El código vence pronto y solo puede usarse una vez.</small>
+            <small>El código vence y se usa una sola vez; no es tu PIN parental.</small>
           </>
         )}
       </section>
@@ -319,6 +321,7 @@ function Nav({
   const items = [
     ["Dashboard", "dashboard"],
     ...(role === "SUPPORT" ? [] : catalog),
+    ...(role === "SUPER_ADMIN" ? [["Perfiles predefinidos", "profile-templates"]] : []),
     ...(role === "SUPER_ADMIN" || role === "SUPPORT"
       ? [["Clientes", "customers"]]
       : []),
@@ -471,6 +474,38 @@ function Field({
     </label>
   );
 }
+function AdultContentField({
+  role,
+  adult,
+  onChange,
+  inherited = false,
+}: {
+  role: string;
+  adult: boolean;
+  onChange: (value: boolean) => void;
+  inherited?: boolean;
+}) {
+  const hintId = useId();
+  return (
+    <div className="field wide">
+      <label className="check-field">
+        <input
+          type="checkbox"
+          checked={adult || inherited}
+          disabled={role !== "SUPER_ADMIN" || inherited}
+          onChange={(event) => onChange(event.target.checked)}
+          aria-describedby={hintId}
+        />
+        <span>Contenido para adultos</span>
+      </label>
+      <small id={hintId}>
+        Solo perfiles adultos con PIN podrán verlo.
+        {inherited && " Heredado de la categoría seleccionada."}
+        {role !== "SUPER_ADMIN" && " Solo Super Admin puede clasificar contenido adulto"}
+      </small>
+    </div>
+  );
+}
 type AdminMovie = {
   id: string;
   title: string;
@@ -489,6 +524,7 @@ type AdminMovie = {
   provider_rating?: number;
   imdb_rating?: number;
   source_status: string;
+  adult: boolean;
 };
 type ProcessingJob = {
   id: string;
@@ -652,12 +688,14 @@ function ProcessingStatus({
   entityId,
   onMessage,
   kick = 0,
+  readOnly = false,
 }: {
   session: Session;
   entityType: "movies" | "episodes";
   entityId: string;
   onMessage: (message: string) => void;
   kick?: number;
+  readOnly?: boolean;
 }) {
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [watching, setWatching] = useState(false);
@@ -743,7 +781,7 @@ function ProcessingStatus({
           <div className="error" style={{marginTop:8,fontSize:13}}>
             {jobs.find(j => j.status === "FAILED")?.error || "La fuente no permitió terminar la preparación. Corrige la URL o confirma soporte Range."}
           </div>
-          <button className="processing-retry" onClick={() => void retry()}>Reintentar preparación</button>
+          <button className="processing-retry" disabled={readOnly} onClick={() => void retry()}>Reintentar preparación</button>
         </>
       )}
     </div>
@@ -772,11 +810,13 @@ function MarkerAnalysisStatus({
   entityType,
   entityId,
   kick = 0,
+  readOnly = false,
 }: {
   session: Session;
   entityType: "movies" | "episodes";
   entityId: string;
   kick?: number;
+  readOnly?: boolean;
 }) {
   const [progress, setProgress] = useState<MarkerAnalysisProgress | null>(null);
   const [certifications, setCertifications] = useState<MarkerCertificationAudit[]>([]);
@@ -905,15 +945,15 @@ function MarkerAnalysisStatus({
               </div>
               <div className="marker-audit-actions">
                 <button
-                  disabled={openingEditor === item.kind || reviewing === item.kind}
+                  disabled={readOnly || openingEditor === item.kind || reviewing === item.kind}
                   onClick={() => void openTimelineEditor(item)}
                 >
                   {openingEditor === item.kind ? "Abriendo..." : "Ver y ajustar"}
                 </button>
                 {!item.locked && item.status !== "REJECTED" && (
                   <>
-                    <button disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "CONFIRM", loadCertifications, setReviewing, setAuditError)}>Confirmar y bloquear</button>
-                    <button className="danger-action" disabled={reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "REJECT", loadCertifications, setReviewing, setAuditError)}>Rechazar</button>
+                    <button disabled={readOnly || reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "CONFIRM", loadCertifications, setReviewing, setAuditError)}>Confirmar y bloquear</button>
+                    <button className="danger-action" disabled={readOnly || reviewing === item.kind} onClick={() => void reviewMarkerCertification(session, entityType, entityId, item, "REJECT", loadCertifications, setReviewing, setAuditError)}>Rechazar</button>
                   </>
                 )}
               </div>
@@ -1299,7 +1339,9 @@ function Movies({
         />
       ) : (
         <div className="content-list">
-          {items.map((item) => (
+          {items.map((item) => {
+            const readOnly = session.role !== "SUPER_ADMIN" && item.adult;
+            return (
             <article className="content-row" key={item.id}>
               {item.artwork_url || item.poster_url ? (
                 <img
@@ -1329,12 +1371,14 @@ function Movies({
                     label={sourceStatusLabel(item.source_status)}
                   />
                   {item.featured && <Status active label="Destacada" />}
+                  {item.adult && <Status active label="Contenido adulto" />}
                 </div>
-                <ProcessingStatus session={session} entityType="movies" entityId={item.id} onMessage={setMessage} kick={prepKick[item.id] || 0} />
-				<MarkerAnalysisStatus session={session} entityType="movies" entityId={item.id} kick={prepKick[item.id] || 0} />
+                {readOnly && <small>Solo Super Admin puede modificar contenido adulto.</small>}
+                <ProcessingStatus readOnly={readOnly} session={session} entityType="movies" entityId={item.id} onMessage={setMessage} kick={prepKick[item.id] || 0} />
+				<MarkerAnalysisStatus readOnly={readOnly} session={session} entityType="movies" entityId={item.id} kick={prepKick[item.id] || 0} />
               </div>
               <div className="row-actions">
-                <button onClick={() => setEditing(item)}>Editar</button>
+                <button disabled={readOnly} onClick={() => setEditing(item)}>Editar</button>
                 <button
                   disabled={item.source_status !== "VALID"}
                   title={
@@ -1346,11 +1390,11 @@ function Movies({
                 >
                   Vista previa
                 </button>
-                <button onClick={() => void validate(item)}>
+                <button disabled={readOnly} onClick={() => void validate(item)}>
                   Validar fuente
                 </button>
                 <button
-                  disabled={item.source_status !== "VALID"}
+                  disabled={readOnly || item.source_status !== "VALID"}
                   title={
                     item.source_status === "VALID"
                       ? "Generar portada y fotogramas para adelantar"
@@ -1361,6 +1405,7 @@ function Movies({
                   Preparar para TV
                 </button>
                 <button
+                  disabled={readOnly}
                   onClick={() =>
                     void update(item, { featured: !item.featured })
                   }
@@ -1369,6 +1414,7 @@ function Movies({
                 </button>
                 <button
                   className="primary-action"
+                  disabled={readOnly}
                   onClick={() =>
                     void update(item, { published: !item.published })
                   }
@@ -1377,6 +1423,7 @@ function Movies({
                 </button>
                 <button
                   className="danger-action"
+                  disabled={readOnly}
                   onClick={() => setDeleting(item)}
                 >
                   Archivar
@@ -1391,12 +1438,14 @@ function Movies({
                 )}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
       {editing && (
         <MovieEditDialog
           item={editing}
+          role={session.role}
           onClose={() => setEditing(null)}
           onSave={async (changes) => {
             await update(editing, changes);
@@ -1434,10 +1483,12 @@ function Movies({
 
 function MovieEditDialog({
   item,
+  role,
   onSave,
   onClose,
 }: {
   item: AdminMovie;
+  role: string;
   onSave: (changes: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -1447,17 +1498,20 @@ function MovieEditDialog({
     [year, setYear] = useState(item.year || 0),
     [runtime, setRuntime] = useState(item.runtime_minutes || 0),
     [age, setAge] = useState(item.age_rating || "ATP"),
+    [adult, setAdult] = useState(item.adult),
     [genres, setGenres] = useState((item.genres ?? []).join(", ")),
     [poster, setPoster] = useState(item.poster_url ?? ""),
     [backdrop, setBackdrop] = useState(item.backdrop_url ?? ""),
     [trailer, setTrailer] = useState(item.trailer_url ?? ""),
     [source, setSource] = useState(""),
     [busy, setBusy] = useState(false);
+  const readOnly = role !== "SUPER_ADMIN" && item.adult;
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
   }, []);
   const save = async () => {
+    if (readOnly) return;
     setBusy(true);
     try {
       const changes: Record<string, unknown> = {
@@ -1466,6 +1520,7 @@ function MovieEditDialog({
         year,
         runtime_minutes: runtime,
         age_rating: age,
+        ...(role === "SUPER_ADMIN" ? { adult } : {}),
         genres: genres
           .split(",")
           .map((x) => x.trim())
@@ -1523,6 +1578,7 @@ function MovieEditDialog({
         <Field label="Clasificación">
           <input value={age} onChange={(e) => setAge(e.target.value)} />
         </Field>
+        <AdultContentField role={role} adult={adult} onChange={setAdult} />
         <Field label="Sinopsis" wide>
           <textarea
             rows={4}
@@ -1573,7 +1629,7 @@ function MovieEditDialog({
         </button>
         <button
           className="button primary"
-          disabled={busy || !title.trim()}
+          disabled={readOnly || busy || !title.trim()}
           onClick={() => void save()}
         >
           {busy ? "Guardando..." : "Guardar cambios"}
@@ -1620,7 +1676,7 @@ function Categories({ session }: { session: Session }) {
     try {
       await request("/admin/categories", session, {
         method: "POST",
-        body: JSON.stringify({ name, publish: true, adult, order }),
+        body: JSON.stringify({ name, publish: true, order, ...(session.role === "SUPER_ADMIN" ? { adult } : {}) }),
       });
       setName("");
       setAdult(false);
@@ -1708,14 +1764,7 @@ function Categories({ session }: { session: Session }) {
               onChange={(e) => setOrder(Number(e.target.value))}
             />
           </Field>
-          <label className="check-field">
-            <input
-              type="checkbox"
-              checked={adult}
-              onChange={(e) => setAdult(e.target.checked)}
-            />
-            <span>Contenido para adultos</span>
-          </label>
+          <AdultContentField role={session.role} adult={adult} onChange={setAdult} />
         </div>
         <button className="button primary" onClick={() => void save()}>
           Crear categoría
@@ -1736,28 +1785,32 @@ function Categories({ session }: { session: Session }) {
         />
       )}
       <div className="content-list">
-        {items.map((x) => (
+        {items.map((x) => {
+          const readOnly = session.role !== "SUPER_ADMIN" && x.adult;
+          return (
           <article className="content-row" key={x.id}>
             <div className="row-main">
               <strong>{x.name}</strong>
               <span>
-                {x.adult ? "Contenido adulto" : "Contenido general"} · Orden{" "}
-                {x.order}
+                Orden {x.order}
               </span>
               <Status
                 active={x.published}
                 label={x.published ? "Visible" : "Oculta"}
               />
+              {x.adult && <Status active label="Contenido adulto" />}
+              {readOnly && <small>Solo Super Admin puede modificar contenido adulto.</small>}
             </div>
             <div className="row-actions">
-              <button onClick={() => setEditing(x)}>Editar</button>
+              <button disabled={readOnly} onClick={() => setEditing(x)}>Editar</button>
               <button
                 className="primary-action"
+                disabled={readOnly}
                 onClick={() => void update(x, { published: !x.published })}
               >
                 {x.published ? "Ocultar" : "Publicar"}
               </button>
-              <button className="danger-action" onClick={() => setDeleting(x)}>
+              <button className="danger-action" disabled={readOnly} onClick={() => setDeleting(x)}>
                 Archivar
               </button>
               {session.role === "SUPER_ADMIN" && (
@@ -1767,11 +1820,13 @@ function Categories({ session }: { session: Session }) {
               )}
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
       {editing && (
         <CategoryEditDialog
           item={editing}
+          role={session.role}
           onClose={() => setEditing(null)}
           onSave={async (changes) => {
             await update(editing, changes);
@@ -1801,10 +1856,12 @@ function Categories({ session }: { session: Session }) {
 }
 function CategoryEditDialog({
   item,
+  role,
   onSave,
   onClose,
 }: {
   item: Category;
+  role: string;
   onSave: (changes: Partial<Category>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -1812,6 +1869,7 @@ function CategoryEditDialog({
     [name, setName] = useState(item.name),
     [order, setOrder] = useState(item.order),
     [adult, setAdult] = useState(item.adult);
+  const readOnly = role !== "SUPER_ADMIN" && item.adult;
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
@@ -1835,14 +1893,7 @@ function CategoryEditDialog({
             onChange={(e) => setOrder(Number(e.target.value))}
           />
         </Field>
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={adult}
-            onChange={(e) => setAdult(e.target.checked)}
-          />
-          <span>Contenido para adultos</span>
-        </label>
+        <AdultContentField role={role} adult={adult} onChange={setAdult} />
       </div>
       <div className="modal-actions">
         <button className="button secondary" onClick={onClose}>
@@ -1850,7 +1901,8 @@ function CategoryEditDialog({
         </button>
         <button
           className="button primary"
-          onClick={() => void onSave({ name, order, adult })}
+          disabled={readOnly}
+          onClick={() => void onSave({ name, order, ...(role === "SUPER_ADMIN" ? { adult } : {}) })}
         >
           Guardar cambios
         </button>
@@ -1879,6 +1931,7 @@ function Channels({ session }: { session: Session }) {
     [categories, setCategories] = useState<Category[]>([]),
     [name, setName] = useState(""),
     [category, setCategory] = useState(""),
+    [adult, setAdult] = useState(false),
     [url, setURL] = useState(""),
     [logo, setLogo] = useState(""),
     [thumbnailInterval, setThumbnailInterval] = useState(30),
@@ -1891,6 +1944,7 @@ function Channels({ session }: { session: Session }) {
     } | null>(null),
     [deleting, setDeleting] = useState<AdminChannel | null>(null),
     [hardDeleting, setHardDeleting] = useState<AdminChannel | null>(null);
+  const inheritedAdult = categories.find((item) => item.id === category)?.adult ?? false;
   const load = async () => {
     try {
       const [cats, channels] = await Promise.all([
@@ -1898,7 +1952,7 @@ function Channels({ session }: { session: Session }) {
         request<{ items: AdminChannel[] }>("/admin/channels", session),
       ]);
       setCategories(cats.items);
-      setCategory((current) => current || cats.items[0]?.id || "");
+      setCategory((current) => current || cats.items.find((item) => session.role === "SUPER_ADMIN" || !item.adult)?.id || "");
       setItems(channels.items);
       setMessage("");
     } catch (e) {
@@ -1911,11 +1965,14 @@ function Channels({ session }: { session: Session }) {
   const save = async () => {
     if (!name.trim() || !category || !url.trim())
       return setMessage("Completa nombre, categoría y URL HLS.");
+    if (session.role !== "SUPER_ADMIN" && inheritedAdult)
+      return setMessage("Solo Super Admin puede clasificar contenido adulto");
     try {
 	  const created = await request<AdminChannel>("/admin/channels", session, {
         method: "POST",
         body: JSON.stringify({
           category_id: category,
+          ...(session.role === "SUPER_ADMIN" ? { adult: adult || inheritedAdult } : {}),
           name,
           logo_url: logo,
           playback_url: url,
@@ -1927,6 +1984,7 @@ function Channels({ session }: { session: Session }) {
       setName("");
       setURL("");
       setLogo("");
+      setAdult(false);
       setCreating(false);
       await load();
 	  setMessage(validation.status === "VALID" ? "Canal guardado y señal validada. Ya puedes publicarlo." : "Canal guardado como borrador; revisa la URL porque la señal no pudo validarse.");
@@ -2045,12 +2103,13 @@ function Channels({ session }: { session: Session }) {
               onChange={(e) => setCategory(e.target.value)}
             >
               {categories.map((x) => (
-                <option value={x.id} key={x.id}>
+                <option value={x.id} key={x.id} disabled={session.role !== "SUPER_ADMIN" && x.adult}>
                   {x.name}
                 </option>
               ))}
             </select>
           </Field>
+          <AdultContentField role={session.role} adult={adult} onChange={setAdult} inherited={inheritedAdult} />
           <Field label="URL HLS" hint="Debe terminar en .m3u8" wide>
             <input
               type="url"
@@ -2074,7 +2133,7 @@ function Channels({ session }: { session: Session }) {
             </select>
           </Field>
         </div>
-        <button className="button primary" onClick={() => void save()}>
+        <button className="button primary" disabled={session.role !== "SUPER_ADMIN" && inheritedAdult} onClick={() => void save()}>
 		  Guardar y validar
         </button>
         <button className="button secondary" onClick={() => setCreating(false)}>
@@ -2093,7 +2152,9 @@ function Channels({ session }: { session: Session }) {
         />
       )}
       <div className="content-list">
-        {items.map((x) => (
+        {items.map((x) => {
+          const readOnly = session.role !== "SUPER_ADMIN" && (x.adult || !!categories.find((category) => category.id === x.category_id)?.adult);
+          return (
           <article className="content-row" key={x.id}>
             {x.artwork_url || x.logo_url ? (
               <img className="thumb" src={x.artwork_url || x.logo_url} alt="" />
@@ -2119,26 +2180,29 @@ function Channels({ session }: { session: Session }) {
                   label={x.active ? "Activo" : "Inactivo"}
                 />
                   <Status active={x.source_status === "VALID"} label={sourceStatusLabel(x.source_status)} />
+                {(x.adult || categories.find((item) => item.id === x.category_id)?.adult) && <Status active label="Contenido adulto" />}
               </div>
+              {readOnly && <small>Solo Super Admin puede modificar contenido adulto.</small>}
             </div>
             <div className="row-actions">
-              <button onClick={() => setEditing(x)}>Editar</button>
+              <button disabled={readOnly} onClick={() => setEditing(x)}>Editar</button>
               <button onClick={() => void openPreview(x)}>Vista previa</button>
-              <button onClick={() => void validate(x)}>Validar fuente</button>
-              <button onClick={() => void capture(x)}>Capturar imagen</button>
-              <button onClick={() => void update(x, { featured: !x.featured })}>
+              <button disabled={readOnly} onClick={() => void validate(x)}>Validar fuente</button>
+              <button disabled={readOnly} onClick={() => void capture(x)}>Capturar imagen</button>
+              <button disabled={readOnly} onClick={() => void update(x, { featured: !x.featured })}>
                 {x.featured ? "Quitar destacado" : "Destacar"}
               </button>
               <button
                 className="primary-action"
+                disabled={readOnly}
                 onClick={() => void update(x, { published: !x.published })}
               >
                 {x.published ? "Despublicar" : "Publicar"}
               </button>
-              <button onClick={() => void update(x, { active: !x.active })}>
+              <button disabled={readOnly} onClick={() => void update(x, { active: !x.active })}>
                 {x.active ? "Desactivar" : "Activar"}
               </button>
-              <button className="danger-action" onClick={() => setDeleting(x)}>
+              <button className="danger-action" disabled={readOnly} onClick={() => setDeleting(x)}>
                 Archivar
               </button>
               {session.role === "SUPER_ADMIN" && (
@@ -2148,11 +2212,13 @@ function Channels({ session }: { session: Session }) {
               )}
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
       {editing && (
         <ChannelEditDialog
           item={editing}
+          role={session.role}
           categories={categories}
           onClose={() => setEditing(null)}
           onSave={async (changes) => {
@@ -2190,11 +2256,13 @@ function Channels({ session }: { session: Session }) {
 }
 function ChannelEditDialog({
   item,
+  role,
   categories,
   onSave,
   onClose,
 }: {
   item: AdminChannel;
+  role: string;
   categories: Category[];
   onSave: (changes: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
@@ -2208,16 +2276,19 @@ function ChannelEditDialog({
     [priority, setPriority] = useState(item.priority),
     [thumbnailInterval, setThumbnailInterval] = useState(item.thumbnail_interval_minutes || 30),
     [source, setSource] = useState("");
+  const inheritedAdult = categories.find((item) => item.id === category)?.adult ?? false;
+  const readOnly = role !== "SUPER_ADMIN" && (item.adult || inheritedAdult || !!categories.find((category) => category.id === item.category_id)?.adult);
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
   }, []);
   const save = () => {
+    if (readOnly) return;
     const changes: Record<string, unknown> = {
       name,
       category_id: category,
       age_rating: age,
-      adult,
+      ...(role === "SUPER_ADMIN" ? { adult: adult || inheritedAdult } : {}),
       logo_url: logo,
       priority,
       thumbnail_interval_minutes: thumbnailInterval,
@@ -2243,7 +2314,7 @@ function ChannelEditDialog({
             onChange={(e) => setCategory(e.target.value)}
           >
             {categories.map((x) => (
-              <option value={x.id} key={x.id}>
+              <option value={x.id} key={x.id} disabled={role !== "SUPER_ADMIN" && x.adult}>
                 {x.name}
               </option>
             ))}
@@ -2284,20 +2355,13 @@ function ChannelEditDialog({
             onChange={(e) => setSource(e.target.value)}
           />
         </Field>
-        <label className="check-field">
-          <input
-            type="checkbox"
-            checked={adult}
-            onChange={(e) => setAdult(e.target.checked)}
-          />
-          <span>Contenido para adultos</span>
-        </label>
+        <AdultContentField role={role} adult={adult} onChange={setAdult} inherited={inheritedAdult} />
       </div>
       <div className="modal-actions">
         <button className="button secondary" onClick={onClose}>
           Cancelar
         </button>
-        <button className="button primary" onClick={() => void save()}>
+        <button className="button primary" disabled={readOnly} onClick={() => void save()}>
           Guardar cambios
         </button>
       </div>
@@ -2311,6 +2375,7 @@ type AdminSeries = {
   description: string;
   year: number;
   age_rating: string;
+  adult: boolean;
   poster_url?: string;
   backdrop_url?: string;
   published: boolean;
@@ -2460,6 +2525,7 @@ function SeriesAdmin({ session }: { session: Session }) {
     [seasonId, setSeasonId] = useState(""),
     [episodes, setEpisodes] = useState<AdminEpisode[]>([]),
     [seriesTitle, setSeriesTitle] = useState(""),
+    [adult, setAdult] = useState(false),
     [seriesDescription, setSeriesDescription] = useState(""),
     [seriesMetadataQuery, setSeriesMetadataQuery] = useState(""),
     [seriesMetadataResults, setSeriesMetadataResults] = useState<MetadataSeries[]>([]),
@@ -2502,13 +2568,38 @@ function SeriesAdmin({ session }: { session: Session }) {
       id: string;
       title: string;
     } | null>(null);
+  const selection = useRef({ seriesId: "", seasonId: "", seasonsRequest: 0, episodesRequest: 0 });
+  const selectSeason = (id: string) => {
+    if (selection.current.seasonId === id) return;
+    selection.current.seasonId = id;
+    selection.current.episodesRequest += 1;
+    setSeasonId(id);
+    setEpisodes([]);
+    setEditingSeason(null);
+    setEditingEpisode(null);
+    setPreview(null);
+    setDeleting(null);
+    setHardDeleting(null);
+    setIntroActive(false);
+  };
+  const selectSeries = (id: string) => {
+    if (selection.current.seriesId === id) return;
+    selection.current.seriesId = id;
+    selection.current.seasonsRequest += 1;
+    setSeriesId(id);
+    setSeasons([]);
+    selectSeason("");
+    setEditingSeries(null);
+    setDeleting(null);
+    setHardDeleting(null);
+  };
   const loadSeries = () =>
     request<{ items: AdminSeries[] }>("/admin/series", session)
       .then((x) => {
         setSeries(x.items);
-        setSeriesId((current) =>
-          x.items.some((s) => s.id === current)
-            ? current
+        selectSeries(
+          x.items.some((s) => s.id === selection.current.seriesId)
+            ? selection.current.seriesId
             : x.items[0]?.id || "",
         );
       })
@@ -2517,27 +2608,36 @@ function SeriesAdmin({ session }: { session: Session }) {
           e instanceof Error ? e.message : "No se cargaron las series",
         ),
       );
-  const loadSeasons = (id: string) =>
-    id
-      ? request<{ items: AdminSeason[] }>(
-          `/admin/series/${id}/seasons`,
-          session,
-        ).then((x) => {
-          setSeasons(x.items);
-          setSeasonId((current) =>
-            x.items.some((s) => s.id === current)
-              ? current
-              : x.items[0]?.id || "",
-          );
-        })
-      : Promise.resolve();
-  const loadEpisodes = (id: string) =>
-    id
-      ? request<{ items: AdminEpisode[] }>(
-          `/admin/seasons/${id}/episodes`,
-          session,
-        ).then((x) => setEpisodes(x.items))
-      : Promise.resolve();
+  const readOnly = session.role !== "SUPER_ADMIN" && !!series.find((item) => item.id === seriesId)?.adult;
+  const loadSeasons = async (id: string) => {
+    if (!id || id !== selection.current.seriesId) return;
+    const requestId = ++selection.current.seasonsRequest;
+    try {
+      const x = await request<{ items: AdminSeason[] }>(`/admin/series/${id}/seasons`, session);
+      if (id !== selection.current.seriesId || requestId !== selection.current.seasonsRequest) return;
+      setSeasons(x.items);
+      selectSeason(
+        x.items.some((season) => season.id === selection.current.seasonId)
+          ? selection.current.seasonId
+          : x.items[0]?.id || "",
+      );
+    } catch (error) {
+      if (id !== selection.current.seriesId || requestId !== selection.current.seasonsRequest) return;
+      setMessage(error instanceof Error ? error.message : "No se cargaron las temporadas");
+    }
+  };
+  const loadEpisodes = async (id: string) => {
+    if (!id || id !== selection.current.seasonId) return;
+    const requestId = ++selection.current.episodesRequest;
+    try {
+      const x = await request<{ items: AdminEpisode[] }>(`/admin/seasons/${id}/episodes`, session);
+      if (id !== selection.current.seasonId || requestId !== selection.current.episodesRequest) return;
+      setEpisodes(x.items);
+    } catch (error) {
+      if (id !== selection.current.seasonId || requestId !== selection.current.episodesRequest) return;
+      setMessage(error instanceof Error ? error.message : "No se cargaron los episodios");
+    }
+  };
   useEffect(() => {
     void loadSeries();
   }, [session]);
@@ -2599,6 +2699,7 @@ function SeriesAdmin({ session }: { session: Session }) {
         body: JSON.stringify({
           metadata_id: selectedSeriesMetadata?.provider_id,
           title: seriesTitle,
+          ...(session.role === "SUPER_ADMIN" ? { adult } : {}),
           description: seriesDescription,
           year: seriesYear,
           genres: seriesGenres.split(",").map((value) => value.trim()).filter(Boolean),
@@ -2637,12 +2738,13 @@ function SeriesAdmin({ session }: { session: Session }) {
         }
       }
       setSeriesTitle("");
+      setAdult(false);
       setSeriesDescription("");
       setSelectedSeriesMetadata(null);
       setSeriesMetadataResults([]);
       setCreatingSeries(false);
       await loadSeries();
-      setSeriesId(created.id);
+      selectSeries(created.id);
       setMessage(
         episodeCount
           ? `Serie creada con ${catalog.length} temporadas y ${episodeCount} episodios. Abre una temporada y pega los enlaces.`
@@ -2684,7 +2786,8 @@ function SeriesAdmin({ session }: { session: Session }) {
         }),
       });
       await loadSeasons(seriesId);
-      setSeasonId(result.id); // auto-select new season and show editor
+      if (selection.current.seriesId !== seriesId) return;
+      selectSeason(result.id); // auto-select new season and show editor
       setMessage(`Temporada ${seasonNumber} creada. Ahora agrega episodios.`);
     } catch (e) {
       setMessage(
@@ -2929,14 +3032,10 @@ function SeriesAdmin({ session }: { session: Session }) {
       });
       setHardDeleting(null);
       if (x.kind === "series") {
-        setSeriesId("");
-        setSeasonId("");
-        setSeasons([]);
-        setEpisodes([]);
+        selectSeries("");
         await loadSeries();
       } else if (x.kind === "seasons") {
-        setSeasonId("");
-        setEpisodes([]);
+        selectSeason("");
         await loadSeasons(seriesId);
       } else {
         await loadEpisodes(seasonId);
@@ -3015,6 +3114,7 @@ function SeriesAdmin({ session }: { session: Session }) {
           <Field label="Backdrop URL">
             <input type="url" value={seriesBackdrop} onChange={(event) => setSeriesBackdrop(event.target.value)} />
           </Field>
+          <AdultContentField role={session.role} adult={adult} onChange={setAdult} />
         </div>
         {selectedSeriesMetadata && <div className="metadata-inline-summary"><strong>{selectedSeriesMetadata.provider_rating ?? "—"}</strong><span>valoración · {selectedSeriesMetadata.provider_vote_count?.toLocaleString() ?? "sin"} votos</span></div>}
         <button className="button primary" onClick={() => void createSeries()}>
@@ -3042,11 +3142,11 @@ function SeriesAdmin({ session }: { session: Session }) {
             {series.map((x) => (
               <button
                 className={`series-choice ${seriesId === x.id ? "selected" : ""}`}
-                onClick={() => setSeriesId(x.id)}
+                onClick={() => selectSeries(x.id)}
                 key={x.id}
               >
                 {x.poster_url ? <img src={x.poster_url} alt="" /> : <span className="series-choice-placeholder">TV</span>}
-                <span><strong>{x.title}</strong><small>{x.year || "Año pendiente"} · {x.provider_rating ?? "sin valoración"}</small></span>
+                <span><strong>{x.title}</strong><small>{x.year || "Año pendiente"} · {x.provider_rating ?? "sin valoración"}</small>{x.adult && <Status active label="Contenido adulto" />}</span>
                 <Status
                   active={x.published}
                   label={x.published ? "Publicada" : "Borrador"}
@@ -3066,6 +3166,7 @@ function SeriesAdmin({ session }: { session: Session }) {
           {seriesId && (
             <div className="panel-actions">
               <button
+                disabled={readOnly}
                 onClick={() =>
                   setEditingSeries(
                     series.find((x) => x.id === seriesId) ?? null,
@@ -3075,6 +3176,7 @@ function SeriesAdmin({ session }: { session: Session }) {
                 Editar serie
               </button>
               <button
+                disabled={readOnly}
                 onClick={() => {
                   const x = series.find((s) => s.id === seriesId);
                   if (x) void updateSeries(x, { published: !x.published });
@@ -3086,6 +3188,7 @@ function SeriesAdmin({ session }: { session: Session }) {
               </button>
               <button
                 className="danger-action"
+                disabled={readOnly}
                 onClick={() => {
                   const x = series.find((s) => s.id === seriesId);
                   if (x)
@@ -3108,6 +3211,7 @@ function SeriesAdmin({ session }: { session: Session }) {
               )}
             </div>
           )}
+          {readOnly && <p className="form-help">Solo Super Admin puede modificar contenido adulto.</p>}
         </section>
         <section className="workspace-panel">
           <h3>2. Temporadas</h3>
@@ -3122,7 +3226,7 @@ function SeriesAdmin({ session }: { session: Session }) {
             </Field>
             <button
               className="button secondary"
-              disabled={!seriesId}
+              disabled={readOnly || !seriesId}
               onClick={() => void createSeason()}
             >
               Añadir temporada
@@ -3132,7 +3236,7 @@ function SeriesAdmin({ session }: { session: Session }) {
             {seasons.map((x) => (
               <button
                 className={seasonId === x.id ? "selected" : ""}
-                onClick={() => setSeasonId(x.id)}
+                onClick={() => selectSeason(x.id)}
                 key={x.id}
               >
                 <span>{x.title || `Temporada ${x.season_number}`}</span>
@@ -3143,6 +3247,7 @@ function SeriesAdmin({ session }: { session: Session }) {
           {seasonId && (
             <div className="panel-actions">
               <button
+                disabled={readOnly}
                 onClick={() =>
                   setEditingSeason(
                     seasons.find((season) => season.id === seasonId) ?? null,
@@ -3151,11 +3256,12 @@ function SeriesAdmin({ session }: { session: Session }) {
               >
                 Editar temporada
               </button>
-              <button disabled={introActive || introRequesting} onClick={() => void detectSeasonIntros()}>
+              <button disabled={readOnly || introActive || introRequesting} onClick={() => void detectSeasonIntros()}>
                 {introRequesting ? "Iniciando análisis…" : introActive ? "Analizando intros…" : "Detectar intros automáticamente"}
               </button>
               <button
                 className="danger-action"
+                disabled={readOnly}
                 onClick={() => {
                   const x = seasons.find((s) => s.id === seasonId);
                   if (x)
@@ -3247,22 +3353,23 @@ function SeriesAdmin({ session }: { session: Session }) {
                     />
                     <Status active={x.source_status === "VALID"} label={sourceStatusLabel(x.source_status)} />
                   </div>
-                  <ProcessingStatus session={session} entityType="episodes" entityId={x.id} onMessage={setMessage} kick={prepKick[x.id] || 0} />
-				  <MarkerAnalysisStatus session={session} entityType="episodes" entityId={x.id} kick={prepKick[x.id] || 0} />
+                  <ProcessingStatus readOnly={readOnly} session={session} entityType="episodes" entityId={x.id} onMessage={setMessage} kick={prepKick[x.id] || 0} />
+				  <MarkerAnalysisStatus readOnly={readOnly} session={session} entityType="episodes" entityId={x.id} kick={prepKick[x.id] || 0} />
                 </div>
                 <div className="row-actions">
-                  <button onClick={() => setEditingEpisode(x)}>Editar</button>
+                  <button disabled={readOnly} onClick={() => setEditingEpisode(x)}>Editar</button>
                   <button onClick={() => void openPreview(x)}>
                     Vista previa
                   </button>
-                  <button onClick={() => void validateEpisode(x)}>
+                  <button disabled={readOnly} onClick={() => void validateEpisode(x)}>
                     Validar fuente
                   </button>
-                  <button onClick={() => void captureEpisode(x)}>
+                  <button disabled={readOnly} onClick={() => void captureEpisode(x)}>
                     Preparar para TV
                   </button>
                   <button
                     className="primary-action"
+                    disabled={readOnly}
                     onClick={() =>
                       void updateEpisode(x, { published: !x.published })
                     }
@@ -3271,6 +3378,7 @@ function SeriesAdmin({ session }: { session: Session }) {
                   </button>
                   <button
                     className="danger-action"
+                    disabled={readOnly}
                     onClick={() =>
                       setDeleting({
                         kind: "episodes",
@@ -3303,6 +3411,7 @@ function SeriesAdmin({ session }: { session: Session }) {
       {editingSeries && (
         <SeriesEditDialog
           item={editingSeries}
+          role={session.role}
           onClose={() => setEditingSeries(null)}
           onSave={async (changes) => {
             await updateSeries(editingSeries, changes);
@@ -3573,10 +3682,12 @@ function SeasonEditDialog({
 }
 function SeriesEditDialog({
   item,
+  role,
   onSave,
   onClose,
 }: {
   item: AdminSeries;
+  role: string;
   onSave: (x: Record<string, unknown>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -3585,8 +3696,10 @@ function SeriesEditDialog({
     [description, setDescription] = useState(item.description),
     [year, setYear] = useState(item.year),
     [age, setAge] = useState(item.age_rating),
+    [adult, setAdult] = useState(item.adult),
     [poster, setPoster] = useState(item.poster_url ?? ""),
     [backdrop, setBackdrop] = useState(item.backdrop_url ?? "");
+  const readOnly = role !== "SUPER_ADMIN" && item.adult;
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
@@ -3613,6 +3726,7 @@ function SeriesEditDialog({
         <Field label="Clasificación">
           <input value={age} onChange={(e) => setAge(e.target.value)} />
         </Field>
+        <AdultContentField role={role} adult={adult} onChange={setAdult} />
         <Field label="Descripción" wide>
           <textarea
             rows={4}
@@ -3636,12 +3750,14 @@ function SeriesEditDialog({
         </button>
         <button
           className="button primary"
+          disabled={readOnly}
           onClick={() =>
             void onSave({
               title,
               description,
               year,
               age_rating: age,
+              ...(role === "SUPER_ADMIN" ? { adult } : {}),
               poster_url: poster,
               backdrop_url: backdrop,
             })
@@ -3799,6 +3915,7 @@ type FeaturedItem = {
   featured: boolean;
   priority: number;
   published: boolean;
+  adult: boolean;
 };
 function Featured({ session }: { session: Session }) {
   const [items, setItems] = useState<FeaturedItem[]>([]),
@@ -3869,6 +3986,7 @@ function Featured({ session }: { session: Session }) {
       <div className="content-list">
         {items.map((x) => {
           const key = `${x.kind}-${x.id}`;
+          const readOnly = session.role !== "SUPER_ADMIN" && x.adult;
           return (
             <article className="content-row compact" key={key}>
               <div className="row-main">
@@ -3880,6 +3998,8 @@ function Featured({ session }: { session: Session }) {
                       ? "Serie"
                       : "Canal"}
                 </span>
+                {x.adult && <Status active label="Contenido adulto" />}
+                {readOnly && <small>Solo Super Admin puede modificar contenido adulto.</small>}
               </div>
               <div className="row-actions">
                 <Status
@@ -3891,6 +4011,7 @@ function Featured({ session }: { session: Session }) {
                   <input
                     type="number"
                     min="0"
+                    disabled={readOnly}
                     value={priorities[key] ?? 0}
                     onChange={(e) =>
                       setPriorities((current) => ({
@@ -3901,6 +4022,7 @@ function Featured({ session }: { session: Session }) {
                   />
                 </label>
                 <button
+                  disabled={readOnly}
                   onClick={() =>
                     void update(x, { priority: priorities[key] ?? 0 })
                   }
@@ -3909,6 +4031,7 @@ function Featured({ session }: { session: Session }) {
                 </button>
                 <button
                   className="primary-action"
+                  disabled={readOnly}
                   onClick={() => void update(x, { featured: !x.featured })}
                 >
                   {x.featured ? "Quitar destacado" : "Destacar"}
@@ -4078,6 +4201,143 @@ function Placeholder({
   );
 }
 
+type ProfileTemplate = {
+  id: string;
+  slug: string;
+  name: string;
+  profile_type: "ADULT" | "KIDS";
+  maturity_level: number;
+  avatar_key: string;
+  display_order: number;
+  enabled: boolean;
+};
+function ProfileTemplates({ session }: { session: Session }) {
+  const empty: Omit<ProfileTemplate, "id" | "slug"> = {
+    name: "", profile_type: "ADULT", maturity_level: 18,
+    avatar_key: "cyan", display_order: 0, enabled: true,
+  };
+  const [items, setItems] = useState<ProfileTemplate[]>([]);
+  const [editing, setEditing] = useState<ProfileTemplate | null>(null);
+  const [draft, setDraft] = useState(empty);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const load = async () => {
+    const result = await request<{ items: ProfileTemplate[] }>("/admin/profile-templates", session);
+    setItems(result.items);
+  };
+  useEffect(() => {
+    if (session.role !== "SUPER_ADMIN") return;
+    void load()
+      .catch((cause) => setError(cause instanceof Error ? cause.message : "No se pudieron cargar los perfiles predefinidos"))
+      .finally(() => setBusy(false));
+  }, [session]);
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || session.role !== "SUPER_ADMIN") return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await request(editing ? `/admin/profile-templates/${editing.id}` : "/admin/profile-templates", session, {
+        method: editing ? "PATCH" : "POST",
+        body: JSON.stringify({ ...draft, name: draft.name.trim(), slug: editing?.slug ?? `perfil-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` }),
+      });
+      setEditing(null);
+      setDraft(empty);
+      setMessage("Perfil predefinido guardado.");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo guardar el perfil predefinido");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (session.role !== "SUPER_ADMIN") return null;
+  const levels = draft.profile_type === "KIDS" ? [0, 7, 13, 16] : [0, 7, 13, 16, 18];
+  return (
+    <section className="content-page">
+      <div className="page-intro">
+        <div>
+          <h2>Perfiles predefinidos</h2>
+          <p>Configura las opciones disponibles al crear un perfil en la aplicación.</p>
+        </div>
+      </div>
+      <form className="form-panel" onSubmit={(event) => void save(event)}>
+        <h3>{editing ? "Editar perfil predefinido" : "Crear perfil predefinido"}</h3>
+        <div className="form-grid">
+          <Field label="Nombre">
+            <input ref={nameInput} required maxLength={40} disabled={busy} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+          </Field>
+          <Field label="Tipo de perfil">
+            <select disabled={busy} value={draft.profile_type} onChange={(event) => {
+              const profile_type = event.target.value as ProfileTemplate["profile_type"];
+              setDraft({ ...draft, profile_type, maturity_level: profile_type === "KIDS" && draft.maturity_level === 18 ? 7 : draft.maturity_level });
+            }}>
+              <option value="ADULT">Adulto</option>
+              <option value="KIDS">Infantil</option>
+            </select>
+          </Field>
+          <Field label="Madurez permitida">
+            <select disabled={busy} value={draft.maturity_level} onChange={(event) => setDraft({ ...draft, maturity_level: Number(event.target.value) })}>
+              {levels.map((level) => <option key={level} value={level}>{level === 0 ? "Todos" : `${level}+`}</option>)}
+            </select>
+          </Field>
+          <Field label="Avatar">
+            <select disabled={busy} value={draft.avatar_key} onChange={(event) => setDraft({ ...draft, avatar_key: event.target.value })}>
+              <option value="cyan">Cian</option>
+              <option value="blue">Azul</option>
+              <option value="violet">Violeta</option>
+              <option value="orange">Naranja</option>
+              <option value="green">Verde</option>
+            </select>
+          </Field>
+          <Field label="Orden">
+            <input type="number" required min={0} step={1} disabled={busy} value={draft.display_order} onChange={(event) => setDraft({ ...draft, display_order: Number(event.target.value) })} />
+          </Field>
+          <label className="check-field">
+            <input type="checkbox" disabled={busy} checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
+            <span>Habilitado</span>
+          </label>
+        </div>
+        <div className="actions">
+          <button className="button primary" disabled={busy || !draft.name.trim()}>{busy ? "Cargando..." : "Guardar perfil predefinido"}</button>
+          {editing && <button className="button secondary" type="button" disabled={busy} onClick={() => {
+            setEditing(null);
+            setDraft(empty);
+            setError("");
+            nameInput.current?.focus();
+          }}>Cancelar edición</button>}
+        </div>
+      </form>
+      {error && <p className="error" role="alert">{error}</p>}
+      <p className="feedback" aria-live="polite">{message}</p>
+      {!busy && !error && items.length === 0 && <p className="form-help">Aún no hay perfiles predefinidos. Crea el primero con el formulario.</p>}
+      <div className="content-list">
+        {items.map((item) => (
+          <article className="content-row" key={item.id}>
+            <div className="row-main">
+              <strong>{item.name}</strong>
+              <span>{item.profile_type === "KIDS" ? "Infantil" : "Adulto"} · {item.maturity_level === 0 ? "Todos" : `${item.maturity_level}+`} · Orden {item.display_order}</span>
+              <Status active={item.enabled} label={item.enabled ? "Habilitado" : "Deshabilitado"} />
+            </div>
+            <div className="row-actions">
+              <button disabled={busy} onClick={() => {
+                setEditing(item);
+                setDraft({ name: item.name, profile_type: item.profile_type, maturity_level: item.maturity_level, avatar_key: item.avatar_key, display_order: item.display_order, enabled: item.enabled });
+                setError("");
+                setMessage("");
+                nameInput.current?.focus();
+              }}>Editar</button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function MovieForm({
   session,
   onDone,
@@ -4093,6 +4353,7 @@ function MovieForm({
     [year, setYear] = useState(0),
     [runtime, setRuntime] = useState(0),
     [ageRating, setAgeRating] = useState("ATP"),
+    [adult, setAdult] = useState(false),
     [genres, setGenres] = useState(""),
     [poster, setPoster] = useState(""),
     [backdrop, setBackdrop] = useState(""),
@@ -4157,6 +4418,7 @@ function MovieForm({
           year,
           runtime_minutes: runtime,
           age_rating: ageRating,
+          ...(session.role === "SUPER_ADMIN" ? { adult } : {}),
           genres: genres
             .split(",")
             .map((x) => x.trim())
@@ -4272,6 +4534,7 @@ function MovieForm({
             onChange={(e) => setDescription(e.target.value)}
           />
         </label>
+        <AdultContentField role={session.role} adult={adult} onChange={setAdult} />
         <label>
           Géneros separados por coma
           <input value={genres} onChange={(e) => setGenres(e.target.value)} />
@@ -4367,6 +4630,7 @@ function title(page: string) {
         featured: "Destacados",
         customers: "Clientes",
         administrators: "Administración",
+        "profile-templates": "Perfiles predefinidos",
       } as Record<string, string>
     )[page] ?? "Tecnocable GO Admin"
   );

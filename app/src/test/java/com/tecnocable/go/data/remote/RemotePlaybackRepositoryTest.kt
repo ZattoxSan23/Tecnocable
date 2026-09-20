@@ -10,7 +10,9 @@ import com.tecnocable.go.data.remote.tv.SubtitleTrackDto
 import com.tecnocable.go.data.remote.tv.TvRemoteDataSource
 import com.tecnocable.go.data.remote.tv.VideoPresentationDto
 import com.tecnocable.go.domain.model.PlayableContent
+import com.tecnocable.go.domain.model.ParentalGrant
 import com.tecnocable.go.domain.model.StreamType
+import com.tecnocable.go.domain.repository.ParentalRepository
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -20,7 +22,7 @@ class RemotePlaybackRepositoryTest {
     @Test
     fun createsPlaybackAndMapsLeaseInformation() = runTest {
         val remote = FakeTvRemote()
-        val repository = RemotePlaybackRepository(remote)
+        val repository = RemotePlaybackRepository(remote, NoGrantParentalRepository)
 
         val result = repository.requestPlayback(PlayableContent.LiveChannel("channel-1"), "profile-1")
 
@@ -35,7 +37,7 @@ class RemotePlaybackRepositoryTest {
     @Test
     fun returnsPreviewManifestDescriptorWithoutDownloadingIt() = runTest {
         val remote = FakeTvRemote(preview = PreviewThumbnailsDto("/assets/previews/index.vtt", 10, 320, 180))
-        val repository = RemotePlaybackRepository(remote)
+        val repository = RemotePlaybackRepository(remote, NoGrantParentalRepository)
 
         val info = (repository.requestPlayback(PlayableContent.Movie("movie-1"), "profile-1") as AppResult.Success).value
 
@@ -46,16 +48,16 @@ class RemotePlaybackRepositoryTest {
 
     @Test
     fun mapsConcurrentLimitAndNetworkFailures() = runTest {
-        val limited = RemotePlaybackRepository(FakeTvRemote(error = RemoteApiException(409, "CONCURRENT_STREAM_LIMIT")))
+        val limited = RemotePlaybackRepository(FakeTvRemote(error = RemoteApiException(409, "CONCURRENT_STREAM_LIMIT")), NoGrantParentalRepository)
         assertEquals(AppResult.Failure(AppError.ConcurrentStreamLimit), limited.requestPlayback(PlayableContent.LiveChannel("c"), "p"))
-        val offline = RemotePlaybackRepository(FakeTvRemote(error = IOException("offline")))
+        val offline = RemotePlaybackRepository(FakeTvRemote(error = IOException("offline")), NoGrantParentalRepository)
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), offline.requestPlayback(PlayableContent.LiveChannel("c"), "p"))
     }
 
     @Test
     fun heartbeatAndReleaseUsePlaybackIdentifier() = runTest {
         val remote = FakeTvRemote()
-        val repository = RemotePlaybackRepository(remote)
+        val repository = RemotePlaybackRepository(remote, NoGrantParentalRepository)
         assertEquals(AppResult.Success(Unit), repository.heartbeat("playback-1"))
         assertEquals(AppResult.Success(Unit), repository.release("playback-1"))
         assertEquals(listOf("heartbeat:playback-1", "release:playback-1"), remote.calls)
@@ -65,6 +67,7 @@ class RemotePlaybackRepositoryTest {
     fun mapsVideoPresentationDeliveredByPlayback() = runTest {
         val repository = RemotePlaybackRepository(
             FakeTvRemote(videoPresentation = VideoPresentationDto("4K", "Dolby Vision")),
+            NoGrantParentalRepository,
         )
 
         val info = (repository.requestPlayback(PlayableContent.Movie("movie-1"), "profile-1") as AppResult.Success).value
@@ -88,6 +91,7 @@ class RemotePlaybackRepositoryTest {
                     ),
                 ),
             ),
+            NoGrantParentalRepository,
         )
 
         val info = (repository.requestPlayback(PlayableContent.Movie("movie-1"), "profile-1") as AppResult.Success).value
@@ -96,6 +100,16 @@ class RemotePlaybackRepositoryTest {
         assertEquals("es-419", info.subtitleTracks.single().id)
         assertEquals("text/vtt", info.subtitleTracks.single().mimeType)
         assertEquals(true, info.subtitleTracks.single().isDefault)
+    }
+
+    @Test
+    fun attachesOnlyTheCurrentOpaqueGrantToPlaybackCreation() = runTest {
+        val remote = FakeTvRemote()
+        val repository = RemotePlaybackRepository(remote, FixedParentalRepository("opaque-grant"))
+
+        repository.requestPlayback(PlayableContent.Movie("movie-1"), "profile-1")
+
+        assertEquals("opaque-grant", remote.lastRequest?.parentalGrant)
     }
 
     private class FakeTvRemote(
@@ -122,5 +136,19 @@ class RemotePlaybackRepositoryTest {
         }
         override suspend fun heartbeat(playbackId: String) { error?.let { throw it }; calls += "heartbeat:$playbackId" }
         override suspend fun release(playbackId: String) { error?.let { throw it }; calls += "release:$playbackId" }
+    }
+
+    private class FixedParentalRepository(
+        private val token: String?,
+    ) : ParentalRepository {
+        override suspend fun authorize(pin: String) = AppResult.Success(ParentalGrant("unused", java.time.Instant.MAX))
+        override fun currentGrantTokenForPlayback(): String? = token
+        override fun clearGrant() = Unit
+    }
+
+    private data object NoGrantParentalRepository : ParentalRepository {
+        override suspend fun authorize(pin: String) = AppResult.Failure(com.tecnocable.go.core.result.AppError.ParentalPinInvalid)
+        override fun currentGrantTokenForPlayback(): String? = null
+        override fun clearGrant() = Unit
     }
 }

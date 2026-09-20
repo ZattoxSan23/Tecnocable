@@ -1,1 +1,1 @@
-{"root":["./src/main.tsx","./src/vite-env.d.ts","./src/components/Dialogs.tsx","./src/processing/types.ts"],"version":"5.9.3"}
+{"root":["./src/main.test.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/Dialogs.tsx","./src/components/MarkerTimelineEditorDialog.tsx","./src/components/SourceVideo.tsx","./src/components/markerTimeline.test.ts","./src/components/markerTimeline.ts","./src/components/sourceVideoURL.test.ts","./src/components/sourceVideoURL.ts","./src/processing/types.ts"],"version":"5.9.3"}

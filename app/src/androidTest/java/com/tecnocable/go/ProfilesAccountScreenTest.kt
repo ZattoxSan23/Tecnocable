@@ -41,6 +41,26 @@ class ProfilesAccountScreenTest {
     }
 
     @Test
+    fun returningFromManagementRestoresFocusToTheManagementCard() {
+        var focusRestored = 0
+        val adult = profile("adult", "Principal", ProfileType.ADULT)
+        composeRule.setContent {
+            TecnocableTheme {
+                ProfilesScreen(
+                    uiState = ProfilesUiState.Success("Familia Santos", listOf(adult), adult.id),
+                    onSelectProfile = {},
+                    onRetry = {},
+                    requestManagementFocus = true,
+                    onManagementFocusHandled = { focusRestored++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("profiles-manage").assertIsFocused()
+        composeRule.runOnIdle { assertEquals(1, focusRestored) }
+    }
+
+    @Test
     fun accountActionsAreReachableWithDpad() {
         var openedProfiles = 0
         var loggedOut = 0
@@ -63,12 +83,42 @@ class ProfilesAccountScreenTest {
 
         composeRule.onNodeWithTag("account-change-profile").assertIsFocused()
             .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.onNodeWithTag("account-manage-profiles").assertIsFocused()
+            .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
         composeRule.onNodeWithTag("account-logout").assertIsFocused()
             .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
         composeRule.runOnIdle {
             assertEquals(0, openedProfiles)
             assertEquals(1, loggedOut)
         }
+    }
+
+    @Test
+    fun accountManagementActionIsReachableWithDpad() {
+        var openedManagement = 0
+        composeRule.setContent {
+            TecnocableTheme {
+                AccountScreen(
+                    uiState = AccountUiState.Success(
+                        accountName = "Familia Santos",
+                        planName = "Plan Familiar",
+                        maxConcurrentStreams = 2,
+                        profile = profile("adult", "Principal", ProfileType.ADULT),
+                        serviceStatus = AccountServiceStatus.Active,
+                    ),
+                    onOpenProfiles = {},
+                    onLogout = {},
+                    onRetry = {},
+                    onOpenProfileManagement = { openedManagement++ },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("account-change-profile")
+            .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.onNodeWithTag("account-manage-profiles").assertIsFocused()
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals(1, openedManagement) }
     }
 
     private fun profile(id: String, name: String, type: ProfileType) =

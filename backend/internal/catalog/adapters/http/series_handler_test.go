@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
@@ -16,12 +17,12 @@ type seriesUseCaseStub struct {
 	detail  domain.SeriesDetail
 }
 
-func (stub seriesUseCaseStub) ListSeries(context.Context, string, string) ([]domain.Series, error) {
+func (stub seriesUseCaseStub) ListSeries(context.Context, application.Query) ([]domain.Series, error) {
 	return stub.series, nil
 }
 
 func TestSeriesListIncludesManagedGenresAndCast(t *testing.T) {
-	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{{ID: "series-1", Title: "Dark", Genres: []string{"Drama"}, Cast: []string{"Actor"}}}})
+	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{{ID: "series-1", Title: "Dark", Genres: []string{"Drama"}, Cast: []string{"Actor"}}}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/series", nil)
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
 	response := httptest.NewRecorder()
@@ -35,7 +36,7 @@ func TestSimilarSeriesExcludesCurrentSeries(t *testing.T) {
 	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{
 		{ID: "series-1", Title: "Actual"},
 		{ID: "series-2", Title: "Otra comedia", AgeRating: "+13"},
-	}})
+	}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1/similar", nil)
 	request.SetPathValue("series_id", "series-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
@@ -48,11 +49,11 @@ func TestSimilarSeriesExcludesCurrentSeries(t *testing.T) {
 	}
 }
 
-func (stub seriesUseCaseStub) GetEpisode(context.Context, string, string, string) (domain.Episode, error) {
+func (stub seriesUseCaseStub) GetEpisode(context.Context, application.Query, string) (domain.Episode, error) {
 	return stub.episode, nil
 }
 
-func (stub seriesUseCaseStub) GetSeriesDetail(context.Context, string, string, string) (domain.SeriesDetail, error) {
+func (stub seriesUseCaseStub) GetSeriesDetail(context.Context, application.Query, string) (domain.SeriesDetail, error) {
 	if stub.detail.Series.ID != "" {
 		return stub.detail, nil
 	}
@@ -62,7 +63,7 @@ func (stub seriesUseCaseStub) GetSeriesDetail(context.Context, string, string, s
 	}}}, nil
 }
 
-func (stub seriesUseCaseStub) GetSimilarSeries(context.Context, string, string, string) ([]domain.Series, error) {
+func (stub seriesUseCaseStub) GetSimilarSeries(context.Context, application.Query, string) ([]domain.Series, error) {
 	return stub.series, nil
 }
 
@@ -71,7 +72,7 @@ func TestSeriesPayloadIncludesPlayerPresentationMetadata(t *testing.T) {
 		ID: "series-1", Title: "Comedia", AgeRating: "+16", Genres: []string{"Comedia"},
 		ContentAdvisories: []string{"Violencia", "Lenguaje inapropiado"},
 		VideoPresentation: domain.VideoPresentation{Resolution: "4K", DynamicRange: "Dolby Vision"},
-	}}})
+	}}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1", nil)
 	request.SetPathValue("series_id", "series-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
@@ -85,12 +86,12 @@ func TestSeriesPayloadIncludesPlayerPresentationMetadata(t *testing.T) {
 	}
 }
 
-func (stub seriesUseCaseStub) GetNextEpisode(context.Context, string, string, string) (domain.Episode, error) {
+func (stub seriesUseCaseStub) GetNextEpisode(context.Context, application.Query, string) (domain.Episode, error) {
 	return domain.Episode{}, nil
 }
 
 func TestSeriesDetailIncludesSeasonsAndEpisodeTitles(t *testing.T) {
-	handler := NewSeriesHandler(seriesUseCaseStub{})
+	handler := NewSeriesHandler(seriesUseCaseStub{}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/series/series-1", nil)
 	request.SetPathValue("series_id", "series-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
@@ -105,7 +106,7 @@ func TestSeriesDetailIncludesSeasonsAndEpisodeTitles(t *testing.T) {
 }
 
 func TestEpisodeWithoutCreditsReturnsNullTimestamp(t *testing.T) {
-	handler := NewSeriesHandler(seriesUseCaseStub{episode: domain.Episode{ID: "episode-1", Title: "Piloto"}})
+	handler := NewSeriesHandler(seriesUseCaseStub{episode: domain.Episode{ID: "episode-1", Title: "Piloto"}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
 	request.SetPathValue("episode_id", "episode-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
@@ -128,7 +129,7 @@ func TestEpisodePayloadHidesUnconfirmedDetectionSegments(t *testing.T) {
 		IntroStartSeconds:   300,
 		IntroEndSeconds:     360,
 		CreditsStartSeconds: 528,
-	}})
+	}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
 	request.SetPathValue("episode_id", "episode-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
@@ -153,7 +154,7 @@ func TestEpisodePayloadExposesVerifiedManualAndAutomaticSegments(t *testing.T) {
 		CreditsStartSeconds:    528,
 		CreditsDetectionMethod: "MANUAL",
 		CreditsDetectionStatus: "CONFIRMED",
-	}})
+	}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/episodes/episode-1", nil)
 	request.SetPathValue("episode_id", "episode-1")
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")

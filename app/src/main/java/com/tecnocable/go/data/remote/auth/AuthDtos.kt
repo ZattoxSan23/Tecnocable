@@ -55,6 +55,7 @@ data class ProfileDto(
     val type: String,
     @SerialName("avatar_url") val avatarUrl: String?,
     val principal: Boolean,
+    @SerialName("maturity_level") val maturityLevel: Int? = null,
 )
 
 @Serializable

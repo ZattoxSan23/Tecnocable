@@ -4,9 +4,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.darkColorScheme
 
 object TecnocableColors {
-    val StreamingBlack = Color(0xFF141414)
-    val StreamingSurface = Color(0xFF1B1B1B)
-    val StreamingRaised = Color(0xFF262626)
+    val StreamingBlack = Color(0xFF03070F)
+    val StreamingSurface = Color(0xFF0A1320)
+    val StreamingRaised = Color(0xFF10243B)
     val Night950 = Color(0xFF03070F)
     val Night900 = Color(0xFF06101C)
     val Night800 = Color(0xFF0A1B2E)

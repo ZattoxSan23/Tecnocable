@@ -10,13 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -29,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
@@ -50,6 +50,11 @@ fun ChannelPosterCard(
     favorite: Boolean,
     progress: Float? = null,
     modifier: Modifier = Modifier,
+    portrait: Boolean = false,
+    restingWidth: Dp? = null,
+    restingHeight: Dp? = null,
+    expandedWidth: Dp? = null,
+    expanded: Boolean = false,
 ) {
     var focused by remember(content.id) { mutableStateOf(false) }
     val context = LocalContext.current
@@ -62,19 +67,20 @@ fun ChannelPosterCard(
         label = "card-shadow",
     )
     val shadowPx = with(LocalDensity.current) { shadow.dp.toPx() }
-    val cardWidth = when {
+    val cardWidth = restingWidth ?: when {
         LocalConfiguration.current.screenWidthDp <= 1000 -> TvDimensions.homeCardCompactWidth
         LocalConfiguration.current.screenWidthDp <= 1400 -> TvDimensions.homeCardMediumWidth
         else -> TvDimensions.homeCardLargeWidth
     }
-    val cardHeight = cardWidth / TvDimensions.homeCardAspectRatio
+    val cardHeight = restingHeight ?: (cardWidth / TvDimensions.homeCardAspectRatio)
+    val visibleWidth = if (expanded) requireNotNull(expandedWidth) else cardWidth
 
+    Box(modifier = modifier.size(visibleWidth, cardHeight)) {
     Card(
         onClick = onClick,
         onLongClick = onToggleFavorite,
-        modifier = modifier
-            .size(width = cardWidth, height = cardHeight)
-            .zIndex(if (focused) 2f else 0f)
+        modifier = Modifier
+            .size(cardWidth, cardHeight)
             .graphicsLayer { shadowElevation = shadowPx }
             .focusRequester(focusRequester)
             .onFocusChanged {
@@ -86,7 +92,7 @@ fun ChannelPosterCard(
                 contentDescription = buildString {
                     append(content.title)
                     append(", ${content.ageRating}, ${content.badge}")
-                    if (focused) append(", pulsa OK para reproducir; mantén OK para cambiar Mi lista")
+                    if (focused) append(if (content is HomeContentItem.Live) ", OK para ver el canal" else ", OK para ver detalles; mantén OK para cambiar Mi lista")
                 }
             }
             .testTag("home-content-${content.id}"),
@@ -94,20 +100,20 @@ fun ChannelPosterCard(
             containerColor = TecnocableColors.StreamingSurface,
             focusedContainerColor = TecnocableColors.StreamingRaised,
         ),
-        scale = CardDefaults.scale(focusedScale = 1.1f, pressedScale = .98f),
+        scale = CardDefaults.scale(focusedScale = if (animationsEnabled) 1.045f else 1f, pressedScale = 1f),
         border = CardDefaults.border(
             border = Border(
-                border = BorderStroke(TecnocableSpacing.restingBorder, TecnocableColors.StreamingRaised),
+                border = BorderStroke(0.dp, TecnocableColors.StreamingSurface),
                 shape = MaterialTheme.shapes.small,
             ),
             focusedBorder = Border(
-                border = BorderStroke(TecnocableSpacing.focusBorder, TecnocableColors.Cyan400),
+                border = BorderStroke(TecnocableSpacing.focusBorder, TecnocableColors.Cyan300),
                 shape = MaterialTheme.shapes.small,
             ),
         ),
     ) {
         Box(Modifier.fillMaxSize()) {
-            ContentArtwork(content, Modifier.fillMaxSize())
+            ContentArtwork(content, Modifier.fillMaxSize(), portrait = portrait)
             if (
                 shouldRenderPreview(
                     surface = PreviewSurface.CHANNEL_CARD,
@@ -116,10 +122,10 @@ fun ChannelPosterCard(
             ) {
                 PosterPreviewPlayer(requireNotNull(content.previewUrl), Modifier.fillMaxSize())
             }
-            if (focused) {
+            if (focused && !portrait) {
                 FocusExpandedOverlay(content = content, favorite = favorite)
             }
-            progress?.takeIf { !focused }?.let {
+            progress?.let {
                 Box(
                     Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp)
                         .background(TecnocableColors.TextSecondary.copy(alpha = .25f)),
@@ -131,5 +137,12 @@ fun ChannelPosterCard(
                 }
             }
         }
+    }
+    if (expanded) {
+        Box(Modifier.matchParentSize().testTag("home-preview-${content.id}")) {
+            ContentArtwork(content, Modifier.fillMaxSize())
+            FocusExpandedOverlay(content, favorite)
+        }
+    }
     }
 }

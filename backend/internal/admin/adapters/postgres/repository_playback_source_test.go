@@ -57,3 +57,16 @@ func TestPublishedMarkerBoundsOnlyDelaysCreditsBoundary(t *testing.T) {
 		t.Fatalf("credits bounds=%d,%d", creditsStart, creditsEnd)
 	}
 }
+
+func TestCorrectMarkerCertificationSQLUsesBigintMillis(t *testing.T) {
+	statement := markerCertificationCorrectSQL("episode_id")
+	for _, fragment := range []string{
+		"predicted_start_millis=$3::bigint",
+		"predicted_end_millis=$4::bigint",
+		"THEN $3::bigint ELSE $3::bigint+600::bigint END",
+	} {
+		if !strings.Contains(statement, fragment) {
+			t.Fatalf("correct marker statement must contain %q: %s", fragment, statement)
+		}
+	}
+}

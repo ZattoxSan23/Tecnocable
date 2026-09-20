@@ -195,14 +195,14 @@ func (repository Repository) SaveMovie(ctx context.Context, movie application.Mo
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO movies(playback_source_id, metadata_provider, metadata_provider_id, imdb_id, title, original_title, slug, synopsis, age_rating, duration_seconds, release_year,
 		genres, cast_members, director, poster_url, backdrop_url, trailer_url, imdb_rating, imdb_vote_count, provider_rating, provider_vote_count,
-		published, featured, priority)
+		is_adult, published, featured, priority)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5, NULLIF($6, ''), $7, $8, $9, NULLIF($10, 0) * 60, NULLIF($11, 0),
-		$12, $13, NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, ''), $18, $19, $20, $21, $22, $23, $24)
+		$12, $13, NULLIF($14, ''), NULLIF($15, ''), NULLIF($16, ''), NULLIF($17, ''), $18, $19, $20, $21, $22, $23, $24, $25)
 		RETURNING id::text`,
 		movie.PlaybackSourceID, movie.MetadataProvider, movie.MetadataProviderID, movie.IMDbID, movie.Title, movie.OriginalTitle, slugify(movie.Title), movie.Description,
 		defaultAgeRating(movie.AgeRating), movie.RuntimeMinutes, movie.Year, movie.Genres, movie.Cast,
 		movie.Director, movie.PosterURL, movie.BackdropURL, movie.TrailerURL, movie.IMDbRating, movie.IMDbVoteCount,
-		movie.ProviderRating, movie.ProviderVoteCount, movie.Published, movie.Featured, movie.Priority,
+		movie.ProviderRating, movie.ProviderVoteCount, movie.Adult, movie.Published, movie.Featured, movie.Priority,
 	).Scan(&movie.ID); err != nil {
 		return application.Movie{}, fmt.Errorf("create movie: %w", err)
 	}
@@ -217,7 +217,7 @@ func (repository Repository) ListMovies(ctx context.Context) ([]application.Movi
 		SELECT id::text, COALESCE(metadata_provider, ''), COALESCE(metadata_provider_id, ''), COALESCE(imdb_id, ''), title, COALESCE(original_title, ''), synopsis,
 		COALESCE(release_year, 0), COALESCE(duration_seconds / 60, 0), age_rating, genres, cast_members,
 		COALESCE(director, ''), COALESCE(poster_url, ''), COALESCE(backdrop_url, ''), COALESCE(artwork_url, ''), COALESCE(trailer_url, ''), imdb_rating, imdb_vote_count, provider_rating, provider_vote_count,
-		imdb_last_synced_at, playback_source_id::text,COALESCE((SELECT validation_status FROM playback_sources ps WHERE ps.id=movies.playback_source_id),'MISSING'), published, featured, priority, publish_from, publish_until
+		imdb_last_synced_at, playback_source_id::text,COALESCE((SELECT validation_status FROM playback_sources ps WHERE ps.id=movies.playback_source_id),'MISSING'), is_adult, published, featured, priority, publish_from, publish_until
 		FROM movies WHERE archived_at IS NULL ORDER BY featured DESC, priority DESC, title`)
 	if err != nil {
 		return nil, fmt.Errorf("list admin movies: %w", err)
@@ -229,7 +229,7 @@ func (repository Repository) ListMovies(ctx context.Context) ([]application.Movi
 		if err := rows.Scan(&movie.ID, &movie.MetadataProvider, &movie.MetadataProviderID, &movie.IMDbID, &movie.Title, &movie.OriginalTitle, &movie.Description,
 			&movie.Year, &movie.RuntimeMinutes, &movie.AgeRating, &movie.Genres, &movie.Cast, &movie.Director,
 			&movie.PosterURL, &movie.BackdropURL, &movie.ArtworkURL, &movie.TrailerURL, &movie.IMDbRating, &movie.IMDbVoteCount, &movie.ProviderRating, &movie.ProviderVoteCount,
-			&movie.IMDbLastSyncedAt, &movie.PlaybackSourceID, &movie.SourceStatus, &movie.Published, &movie.Featured, &movie.Priority,
+			&movie.IMDbLastSyncedAt, &movie.PlaybackSourceID, &movie.SourceStatus, &movie.Adult, &movie.Published, &movie.Featured, &movie.Priority,
 			&movie.PublishFrom, &movie.PublishUntil); err != nil {
 			return nil, fmt.Errorf("scan admin movie: %w", err)
 		}
@@ -243,14 +243,41 @@ func (repository Repository) ListMovies(ctx context.Context) ([]application.Movi
 func (repository Repository) UpdateMovie(ctx context.Context, id string, command application.UpdateMovieCommand) (application.Movie, error) {
 	var item application.Movie
 	err := repository.database.QueryRow(ctx, `
-		UPDATE movies SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),release_year=COALESCE($4,release_year),duration_seconds=COALESCE($5*60,duration_seconds),age_rating=COALESCE($6,age_rating),genres=COALESCE($7,genres),director=COALESCE($8,director),poster_url=COALESCE($9,poster_url),backdrop_url=COALESCE($10,backdrop_url),trailer_url=COALESCE($11,trailer_url),published=COALESCE($12,published),featured=COALESCE($13,featured),priority=COALESCE($14,priority),updated_at=now()
-		WHERE id=$1 RETURNING id::text,title,synopsis,COALESCE(release_year,0),COALESCE(duration_seconds/60,0),age_rating,genres,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),published,featured,priority`,
-		id, command.Title, command.Description, command.Year, command.RuntimeMinutes, command.AgeRating, command.Genres, command.Director, command.PosterURL, command.BackdropURL, command.TrailerURL, command.Published, command.Featured, command.Priority,
-	).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.RuntimeMinutes, &item.AgeRating, &item.Genres, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Published, &item.Featured, &item.Priority)
+		UPDATE movies SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),release_year=COALESCE($4,release_year),duration_seconds=COALESCE($5*60,duration_seconds),age_rating=COALESCE($6,age_rating),genres=COALESCE($7,genres),director=COALESCE($8,director),poster_url=COALESCE($9,poster_url),backdrop_url=COALESCE($10,backdrop_url),trailer_url=COALESCE($11,trailer_url),published=COALESCE($12,published),featured=COALESCE($13,featured),priority=COALESCE($14,priority),is_adult=COALESCE($15,is_adult),updated_at=now()
+		WHERE id=$1 RETURNING id::text,title,synopsis,COALESCE(release_year,0),COALESCE(duration_seconds/60,0),age_rating,genres,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),published,featured,priority,is_adult`,
+		id, command.Title, command.Description, command.Year, command.RuntimeMinutes, command.AgeRating, command.Genres, command.Director, command.PosterURL, command.BackdropURL, command.TrailerURL, command.Published, command.Featured, command.Priority, command.Adult,
+	).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.RuntimeMinutes, &item.AgeRating, &item.Genres, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Published, &item.Featured, &item.Priority, &item.Adult)
 	if err != nil {
 		return application.Movie{}, fmt.Errorf("update movie: %w", err)
 	}
 	return item, nil
+}
+
+// ContentAdult resolves the inherited classification used by catalog and playback.
+// Missing rows and failed lookups return errors so mutations fail closed.
+func (repository Repository) ContentAdult(ctx context.Context, entityType, entityID string) (bool, error) {
+	var query string
+	switch entityType {
+	case "CATEGORY":
+		query = `SELECT is_adult FROM categories WHERE id=$1`
+	case "MOVIE":
+		query = `SELECT is_adult FROM movies WHERE id=$1`
+	case "SERIES":
+		query = `SELECT is_adult FROM series WHERE id=$1`
+	case "CHANNEL":
+		query = `SELECT c.is_adult OR cat.is_adult FROM channels c JOIN categories cat ON cat.id=c.category_id WHERE c.id=$1`
+	case "SEASON":
+		query = `SELECT s.is_adult FROM seasons se JOIN series s ON s.id=se.series_id WHERE se.id=$1`
+	case "EPISODE":
+		query = `SELECT e.is_adult OR s.is_adult FROM episodes e JOIN seasons se ON se.id=e.season_id JOIN series s ON s.id=se.series_id WHERE e.id=$1`
+	default:
+		return false, application.ErrUnsupportedContentType
+	}
+	var adult bool
+	if err := repository.database.QueryRow(ctx, query, entityID).Scan(&adult); err != nil {
+		return false, fmt.Errorf("read admin content classification: %w", err)
+	}
+	return adult, nil
 }
 
 func (repository Repository) SaveCategory(ctx context.Context, category application.Category) (application.Category, error) {
@@ -348,14 +375,14 @@ func (repository Repository) UpdateChannel(ctx context.Context, id string, comma
 }
 
 func (repository Repository) SaveSeries(ctx context.Context, item application.Series) (application.Series, error) {
-	err := repository.database.QueryRow(ctx, `INSERT INTO series(title,slug,synopsis,age_rating,release_year,genres,cast_members,poster_url,backdrop_url,trailer_url,director,imdb_id,original_title,metadata_provider,metadata_provider_id,provider_rating,provider_vote_count,published,featured,priority) VALUES($1,$2,$3,$4,NULLIF($5,0),$6,$7,NULLIF($8,''),NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),$16,$17,$18,$19,$20) RETURNING id::text`, item.Title, slugify(item.Title), item.Description, defaultAgeRating(item.AgeRating), item.Year, item.Genres, item.Cast, item.PosterURL, item.BackdropURL, item.TrailerURL, item.Director, item.IMDbID, item.OriginalTitle, item.MetadataProvider, item.MetadataProviderID, item.ProviderRating, item.ProviderVoteCount, item.Published, item.Featured, item.Priority).Scan(&item.ID)
+	err := repository.database.QueryRow(ctx, `INSERT INTO series(title,slug,synopsis,age_rating,release_year,genres,cast_members,poster_url,backdrop_url,trailer_url,director,imdb_id,original_title,metadata_provider,metadata_provider_id,provider_rating,provider_vote_count,is_adult,published,featured,priority) VALUES($1,$2,$3,$4,NULLIF($5,0),$6,$7,NULLIF($8,''),NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),NULLIF($13,''),NULLIF($14,''),NULLIF($15,''),$16,$17,$18,$19,$20,$21) RETURNING id::text`, item.Title, slugify(item.Title), item.Description, defaultAgeRating(item.AgeRating), item.Year, item.Genres, item.Cast, item.PosterURL, item.BackdropURL, item.TrailerURL, item.Director, item.IMDbID, item.OriginalTitle, item.MetadataProvider, item.MetadataProviderID, item.ProviderRating, item.ProviderVoteCount, item.Adult, item.Published, item.Featured, item.Priority).Scan(&item.ID)
 	if err != nil {
 		return application.Series{}, fmt.Errorf("create series: %w", err)
 	}
 	return item, nil
 }
 func (repository Repository) ListSeries(ctx context.Context) ([]application.Series, error) {
-	rows, err := repository.database.Query(ctx, `SELECT id::text,COALESCE(metadata_provider,''),COALESCE(metadata_provider_id,''),COALESCE(imdb_id,''),title,COALESCE(original_title,''),synopsis,COALESCE(release_year,0),age_rating,genres,cast_members,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),provider_rating,provider_vote_count,published,featured,priority FROM series WHERE archived_at IS NULL ORDER BY priority DESC,title`)
+	rows, err := repository.database.Query(ctx, `SELECT id::text,COALESCE(metadata_provider,''),COALESCE(metadata_provider_id,''),COALESCE(imdb_id,''),title,COALESCE(original_title,''),synopsis,COALESCE(release_year,0),age_rating,genres,cast_members,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),provider_rating,provider_vote_count,is_adult,published,featured,priority FROM series WHERE archived_at IS NULL ORDER BY priority DESC,title`)
 	if err != nil {
 		return nil, fmt.Errorf("list series: %w", err)
 	}
@@ -363,7 +390,7 @@ func (repository Repository) ListSeries(ctx context.Context) ([]application.Seri
 	items := []application.Series{}
 	for rows.Next() {
 		var item application.Series
-		if err := rows.Scan(&item.ID, &item.MetadataProvider, &item.MetadataProviderID, &item.IMDbID, &item.Title, &item.OriginalTitle, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.ProviderRating, &item.ProviderVoteCount, &item.Published, &item.Featured, &item.Priority); err != nil {
+		if err := rows.Scan(&item.ID, &item.MetadataProvider, &item.MetadataProviderID, &item.IMDbID, &item.Title, &item.OriginalTitle, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.ProviderRating, &item.ProviderVoteCount, &item.Adult, &item.Published, &item.Featured, &item.Priority); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -372,7 +399,7 @@ func (repository Repository) ListSeries(ctx context.Context) ([]application.Seri
 }
 func (repository Repository) UpdateSeries(ctx context.Context, id string, command application.UpdateSeriesCommand) (application.Series, error) {
 	var item application.Series
-	err := repository.database.QueryRow(ctx, `UPDATE series SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),published=COALESCE($4,published),featured=COALESCE($5,featured),priority=COALESCE($6,priority),release_year=COALESCE($7,release_year),age_rating=COALESCE($8,age_rating),poster_url=COALESCE($9,poster_url),backdrop_url=COALESCE($10,backdrop_url),genres=COALESCE($11,genres),cast_members=COALESCE($12,cast_members),director=COALESCE($13,director),trailer_url=COALESCE($14,trailer_url),updated_at=now() WHERE id=$1 RETURNING id::text,title,synopsis,COALESCE(release_year,0),age_rating,genres,cast_members,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),published,featured,priority`, id, command.Title, command.Description, command.Published, command.Featured, command.Priority, command.Year, command.AgeRating, command.PosterURL, command.BackdropURL, command.Genres, command.Cast, command.Director, command.TrailerURL).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Published, &item.Featured, &item.Priority)
+	err := repository.database.QueryRow(ctx, `UPDATE series SET title=COALESCE($2,title),synopsis=COALESCE($3,synopsis),published=COALESCE($4,published),featured=COALESCE($5,featured),priority=COALESCE($6,priority),release_year=COALESCE($7,release_year),age_rating=COALESCE($8,age_rating),poster_url=COALESCE($9,poster_url),backdrop_url=COALESCE($10,backdrop_url),genres=COALESCE($11,genres),cast_members=COALESCE($12,cast_members),director=COALESCE($13,director),trailer_url=COALESCE($14,trailer_url),is_adult=COALESCE($15,is_adult),updated_at=now() WHERE id=$1 RETURNING id::text,title,synopsis,COALESCE(release_year,0),age_rating,genres,cast_members,COALESCE(director,''),COALESCE(poster_url,''),COALESCE(backdrop_url,''),COALESCE(trailer_url,''),published,featured,priority,is_adult`, id, command.Title, command.Description, command.Published, command.Featured, command.Priority, command.Year, command.AgeRating, command.PosterURL, command.BackdropURL, command.Genres, command.Cast, command.Director, command.TrailerURL, command.Adult).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.Director, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Published, &item.Featured, &item.Priority, &item.Adult)
 	if err != nil {
 		return application.Series{}, fmt.Errorf("update series: %w", err)
 	}
@@ -539,6 +566,25 @@ func (repository Repository) UpdateEpisode(ctx context.Context, id string, comma
 	return item, nil
 }
 
+func (repository Repository) IntroDetectionAdult(ctx context.Context, entityType, entityID string) (bool, error) {
+	query := `SELECT s.is_adult OR EXISTS (
+		SELECT 1 FROM episodes e WHERE e.season_id=se.id AND e.is_adult
+	) FROM seasons se JOIN series s ON s.id=se.series_id `
+	switch entityType {
+	case "SEASON":
+		query += `WHERE se.id=$1`
+	case "EPISODE":
+		query += `WHERE se.id=(SELECT season_id FROM episodes WHERE id=$1)`
+	default:
+		return false, application.ErrUnsupportedContentType
+	}
+	var adult bool
+	if err := repository.database.QueryRow(ctx, query, entityID).Scan(&adult); err != nil {
+		return false, fmt.Errorf("read intro detection classification: %w", err)
+	}
+	return adult, nil
+}
+
 func (repository Repository) QueueIntroDetectionForEpisode(ctx context.Context, episodeID string) error {
 	var seasonID string
 	if err := repository.database.QueryRow(ctx, `SELECT season_id::text FROM episodes WHERE id=$1`, episodeID).Scan(&seasonID); err != nil {
@@ -656,11 +702,7 @@ func (repository Repository) ReviewMarkerCertification(ctx context.Context, enti
 			WHERE ` + column + `=$1 AND kind=$2`
 		args = []any{entityID, review.Command.Kind, review.ActorID}
 	case application.MarkerReviewCorrect:
-		query = `UPDATE marker_certifications
-			SET status='HUMAN_CERTIFIED',locked=TRUE,predicted_start_millis=$3,predicted_end_millis=$4,
-				published_start_millis=CASE WHEN kind='INTRO' THEN $3 ELSE $3+600 END,published_end_millis=$4,human_reviewed_by=$5,locked_at=now(),
-				evidence=evidence || jsonb_build_object('human_correction',jsonb_build_object('start_millis',$3,'end_millis',$4)),updated_at=now()
-			WHERE ` + column + `=$1 AND kind=$2`
+		query = markerCertificationCorrectSQL(column)
 		args = []any{entityID, review.Command.Kind, review.Command.StartMillis, review.Command.EndMillis, review.ActorID}
 	case application.MarkerReviewReject:
 		query = `UPDATE marker_certifications
@@ -680,6 +722,14 @@ func (repository Repository) ReviewMarkerCertification(ctx context.Context, enti
 		return fmt.Errorf("review marker certification: marker not found")
 	}
 	return nil
+}
+
+func markerCertificationCorrectSQL(column string) string {
+	return `UPDATE marker_certifications
+		SET status='HUMAN_CERTIFIED',locked=TRUE,predicted_start_millis=$3::bigint,predicted_end_millis=$4::bigint,
+			published_start_millis=CASE WHEN kind='INTRO' THEN $3::bigint ELSE $3::bigint+600::bigint END,published_end_millis=$4::bigint,human_reviewed_by=$5,locked_at=now(),
+			evidence=evidence || jsonb_build_object('human_correction',jsonb_build_object('start_millis',$3::bigint,'end_millis',$4::bigint)),updated_at=now()
+		WHERE ` + column + `=$1 AND kind=$2`
 }
 
 func (repository Repository) ClaimMarkerAnalysisJob(ctx context.Context) (application.MarkerAnalysisJob, error) {

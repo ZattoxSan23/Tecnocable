@@ -8,6 +8,7 @@ import com.tecnocable.go.domain.model.Channel
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
 import com.tecnocable.go.domain.model.Movie
+import com.tecnocable.go.domain.model.RankedMovie
 import com.tecnocable.go.domain.model.ContentType
 import com.tecnocable.go.domain.model.PlaybackProgress
 import com.tecnocable.go.domain.repository.ChannelRepository
@@ -16,6 +17,7 @@ import com.tecnocable.go.domain.repository.FavoritesRepository
 import com.tecnocable.go.domain.repository.MovieRepository
 import com.tecnocable.go.domain.repository.PlaybackProgressRepository
 import com.tecnocable.go.domain.repository.SeriesRepository
+import com.tecnocable.go.domain.repository.TopMoviesRepository
 import com.tecnocable.go.domain.model.Series
 import com.tecnocable.go.domain.model.Episode
 import com.tecnocable.go.domain.repository.ProfileRepository
@@ -66,6 +68,83 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun topTenNormalizesRepositoryOrderAndTrimsToTenItems() {
+        val normalized = normalizeTopTen(
+            (11 downTo 1).map { position ->
+                RankedMovie(
+                    rank = position * 10,
+                    viewCount = position.toLong(),
+                    movie = movie("movie-$position"),
+                )
+            },
+        )
+
+        assertEquals((1..10).toList(), normalized.items.map { it.rank })
+        assertEquals((11 downTo 2).map { "movie-$it" }, normalized.items.map { it.content.id })
+    }
+
+    @Test
+    fun topTenLoadsWithTheBaseCatalogForTheActiveProfile() = runTest {
+        val viewModel = homeViewModel(
+            categories = listOf(category("news")),
+            channels = listOf(channel("one", "news")),
+            topMoviesRepository = FakeTopMoviesRepository(
+                AppResult.Success(
+                    listOf(
+                        RankedMovie(rank = 42, viewCount = 4_000, movie = movie("most-watched")),
+                        RankedMovie(rank = 77, viewCount = 3_000, movie = movie("runner-up")),
+                    ),
+                ),
+            ),
+        )
+
+        advanceUntilIdle()
+
+        val topTen = requireSuccess(viewModel.uiState.value).topTen
+        assertEquals(listOf(1, 2), topTen.items.map { it.rank })
+        assertEquals(listOf("most-watched", "runner-up"), topTen.items.map { it.content.id })
+    }
+
+    @Test
+    fun topTenFailureKeepsTheBaseCatalogAvailable() = runTest {
+        val viewModel = homeViewModel(
+            categories = listOf(category("news")),
+            channels = listOf(channel("one", "news")),
+            topMoviesRepository = FakeTopMoviesRepository(AppResult.Failure(AppError.NetworkUnavailable)),
+        )
+
+        advanceUntilIdle()
+
+        val state = requireSuccess(viewModel.uiState.value)
+        assertEquals(listOf("live"), state.sections.map { it.id })
+        assertEquals(HomeTopTenState.Empty, state.topTen)
+    }
+
+    @Test
+    fun topTenRefreshesTogetherWithCatalogChanges() = runTest {
+        val topMovies = FakeTopMoviesRepository(
+            AppResult.Success(listOf(RankedMovie(4, 100, movie("first-top")))),
+        )
+        val updates = FakeCatalogUpdatesRepository()
+        val viewModel = homeViewModel(
+            categories = listOf(category("news")),
+            channels = listOf(channel("one", "news")),
+            topMoviesRepository = topMovies,
+            catalogUpdatesRepository = updates,
+        )
+        advanceUntilIdle()
+        assertEquals(listOf("first-top"), requireSuccess(viewModel.uiState.value).topTen.items.map { it.content.id })
+
+        viewModel.startCatalogSync()
+        runCurrent()
+        topMovies.result = AppResult.Success(listOf(RankedMovie(9, 200, movie("refreshed-top"))))
+        updates.changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("refreshed-top"), requireSuccess(viewModel.uiState.value).topTen.items.map { it.content.id })
+    }
+
+    @Test
     fun publishedMoviesFeedFeaturedHeroAndMoviesTab() = runTest {
         val featured = movie("movie-one", featured = true)
         val viewModel = homeViewModel(
@@ -77,11 +156,44 @@ class HomeViewModelTest {
 
         val home = requireSuccess(viewModel.uiState.value)
         assertEquals(listOf("live", "featured", "movies"), home.sections.map { it.id })
-        assertEquals("channel-one", home.heroContent.id)
+        assertEquals("movie-one", home.heroContent.id)
 
         viewModel.onTabSelected(TopNavTab.MOVIES)
         val movies = requireSuccess(viewModel.uiState.value)
         assertEquals(listOf("movie-one", "movie-two"), movies.sections.single().items.map { it.id })
+    }
+
+    @Test
+    fun homeTabPrefersFeaturedVodOverLiveFallback() {
+        val result = selectHero(
+            tab = TopNavTab.HOME,
+            movies = listOf(HomeContentItem.VodMovie(movie("movie-one")), HomeContentItem.VodMovie(movie("featured-movie", featured = true))),
+            series = listOf(HomeContentItem.VodSeries(series("featured-series", featured = true))),
+            fallback = HomeContentItem.Live(channel("live", "news")),
+        )
+
+        assertEquals(TopNavTab.HOME, result.tab)
+        assertEquals("featured-movie", result.content.id)
+    }
+
+    @Test
+    fun moviesAndSeriesTabsPreferTheirOwnFeaturedTypeThenFirstItem() {
+        val liveFallback = HomeContentItem.Live(channel("live", "news"))
+        val movies = listOf(HomeContentItem.VodMovie(movie("movie-one")), HomeContentItem.VodMovie(movie("featured-movie", featured = true)))
+        val series = listOf(HomeContentItem.VodSeries(series("series-one")), HomeContentItem.VodSeries(series("featured-series", featured = true)))
+
+        assertEquals("featured-movie", selectHero(TopNavTab.MOVIES, movies, series, liveFallback).content.id)
+        assertEquals("featured-series", selectHero(TopNavTab.SERIES, movies, series, liveFallback).content.id)
+        assertEquals("movie-one", selectHero(TopNavTab.MOVIES, movies.take(1), series, liveFallback).content.id)
+        assertEquals("series-one", selectHero(TopNavTab.SERIES, movies, series.take(1), liveFallback).content.id)
+    }
+
+    @Test
+    fun liveAndMyListKeepTheirFallbackHero() {
+        val fallback = HomeContentItem.Live(channel("live", "news"))
+
+        assertEquals(fallback, selectHero(TopNavTab.LIVE, emptyList(), emptyList(), fallback).content)
+        assertEquals(fallback, selectHero(TopNavTab.MYLIST, emptyList(), emptyList(), fallback).content)
     }
 
     @Test
@@ -118,6 +230,7 @@ class HomeViewModelTest {
 			profileRepository = FakeProfileRepository(),
 			channelRepository = FakeChannelRepository(AppResult.Success(emptyList()), AppResult.Success(emptyList())),
 			movieRepository = FakeMovieRepository(),
+			topMoviesRepository = FakeTopMoviesRepository(),
 			seriesRepository = EpisodeResultRepository(episode),
 			favoritesRepository = FakeFavoritesRepository(),
 			catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
@@ -143,6 +256,7 @@ class HomeViewModelTest {
 			profileRepository = FakeProfileRepository(),
 			channelRepository = FakeChannelRepository(AppResult.Success(emptyList()), AppResult.Success(emptyList())),
 			movieRepository = FakeMovieRepository(),
+			topMoviesRepository = FakeTopMoviesRepository(),
 			seriesRepository = EpisodesResultRepository(mapOf(seasonOne.id to seasonOne, seasonTwo.id to seasonTwo)),
 			favoritesRepository = FakeFavoritesRepository(),
 			catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
@@ -166,6 +280,7 @@ class HomeViewModelTest {
             profileRepository = FakeProfileRepository(),
             channelRepository = repository,
             movieRepository = FakeMovieRepository(),
+            topMoviesRepository = FakeTopMoviesRepository(),
             seriesRepository = FakeSeriesRepository(),
             favoritesRepository = FakeFavoritesRepository(),
             catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
@@ -209,6 +324,7 @@ class HomeViewModelTest {
                 channelsResult = AppResult.Success(listOf(channel("one", "news"), channel("two", "news"))),
             ),
             movieRepository = FakeMovieRepository(),
+            topMoviesRepository = FakeTopMoviesRepository(),
             seriesRepository = FakeSeriesRepository(),
             favoritesRepository = favorites,
             catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
@@ -246,6 +362,7 @@ class HomeViewModelTest {
                 AppResult.Success(emptyList()),
             ),
             movieRepository = FakeMovieRepository(listOf(movie("movie-one"))),
+            topMoviesRepository = FakeTopMoviesRepository(),
             seriesRepository = FakeSeriesRepository(),
             favoritesRepository = favorites,
             catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
@@ -297,6 +414,7 @@ class HomeViewModelTest {
             profileRepository = FakeProfileRepository(),
             channelRepository = channels,
             movieRepository = FakeMovieRepository(),
+            topMoviesRepository = FakeTopMoviesRepository(),
             seriesRepository = FakeSeriesRepository(),
             favoritesRepository = FakeFavoritesRepository(),
             catalogUpdatesRepository = updates,
@@ -322,13 +440,16 @@ class HomeViewModelTest {
         movies: List<Movie> = emptyList(),
         savedStateHandle: SavedStateHandle = SavedStateHandle(),
 		progressRepository: PlaybackProgressRepository = FakeProgressRepository(),
+		topMoviesRepository: TopMoviesRepository = FakeTopMoviesRepository(),
+		catalogUpdatesRepository: CatalogUpdatesRepository = FakeCatalogUpdatesRepository(),
     ) = HomeViewModel(
         profileRepository = FakeProfileRepository(),
         channelRepository = FakeChannelRepository(AppResult.Success(categories), AppResult.Success(channels)),
         movieRepository = FakeMovieRepository(movies),
+        topMoviesRepository = topMoviesRepository,
         seriesRepository = FakeSeriesRepository(),
         favoritesRepository = FakeFavoritesRepository(),
-        catalogUpdatesRepository = FakeCatalogUpdatesRepository(),
+        catalogUpdatesRepository = catalogUpdatesRepository,
         progressRepository = progressRepository,
         savedStateHandle = savedStateHandle,
     )
@@ -361,6 +482,21 @@ class HomeViewModelTest {
         director = null,
         isAdult = false,
         featured = featured,
+    )
+
+    private fun series(id: String, featured: Boolean = false) = Series(
+        id = id,
+        title = id,
+        description = "Sinopsis",
+        posterUrl = null,
+        backdropUrl = null,
+        year = 2026,
+        ageRating = "ATP",
+        genres = listOf("Drama"),
+        cast = emptyList(),
+        isAdult = false,
+        featured = featured,
+        firstEpisodeId = "$id-episode",
     )
 
     private fun requireSuccess(state: HomeUiState): HomeUiState.Success = state as? HomeUiState.Success
@@ -405,6 +541,12 @@ class HomeViewModelTest {
         override suspend fun getMovie(profileId: String, movieId: String) = movies.firstOrNull { it.id == movieId }
             ?.let { AppResult.Success(it) }
             ?: AppResult.Failure(AppError.ContentUnavailable)
+    }
+
+    private class FakeTopMoviesRepository(
+        var result: AppResult<List<RankedMovie>> = AppResult.Success(emptyList()),
+    ) : TopMoviesRepository {
+        override suspend fun getTopMovies(profileId: String) = result
     }
     private class FakeSeriesRepository : SeriesRepository {
         override suspend fun getSeries(profileId: String) = AppResult.Success(emptyList<Series>())

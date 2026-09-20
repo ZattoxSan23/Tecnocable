@@ -8,23 +8,24 @@ import (
 	"testing"
 
 	authhttp "tecnocable-go/backend/internal/auth/adapters/http"
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
 type channelUseCaseStub struct{ channels []domain.Channel }
 
-func (stub channelUseCaseStub) ListChannels(context.Context, string, string) ([]domain.Channel, error) {
+func (stub channelUseCaseStub) ListChannels(context.Context, application.Query) ([]domain.Channel, error) {
 	return stub.channels, nil
 }
-func (stub channelUseCaseStub) GetChannel(context.Context, string, string, string) (domain.Channel, error) {
+func (stub channelUseCaseStub) GetChannel(context.Context, application.Query, string) (domain.Channel, error) {
 	return stub.channels[0], nil
 }
-func (stub channelUseCaseStub) ListCategories(context.Context, string, string) ([]domain.Category, error) {
+func (stub channelUseCaseStub) ListCategories(context.Context, application.Query) ([]domain.Category, error) {
 	return []domain.Category{{ID: "category-1", Name: "Nacionales"}}, nil
 }
 
 func TestCategoryListDoesNotRequirePlaybackSource(t *testing.T) {
-	handler := NewHandler(channelUseCaseStub{})
+	handler := NewHandler(channelUseCaseStub{}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/categories", nil)
 	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
 	response := httptest.NewRecorder()
@@ -35,7 +36,7 @@ func TestCategoryListDoesNotRequirePlaybackSource(t *testing.T) {
 }
 
 func TestListChannelsReturnsMetadataWithoutPlaybackSource(t *testing.T) {
-	handler := NewHandler(channelUseCaseStub{channels: []domain.Channel{{ID: "channel-1", Name: "Señal Abierta", Slug: "senal-abierta", Category: domain.Category{ID: "category-1", Name: "Nacionales"}, AgeRating: "APT", Featured: true}}})
+	handler := NewHandler(channelUseCaseStub{channels: []domain.Channel{{ID: "channel-1", Name: "Señal Abierta", Slug: "senal-abierta", Category: domain.Category{ID: "category-1", Name: "Nacionales"}, AgeRating: "APT", Featured: true}}}, ordinaryQueryResolver{})
 	request := httptest.NewRequest(http.MethodGet, "/v1/channels", nil)
 	request.Header.Set("X-Profile-ID", "00000000-0000-0000-0000-000000000001")
 	request = request.WithContext(context.WithValue(request.Context(), testCustomerKey{}, "unused"))

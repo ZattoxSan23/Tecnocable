@@ -18,8 +18,9 @@ type FixedURLResolver struct {
 }
 
 type URLPolicy struct {
-	AllowHTTPHosts   []string
-	AllowPrivateHTTP bool
+	AllowHTTPHosts          []string
+	AllowPrivateHTTP        bool
+	LocalMediaPublicBaseURL string
 }
 
 func (policy URLPolicy) Allows(rawURL string) bool {
@@ -47,6 +48,29 @@ func (policy URLPolicy) Allows(rawURL string) bool {
 	return false
 }
 
+// PublicURL keeps the stored source available to local workers while exposing
+// local-media files through the LAN address that Android TV can reach.
+func (policy URLPolicy) PublicURL(rawURL string) string {
+	publicBaseURL := strings.TrimSpace(policy.LocalMediaPublicBaseURL)
+	if publicBaseURL == "" {
+		return rawURL
+	}
+	sourceURL, err := url.Parse(rawURL)
+	if err != nil || sourceURL.Scheme != "http" || sourceURL.Port() != "8081" {
+		return rawURL
+	}
+	if sourceIP := net.ParseIP(sourceURL.Hostname()); sourceIP == nil || !sourceIP.IsPrivate() {
+		return rawURL
+	}
+	publicBase, err := url.Parse(publicBaseURL)
+	if err != nil || publicBase.Scheme == "" || publicBase.Host == "" {
+		return rawURL
+	}
+	sourceURL.Scheme = publicBase.Scheme
+	sourceURL.Host = publicBase.Host
+	return sourceURL.String()
+}
+
 func NewFixedURLResolver(database *pgxpool.Pool, cipher Cipher, policies ...URLPolicy) FixedURLResolver {
 	resolver := FixedURLResolver{database: database, cipher: cipher}
 	if len(policies) > 0 {
@@ -68,5 +92,5 @@ func (resolver FixedURLResolver) Resolve(ctx context.Context, sourceID string) (
 	if !resolver.policy.Allows(playbackURL) {
 		return domain.ResolvedURL{}, fmt.Errorf("playback source URL is not allowed")
 	}
-	return domain.ResolvedURL{URL: playbackURL, Protocol: protocol}, nil
+	return domain.ResolvedURL{URL: resolver.policy.PublicURL(playbackURL), Protocol: protocol}, nil
 }

@@ -29,6 +29,19 @@ Credenciales exclusivas del mock:
 
 Estas credenciales y el stream público están aislados en `src/mock`; no son aptos para producción.
 
+## Conectar la API local
+
+En el emulador, usa `stagingDebug` o `lanDebug`: ambas variantes apuntan por defecto a `http://10.0.2.2:8088/`, que Android resuelve hacia el equipo donde se ejecuta Docker.
+
+Para una TV física, compila `lanDebug` indicando la IP LAN del equipo y conserva la barra final en la URL:
+
+```bash
+./gradlew :app:assembleLanDebug \
+  -PTECNOCABLE_GO_LAN_API_BASE_URL=http://192.168.1.108:8088/
+```
+
+No uses `go.invalid` como URL de la API: es un host deliberadamente inexistente y provoca el mensaje de conexión y la imposibilidad de generar el QR.
+
 ## Verificación
 
 ```bash

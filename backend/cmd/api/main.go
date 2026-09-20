@@ -38,13 +38,14 @@ import (
 	"tecnocable-go/backend/internal/platform/redisstore"
 	"tecnocable-go/backend/internal/platform/s3store"
 	playbackhttp "tecnocable-go/backend/internal/playback/adapters/http"
-	"tecnocable-go/backend/internal/playback/adapters/parental"
 	playbackpostgres "tecnocable-go/backend/internal/playback/adapters/postgres"
 	playbackredis "tecnocable-go/backend/internal/playback/adapters/redis"
 	"tecnocable-go/backend/internal/playback/adapters/source"
 	playbackapplication "tecnocable-go/backend/internal/playback/application"
 	profilehttp "tecnocable-go/backend/internal/profile/adapters/http"
+	profilepassword "tecnocable-go/backend/internal/profile/adapters/password"
 	profilepostgres "tecnocable-go/backend/internal/profile/adapters/postgres"
+	profileredis "tecnocable-go/backend/internal/profile/adapters/redis"
 	profileapplication "tecnocable-go/backend/internal/profile/application"
 )
 
@@ -156,12 +157,14 @@ func main() {
 	}
 	thumbnailCapture := adminthumbnail.NewCaptureWithTimeout(s3Client, cfg.S3Bucket, cfg.ThumbnailCaptureTimeout)
 	previewCapture := adminthumbnail.NewCaptureWithTimeout(s3Client, cfg.S3Bucket, cfg.PreviewCaptureTimeout)
+	profileRepository := profilepostgres.NewRepository(database)
 	adminContentService := adminapplication.NewService(adminRepository, metadataProvider, adminapplication.SourcePolicy{
 		AllowPrivatePlayback: cfg.Environment != config.EnvironmentProduction && cfg.AllowPrivatePlaybackSources,
 		AllowedPrivateHosts:  []string{"10.0.2.2"},
 	}).WithSourceValidator(adminsource.NewValidator(10*time.Second, validatorAliases)).
 		WithThumbnailCapture(thumbnailCapture).
-		WithPreviewThumbnailCapture(previewCapture)
+		WithPreviewThumbnailCapture(previewCapture).
+		WithProfileTemplates(profileRepository)
 	adminManagementService := adminapplication.NewManagementService(adminRepository, adminpassword.Hasher{})
 	adminHandler := adminhttp.NewHandler(adminAuthService, adminContentService).WithManagement(adminManagementService)
 	if cfg.SeedDemoCatalog {
@@ -171,12 +174,20 @@ func main() {
 		}
 	}
 	catalogRepository := catalogpostgres.NewRepository(database)
-	catalogService := catalogapplication.NewService(catalogRepository)
-	catalogHandler := cataloghttp.NewHandler(catalogService)
-	movieCatalogService := catalogapplication.NewMovieService(catalogRepository)
-	movieCatalogHandler := cataloghttp.NewMovieHandler(movieCatalogService)
-	seriesCatalogHandler := cataloghttp.NewSeriesHandler(catalogapplication.NewSeriesService(catalogRepository))
 	catalogEvents := cataloghttp.NewEventBroker()
+	profileService := profileapplication.NewService(
+		profileRepository,
+		profileRepository,
+		profilepassword.NewArgon2IDHasher(),
+		profileredis.NewGrantStore(profileredis.NewClient(redisClient), time.Now),
+	)
+	profileHandler := profilehttp.NewHandler(profileService, profileService)
+	catalogAccess := catalogapplication.NewAccessPolicy(profileRepository, profileService)
+	catalogService := catalogapplication.NewService(catalogRepository)
+	catalogHandler := cataloghttp.NewHandler(catalogService, catalogAccess)
+	movieCatalogService := catalogapplication.NewMovieService(catalogRepository)
+	movieCatalogHandler := cataloghttp.NewMovieHandler(movieCatalogService, catalogAccess)
+	seriesCatalogHandler := cataloghttp.NewSeriesHandler(catalogapplication.NewSeriesService(catalogRepository), catalogAccess)
 	playbackRepository := playbackpostgres.NewRepository(database)
 	leaseManager := playbackredis.NewLeaseManager(redisClient, time.Now)
 	playbackService := playbackapplication.NewService(
@@ -188,16 +199,15 @@ func main() {
 				}
 				return nil
 			}(),
-			AllowPrivateHTTP: cfg.Environment != config.EnvironmentProduction && cfg.AllowPrivatePlaybackSources,
-		}), parental.DenyAll{}, leaseManager,
+			AllowPrivateHTTP:        cfg.Environment != config.EnvironmentProduction && cfg.AllowPrivatePlaybackSources,
+			LocalMediaPublicBaseURL: cfg.LocalMediaPublicBaseURL,
+		}), profileService, leaseManager,
 		cfg.PlaybackHeartbeatInterval, cfg.PlaybackLeaseTTL, time.Now,
 	)
 	playbackHandler := playbackhttp.NewHandler(playbackService)
 
 	progressService := playbackapplication.NewProgressService(playbackRepository, time.Now)
 	progressHandler := playbackhttp.NewProgressHandler(progressService)
-	profileService := profileapplication.NewService(profilepostgres.NewRepository(database))
-	profileHandler := profilehttp.NewHandler(profileService)
 	registerAuth := func(mux *http.ServeMux) {
 		mux.Handle("POST /v1/auth/login", authhttp.RateLimit(authRateLimiter, "login", 10, 10*time.Minute, http.HandlerFunc(authHandler.Login)))
 		if cfg.DeviceAuthEnabled {
@@ -212,6 +222,9 @@ func main() {
 		adminMutation := func(handler http.Handler) http.Handler {
 			return adminProtected(cataloghttp.NotifyOnSuccess(handler, catalogEvents.Notify))
 		}
+		mux.Handle("GET /v1/admin/profile-templates", adminProtected(http.HandlerFunc(adminHandler.ListProfileTemplates)))
+		mux.Handle("POST /v1/admin/profile-templates", adminMutation(http.HandlerFunc(adminHandler.CreateProfileTemplate)))
+		mux.Handle("PATCH /v1/admin/profile-templates/{template_id}", adminMutation(http.HandlerFunc(adminHandler.UpdateProfileTemplate)))
 		mux.Handle("GET /v1/admin/metadata/movies", adminProtected(http.HandlerFunc(adminHandler.SearchMetadata)))
 		mux.Handle("GET /v1/admin/metadata/movies/{provider_id}", adminProtected(http.HandlerFunc(adminHandler.GetMovieMetadata)))
 		mux.Handle("GET /v1/admin/metadata/series", adminProtected(http.HandlerFunc(adminHandler.SearchSeriesMetadata)))
@@ -264,6 +277,7 @@ func main() {
 		mux.Handle("GET /v1/categories", protected(http.HandlerFunc(catalogHandler.ListCategories)))
 		mux.Handle("GET /v1/channels/{channel_id}", protected(http.HandlerFunc(catalogHandler.Get)))
 		mux.Handle("GET /v1/movies", protected(http.HandlerFunc(movieCatalogHandler.List)))
+		mux.Handle("GET /v1/movies/top", protected(http.HandlerFunc(movieCatalogHandler.Top)))
 		mux.Handle("GET /v1/movies/{movie_id}", protected(http.HandlerFunc(movieCatalogHandler.Get)))
 		mux.Handle("GET /v1/series", protected(http.HandlerFunc(seriesCatalogHandler.List)))
 		mux.Handle("GET /v1/series/{series_id}/similar", protected(http.HandlerFunc(seriesCatalogHandler.Similar)))
@@ -272,6 +286,13 @@ func main() {
 		mux.Handle("GET /v1/episodes/{episode_id}/next", protected(http.HandlerFunc(seriesCatalogHandler.GetNextEpisode)))
 		mux.Handle("GET /v1/catalog/events", protected(catalogEvents))
 		mux.Handle("GET /v1/profiles", protected(http.HandlerFunc(profileHandler.List)))
+		mux.Handle("POST /v1/profiles", protected(http.HandlerFunc(profileHandler.Create)))
+		mux.Handle("PATCH /v1/profiles/{profile_id}", protected(http.HandlerFunc(profileHandler.Update)))
+		mux.Handle("GET /v1/parental/settings", protected(http.HandlerFunc(profileHandler.GetSettings)))
+		mux.Handle("PUT /v1/parental/settings", protected(http.HandlerFunc(profileHandler.UpdateSettings)))
+		mux.Handle("GET /v1/profile-templates", protected(http.HandlerFunc(profileHandler.ListTemplates)))
+		mux.Handle("PUT /v1/parental/pin", protected(authhttp.RateLimit(authRateLimiter, "parental-pin", 5, 15*time.Minute, http.HandlerFunc(profileHandler.SetPIN))))
+		mux.Handle("POST /v1/parental/grants", protected(authhttp.RateLimit(authRateLimiter, "parental-grant", 5, 15*time.Minute, http.HandlerFunc(profileHandler.CreateGrant))))
 		mux.Handle("POST /v1/playbacks", protected(http.HandlerFunc(playbackHandler.Create)))
 		mux.Handle("PUT /v1/playbacks/{playback_id}/heartbeat", protected(http.HandlerFunc(playbackHandler.Heartbeat)))
 		mux.Handle("DELETE /v1/playbacks/{playback_id}", protected(http.HandlerFunc(playbackHandler.Release)))

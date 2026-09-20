@@ -1,6 +1,10 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+
+	profiledomain "tecnocable-go/backend/internal/profile/domain"
+)
 
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
@@ -39,18 +43,19 @@ func (customer CustomerSnapshot) IsActive() bool {
 	return customer.Status == CustomerActive
 }
 
-type ProfileType string
+type ProfileType = profiledomain.ProfileType
 
 const (
-	ProfileAdult ProfileType = "ADULT"
-	ProfileKids  ProfileType = "KIDS"
+	ProfileAdult ProfileType = profiledomain.ProfileAdult
+	ProfileKids  ProfileType = profiledomain.ProfileKids
 )
 
 type Profile struct {
-	ID          string
-	CustomerRef string
-	Name        string
-	Type        ProfileType
-	AvatarKey   string
-	Principal   bool
+	ID            string
+	CustomerRef   string
+	Name          string
+	Type          ProfileType
+	AvatarKey     string
+	Principal     bool
+	MaturityLevel profiledomain.MaturityLevel
 }

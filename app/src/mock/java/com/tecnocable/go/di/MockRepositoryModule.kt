@@ -16,13 +16,17 @@ import com.tecnocable.go.data.mock.MockChannelRepository
 import com.tecnocable.go.data.mock.MockFavoritesRepository
 import com.tecnocable.go.data.mock.MockParentalRepository
 import com.tecnocable.go.data.mock.MockPlaybackRepository
+import com.tecnocable.go.data.mock.MockProfileManagementRepository
 import com.tecnocable.go.data.mock.MockProfileRepository
+import com.tecnocable.go.data.mock.MockTopMoviesRepository
 import com.tecnocable.go.domain.repository.AuthRepository
 import com.tecnocable.go.domain.repository.ChannelRepository
 import com.tecnocable.go.domain.repository.FavoritesRepository
 import com.tecnocable.go.domain.repository.ParentalRepository
 import com.tecnocable.go.domain.repository.PlaybackRepository
 import com.tecnocable.go.domain.repository.ProfileRepository
+import com.tecnocable.go.domain.repository.ProfileManagementRepository
+import com.tecnocable.go.domain.repository.TopMoviesRepository
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -53,6 +57,14 @@ abstract class MockRepositoryModule {
     @Binds
     @Singleton
     abstract fun bindProfileRepository(repository: MockProfileRepository): ProfileRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindProfileManagementRepository(repository: MockProfileManagementRepository): ProfileManagementRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindTopMoviesRepository(repository: MockTopMoviesRepository): TopMoviesRepository
 
     @Binds
     @Singleton

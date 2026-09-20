@@ -10,5 +10,8 @@ sealed interface AppError {
     data object ConcurrentStreamLimit : AppError
     data object ParentalAuthorizationRequired : AppError
     data object ParentalPinInvalid : AppError
+    data object ParentalSetupRequired : AppError
+    data object ProfileLimitReached : AppError
+    data object ProfileValidationFailed : AppError
     data class Unknown(val cause: Throwable) : AppError
 }

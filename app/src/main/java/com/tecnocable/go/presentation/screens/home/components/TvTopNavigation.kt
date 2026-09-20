@@ -23,6 +23,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
@@ -38,7 +42,7 @@ import com.tecnocable.go.presentation.theme.TvDimensions
 fun TvTopNavigation(currentTab: TopNavTab, onTabSelected: (TopNavTab) -> Unit, profileName: String, onProfileClick: () -> Unit, modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val compact = maxWidth < 760.dp
-        val horizontalPadding = if (compact) TecnocableSpacing.md else TecnocableSpacing.xl
+        val horizontalPadding = if (compact) 32.dp else TecnocableSpacing.xl
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -81,21 +85,24 @@ fun TvTopNavigation(currentTab: TopNavTab, onTabSelected: (TopNavTab) -> Unit, p
 fun TvNavPill(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     Card(
         onClick = onClick,
-        modifier = modifier.height(if (compact) 32.dp else 36.dp).semantics { this.selected = selected },
+        modifier = modifier.height(40.dp).semantics { this.selected = selected }.drawWithContent {
+            drawContent()
+            if (selected) drawLine(TecnocableColors.Cyan300, Offset(8.dp.toPx(), size.height - 2.dp.toPx()), Offset(size.width - 8.dp.toPx(), size.height - 2.dp.toPx()), 3.dp.toPx())
+        },
         colors = CardDefaults.colors(
-            containerColor = if (selected) TecnocableColors.StreamingRaised else TecnocableColors.StreamingBlack,
+            containerColor = Color.Transparent,
             contentColor = if (selected) TecnocableColors.TextPrimary else TecnocableColors.TextSecondary,
             focusedContainerColor = TecnocableColors.StreamingRaised,
             focusedContentColor = TecnocableColors.TextPrimary,
         ),
-        scale = CardDefaults.scale(focusedScale = 1.04f),
+        scale = CardDefaults.scale(focusedScale = 1f),
         border = CardDefaults.border(
-            border = Border(BorderStroke(TecnocableSpacing.restingBorder, if (selected) TecnocableColors.Blue600 else TecnocableColors.StreamingBlack), shape = MaterialTheme.shapes.small),
-            focusedBorder = Border(BorderStroke(2.dp, TecnocableColors.Cyan400), shape = MaterialTheme.shapes.small),
+            border = Border(BorderStroke(0.dp, TecnocableColors.StreamingBlack), shape = MaterialTheme.shapes.small),
+            focusedBorder = Border(BorderStroke(2.dp, TecnocableColors.Cyan300), shape = MaterialTheme.shapes.small),
         ),
     ) {
         Row(Modifier.padding(horizontal = if (compact) TecnocableSpacing.xs else TecnocableSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
         }
     }
 }

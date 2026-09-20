@@ -74,6 +74,8 @@ func NewDeviceAuthorizationService(
 	}
 }
 
+// Begin creates a one-time device pairing credential. It is intentionally
+// independent from parental PINs and must never authorize restricted content.
 func (service DeviceAuthorizationService) Begin(ctx context.Context, deviceName, platform string) (DeviceAuthorization, error) {
 	for range 5 {
 		deviceBytes := make([]byte, 32)

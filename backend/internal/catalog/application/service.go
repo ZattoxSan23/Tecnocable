@@ -7,23 +7,23 @@ import (
 )
 
 type ChannelRepository interface {
-	ListAuthorized(ctx context.Context, customerRef, profileID string) ([]domain.Channel, error)
-	GetAuthorized(ctx context.Context, customerRef, profileID, channelID string) (domain.Channel, error)
-	ListCategories(ctx context.Context, customerRef, profileID string) ([]domain.Category, error)
+	ListAuthorized(ctx context.Context, query Query) ([]domain.Channel, error)
+	GetAuthorized(ctx context.Context, query Query, channelID string) (domain.Channel, error)
+	ListCategories(ctx context.Context, query Query) ([]domain.Category, error)
 }
 
-func (service Service) ListCategories(ctx context.Context, customerRef, profileID string) ([]domain.Category, error) {
-	return service.channels.ListCategories(ctx, customerRef, profileID)
+func (service Service) ListCategories(ctx context.Context, query Query) ([]domain.Category, error) {
+	return service.channels.ListCategories(ctx, query)
 }
 
 type Service struct{ channels ChannelRepository }
 
 func NewService(channels ChannelRepository) Service { return Service{channels: channels} }
 
-func (service Service) ListChannels(ctx context.Context, customerRef, profileID string) ([]domain.Channel, error) {
-	return service.channels.ListAuthorized(ctx, customerRef, profileID)
+func (service Service) ListChannels(ctx context.Context, query Query) ([]domain.Channel, error) {
+	return service.channels.ListAuthorized(ctx, query)
 }
 
-func (service Service) GetChannel(ctx context.Context, customerRef, profileID, channelID string) (domain.Channel, error) {
-	return service.channels.GetAuthorized(ctx, customerRef, profileID, channelID)
+func (service Service) GetChannel(ctx context.Context, query Query, channelID string) (domain.Channel, error) {
+	return service.channels.GetAuthorized(ctx, query, channelID)
 }

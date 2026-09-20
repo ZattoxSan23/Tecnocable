@@ -7,6 +7,7 @@ import com.tecnocable.go.data.remote.RemoteApiException
 import com.tecnocable.go.data.remote.auth.ProfileDto
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
+import com.tecnocable.go.domain.model.MaturityLevel
 import com.tecnocable.go.domain.repository.ProfileRepository
 import java.io.IOException
 import javax.inject.Inject
@@ -24,6 +25,8 @@ class RemoteProfileRepository @Inject constructor(
         throw error
     } catch (_: IOException) {
         AppResult.Failure(AppError.NetworkUnavailable)
+    } catch (_: IllegalArgumentException) {
+        AppResult.Failure(AppError.ProfileValidationFailed)
     } catch (error: RemoteApiException) {
         AppResult.Failure(
             if (error.statusCode == 401) AppError.Unauthorized else AppError.Unknown(error),
@@ -47,5 +50,14 @@ class RemoteProfileRepository @Inject constructor(
         else { sessions.setActiveProfileId(profileId); AppResult.Success(Unit) }
     }
 
-    private fun ProfileDto.toDomain(userId: String) = Profile(id, userId, name, if (type == "KIDS") ProfileType.KIDS else ProfileType.ADULT, avatarUrl.orEmpty())
+    private fun ProfileDto.toDomain(userId: String): Profile {
+        val profileType = when (type) {
+            ProfileType.ADULT.name -> ProfileType.ADULT
+            ProfileType.KIDS.name -> ProfileType.KIDS
+            else -> throw IllegalArgumentException("Unsupported profile type")
+        }
+        val maturity = maturityLevel?.let { MaturityLevel.fromApiValue(it) ?: MaturityLevel.ALL }
+            ?: MaturityLevel.defaultFor(profileType)
+        return Profile(id, userId, name, profileType, avatarUrl.orEmpty(), maturity)
+    }
 }

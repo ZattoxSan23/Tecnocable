@@ -30,7 +30,7 @@ func (repository Repository) EnsurePrincipal(ctx context.Context, customer domai
 	}
 
 	profile, err := scanProfile(transaction.QueryRow(ctx, `
-		SELECT id::text, customer_ref, name, profile_type, avatar_key, is_principal
+		SELECT id::text, customer_ref, name, profile_type, avatar_key, is_principal, maturity_level
 		FROM profiles WHERE customer_ref = $1 AND is_principal = TRUE`, customer.CustomerRef))
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return domain.Profile{}, fmt.Errorf("find principal profile: %w", err)
@@ -39,7 +39,7 @@ func (repository Repository) EnsurePrincipal(ctx context.Context, customer domai
 		profile, err = scanProfile(transaction.QueryRow(ctx, `
 			INSERT INTO profiles(customer_ref, name, profile_type, is_principal)
 			VALUES ($1, 'Principal', 'ADULT', TRUE)
-			RETURNING id::text, customer_ref, name, profile_type, avatar_key, is_principal`, customer.CustomerRef))
+			RETURNING id::text, customer_ref, name, profile_type, avatar_key, is_principal, maturity_level`, customer.CustomerRef))
 		if err != nil {
 			return domain.Profile{}, fmt.Errorf("create principal profile: %w", err)
 		}
@@ -67,7 +67,7 @@ type rowScanner interface {
 func scanProfile(row rowScanner) (domain.Profile, error) {
 	var profile domain.Profile
 	var profileType string
-	err := row.Scan(&profile.ID, &profile.CustomerRef, &profile.Name, &profileType, &profile.AvatarKey, &profile.Principal)
+	err := row.Scan(&profile.ID, &profile.CustomerRef, &profile.Name, &profileType, &profile.AvatarKey, &profile.Principal, &profile.MaturityLevel)
 	profile.Type = domain.ProfileType(profileType)
 	return profile, err
 }

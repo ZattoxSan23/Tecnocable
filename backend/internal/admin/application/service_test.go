@@ -635,6 +635,14 @@ func (stub blockingPreviewThumbnailCapture) CapturePreview(context.Context, stri
 	return stub.preview, nil
 }
 
+func (spy *repositorySpy) ContentAdult(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (spy *repositorySpy) IntroDetectionAdult(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func (spy *repositorySpy) SaveMovie(_ context.Context, movie Movie, _ PlaybackSource) (Movie, error) {
 	movie.ID = "movie-1"
 	spy.movies = append(spy.movies, movie)

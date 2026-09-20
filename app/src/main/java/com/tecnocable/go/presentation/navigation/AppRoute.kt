@@ -10,6 +10,7 @@ sealed interface AppRoute {
     data object Splash : AppRoute { override val route = "splash" }
     data object Login : AppRoute { override val route = "login" }
     data object Profiles : AppRoute { override val route = "profiles" }
+    data object ProfileManagement : AppRoute { override val route = "profile-management" }
     data object Home : AppRoute { override val route = "home" }
     data object Account : AppRoute { override val route = "account" }
 

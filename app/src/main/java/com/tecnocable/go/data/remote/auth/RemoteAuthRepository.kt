@@ -3,6 +3,7 @@ package com.tecnocable.go.data.remote.auth
 import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.local.SessionStore
+import com.tecnocable.go.data.remote.tv.InMemoryParentalGrantStore
 import com.tecnocable.go.domain.model.Session
 import com.tecnocable.go.domain.repository.AuthRepository
 import java.io.IOException
@@ -14,6 +15,7 @@ class RemoteAuthRepository @Inject constructor(
     private val remote: AuthRemoteDataSource,
     private val sessions: SessionStore,
     private val tokens: TokenStore,
+    private val grants: InMemoryParentalGrantStore,
 ) : AuthRepository {
     override fun observeSession(): Flow<Session?> = sessions.observeSession()
 
@@ -41,6 +43,7 @@ class RemoteAuthRepository @Inject constructor(
     }
 
     override suspend fun logout(): AppResult<Unit> = try {
+        grants.clear()
         tokens.clear()
         sessions.clearSession()
         AppResult.Success(Unit)

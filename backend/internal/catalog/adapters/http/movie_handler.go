@@ -3,20 +3,61 @@ package http
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/google/uuid"
-	authhttp "tecnocable-go/backend/internal/auth/adapters/http"
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
 type movieUseCase interface {
-	ListMovies(context.Context, string, string) ([]domain.Movie, error)
-	GetMovie(context.Context, string, string, string) (domain.Movie, error)
+	ListMovies(context.Context, application.Query) ([]domain.Movie, error)
+	GetMovie(context.Context, application.Query, string) (domain.Movie, error)
+	ListTopMovies(context.Context, application.Query, int) ([]domain.RankedMovie, error)
 }
 
-type MovieHandler struct{ movies movieUseCase }
+func (handler MovieHandler) Top(response http.ResponseWriter, request *http.Request) {
+	profileID := request.Header.Get("X-Profile-ID")
+	if _, err := uuid.Parse(profileID); err != nil {
+		writeError(response, http.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
+		return
+	}
+	limit := 10
+	if rawLimit := request.URL.Query().Get("limit"); rawLimit != "" {
+		parsedLimit, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			writeError(response, http.StatusBadRequest, "INVALID_LIMIT", "Límite inválido")
+			return
+		}
+		limit = parsedLimit
+	}
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	items, err := handler.movies.ListTopMovies(request.Context(), query, limit)
+	if err != nil {
+		writeError(response, http.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos cargar las películas más vistas")
+		return
+	}
+	payload := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		entry := movieJSON(request, item.Movie)
+		entry["rank"] = item.Rank
+		entry["view_count"] = item.ViewCount
+		payload = append(payload, entry)
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"items": payload})
+}
 
-func NewMovieHandler(movies movieUseCase) MovieHandler { return MovieHandler{movies: movies} }
+type MovieHandler struct {
+	movies movieUseCase
+	access catalogQueryResolver
+}
+
+func NewMovieHandler(movies movieUseCase, access catalogQueryResolver) MovieHandler {
+	return MovieHandler{movies: movies, access: access}
+}
 
 func (handler MovieHandler) List(response http.ResponseWriter, request *http.Request) {
 	profileID := request.Header.Get("X-Profile-ID")
@@ -24,7 +65,11 @@ func (handler MovieHandler) List(response http.ResponseWriter, request *http.Req
 		writeError(response, http.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	movies, err := handler.movies.ListMovies(request.Context(), authhttp.CustomerRef(request.Context()), profileID)
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	movies, err := handler.movies.ListMovies(request.Context(), query)
 	if err != nil {
 		writeError(response, http.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos cargar las películas")
 		return
@@ -46,9 +91,13 @@ func (handler MovieHandler) Get(response http.ResponseWriter, request *http.Requ
 		writeError(response, http.StatusBadRequest, "INVALID_MOVIE", "Película inválida")
 		return
 	}
-	movie, err := handler.movies.GetMovie(request.Context(), authhttp.CustomerRef(request.Context()), profileID, movieID)
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	movie, err := handler.movies.GetMovie(request.Context(), query, movieID)
 	if err != nil {
-		writeError(response, http.StatusNotFound, "CONTENT_NOT_FOUND", "Película no disponible")
+		writeError(response, http.StatusNotFound, "CONTENT_UNAVAILABLE", "Película no disponible")
 		return
 	}
 	writeJSON(response, http.StatusOK, movieJSON(request, movie))

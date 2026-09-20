@@ -4,12 +4,103 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"tecnocable-go/backend/internal/auth/domain"
 )
+
+func TestBeginDeviceAuthorizationDoesNotCreateParentalData(t *testing.T) {
+	store := &deviceStoreStub{}
+	authorization, err := newDeviceService(store).Begin(context.Background(), "Sala", "ANDROID_TV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if authorization.DeviceCode == "" || authorization.UserCode == "" {
+		t.Fatal("missing device code")
+	}
+	if store.createCalls != 1 || store.approveCalls != 0 || store.consumeCalls != 0 {
+		t.Fatalf("device pairing store calls = create:%d approve:%d consume:%d; want create:1 approve:0 consume:0", store.createCalls, store.approveCalls, store.consumeCalls)
+	}
+	if err := assertDeviceAuthorizationSourceContract(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type deviceStoreStub struct {
+	deviceAuthorizationStoreStub
+	createCalls  int
+	approveCalls int
+	consumeCalls int
+}
+
+func (stub *deviceStoreStub) Create(ctx context.Context, record DeviceAuthorizationRecord) error {
+	stub.createCalls++
+	return stub.deviceAuthorizationStoreStub.Create(ctx, record)
+}
+
+func (stub *deviceStoreStub) Approve(ctx context.Context, userCode string, customer domain.CustomerSnapshot) error {
+	stub.approveCalls++
+	return stub.deviceAuthorizationStoreStub.Approve(ctx, userCode, customer)
+}
+
+func (stub *deviceStoreStub) ConsumeApproved(ctx context.Context, deviceCodeHash string) (domain.CustomerSnapshot, error) {
+	stub.consumeCalls++
+	return stub.deviceAuthorizationStoreStub.ConsumeApproved(ctx, deviceCodeHash)
+}
+
+func assertDeviceAuthorizationSourceContract() error {
+	_, filename, _, ok := runtime.Caller(0)
+	if !ok {
+		return errors.New("locate device authorization test")
+	}
+	sourcePath := filepath.Join(filepath.Dir(filename), "device_authorization.go")
+	source, err := os.ReadFile(sourcePath)
+	if err != nil {
+		return fmt.Errorf("read device authorization source: %w", err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), sourcePath, source, 0)
+	if err != nil {
+		return fmt.Errorf("parse device authorization source: %w", err)
+	}
+	for _, importSpec := range file.Imports {
+		if strings.Trim(importSpec.Path.Value, `"`) == "tecnocable-go/backend/internal/profile" {
+			return errors.New("device authorization imports profile state")
+		}
+	}
+	var forbidden string
+	ast.Inspect(file, func(node ast.Node) bool {
+		identifier, ok := node.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		name := strings.ToLower(identifier.Name)
+		if strings.Contains(name, "parental") || strings.Contains(name, "grant") || strings.Contains(name, "pin") {
+			forbidden = identifier.Name
+		}
+		return forbidden == ""
+	})
+	if forbidden != "" {
+		return fmt.Errorf("device authorization uses parental state identifier %q", forbidden)
+	}
+	return nil
+}
+
+func newDeviceService(store DeviceAuthorizationStore) DeviceAuthorizationService {
+	return NewDeviceAuthorizationService(
+		store, customerProviderStub{}, profileRepositoryStub{}, tokenServiceStub{},
+		"https://go.tecnocable.pe/activate", 10*time.Minute, 3*time.Second,
+		time.Now, bytes.NewReader(bytes.Repeat([]byte{7}, 128)),
+	)
+}
 
 type deviceAuthorizationStoreStub struct {
 	created  DeviceAuthorizationRecord

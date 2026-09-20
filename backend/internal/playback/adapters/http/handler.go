@@ -39,7 +39,11 @@ func (handler Handler) Create(response nethttp.ResponseWriter, request *nethttp.
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Solicitud de reproducción inválida")
 		return
 	}
-	info, err := handler.playback.Create(request.Context(), application.CreateCommand{CustomerRef: authhttp.CustomerRef(request.Context()), ProfileID: input.ProfileID, ContentType: input.Content.Type, ContentID: input.Content.ID})
+	parentalGrant := ""
+	if input.ParentalGrant != nil {
+		parentalGrant = *input.ParentalGrant
+	}
+	info, err := handler.playback.Create(request.Context(), application.CreateCommand{CustomerRef: authhttp.CustomerRef(request.Context()), ProfileID: input.ProfileID, ContentType: input.Content.Type, ContentID: input.Content.ID, ParentalGrant: parentalGrant})
 	if err != nil {
 		writePlaybackError(response, err)
 		return
@@ -111,6 +115,8 @@ func writePlaybackError(response nethttp.ResponseWriter, err error) {
 		writeError(response, nethttp.StatusConflict, "CONCURRENT_STREAM_LIMIT", "Se alcanzó el límite de pantallas")
 	case errors.Is(err, application.ErrParentalAuthorizationRequired):
 		writeError(response, nethttp.StatusForbidden, "PARENTAL_AUTHORIZATION_REQUIRED", "Se requiere autorización parental")
+	case errors.Is(err, application.ErrParentalSetupRequired):
+		writeError(response, nethttp.StatusForbidden, "PARENTAL_SETUP_REQUIRED", "Se requiere configurar un PIN parental")
 	case errors.Is(err, application.ErrCustomerInactive), errors.Is(err, application.ErrUnauthorized):
 		writeError(response, nethttp.StatusForbidden, "UNAUTHORIZED", "Servicio no autorizado")
 	case errors.Is(err, application.ErrContentUnavailable):

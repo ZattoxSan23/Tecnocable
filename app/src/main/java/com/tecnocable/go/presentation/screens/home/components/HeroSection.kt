@@ -2,12 +2,18 @@ package com.tecnocable.go.presentation.screens.home.components
 
 import android.provider.Settings
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Info
+import androidx.tv.material3.Icon
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +26,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -31,6 +39,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
@@ -47,17 +58,16 @@ import com.tecnocable.go.presentation.theme.TvDimensions
 fun HeroSection(
     content: HomeContentItem,
     onPlay: () -> Unit,
+    availableHeight: Dp? = null,
     modifier: Modifier = Modifier,
     previewEnabled: Boolean = true,
     previewUrl: String? = null,
+    onMoreInfo: (() -> Unit)? = null,
+    playFocusRequester: FocusRequester? = null,
 ) {
     val animationsEnabled = animationsEnabled()
-    val screenHeight = LocalConfiguration.current.screenHeightDp
-    val heroHeight = when {
-        screenHeight <= 600 -> TvDimensions.homeHeroCompactHeight
-        screenHeight <= 800 -> TvDimensions.homeHeroMediumHeight
-        else -> TvDimensions.homeHeroLargeHeight
-    }
+    val layoutHeight = availableHeight ?: LocalConfiguration.current.screenHeightDp.dp
+    val heroHeight = (layoutHeight * .58f).coerceIn(360.dp, 640.dp)
 
     val renderPreview = previewEnabled && shouldRenderPreview(
         surface = PreviewSurface.HERO,
@@ -87,24 +97,29 @@ fun HeroSection(
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, TecnocableColors.StreamingBlack.copy(alpha = .72f)))))
         Crossfade(
             targetState = content,
-            animationSpec = tween(if (animationsEnabled) 150 else 0),
+            animationSpec = if (animationsEnabled) tween(150) else snap(),
             label = "hero-metadata",
             modifier = Modifier.align(Alignment.BottomStart),
         ) { focused ->
-            HeroMetadata(focused, onPlay)
+            HeroMetadata(focused, onPlay, onMoreInfo, playFocusRequester)
         }
     }
 }
 
 @Composable
-private fun HeroMetadata(content: HomeContentItem, onPlay: () -> Unit) {
+private fun HeroMetadata(
+    content: HomeContentItem,
+    onPlay: () -> Unit,
+    onMoreInfo: (() -> Unit)?,
+    playFocusRequester: FocusRequester?,
+) {
     val compact = LocalConfiguration.current.screenWidthDp < 760
     Column(
         modifier = Modifier
             .fillMaxWidth(if (compact) .8f else .58f)
-            .widthIn(max = 500.dp)
+            .widthIn(max = 560.dp)
             .padding(
-                start = if (compact) TecnocableSpacing.md else TecnocableSpacing.lg,
+                start = if (compact) 32.dp else 48.dp,
                 bottom = if (compact) TecnocableSpacing.compact else TecnocableSpacing.md,
             )
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -118,24 +133,45 @@ private fun HeroMetadata(content: HomeContentItem, onPlay: () -> Unit) {
         Text(
             content.title,
             color = TecnocableColors.TextPrimary,
-            style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
-            maxLines = 1,
+            style = MaterialTheme.typography.displayLarge.copy(
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-1.2).sp,
+                lineHeight = 58.sp,
+            ),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         content.description?.takeIf(String::isNotBlank)?.let {
             Text(it, color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(
             onClick = onPlay,
-            modifier = Modifier.sizeIn(minWidth = 116.dp, minHeight = 40.dp).testTag("home-hero-play"),
+            modifier = Modifier
+                .then(playFocusRequester?.let(Modifier::focusRequester) ?: Modifier)
+                .sizeIn(minWidth = 116.dp, minHeight = 40.dp)
+                .testTag("home-hero-play"),
             colors = ButtonDefaults.colors(
-                containerColor = TecnocableColors.Blue600,
-                contentColor = TecnocableColors.TextPrimary,
+                containerColor = TecnocableColors.TextPrimary,
+                contentColor = TecnocableColors.Night950,
                 focusedContainerColor = TecnocableColors.Cyan400,
                 focusedContentColor = TecnocableColors.Night950,
             ),
         ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
             Text(stringResource(R.string.home_play_now), style = MaterialTheme.typography.labelLarge)
+        }
+        onMoreInfo?.let { action ->
+            Button(onClick = action, colors = ButtonDefaults.colors(
+                containerColor = TecnocableColors.StreamingRaised,
+                contentColor = TecnocableColors.TextPrimary,
+                focusedContainerColor = TecnocableColors.Cyan300,
+                focusedContentColor = TecnocableColors.Night950,
+            )) {
+                Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                Text(stringResource(R.string.home_details_action), style = MaterialTheme.typography.labelLarge)
+            }
+        }
         }
     }
 }

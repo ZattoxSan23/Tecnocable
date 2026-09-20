@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	profiledomain "tecnocable-go/backend/internal/profile/domain"
+)
 
 type ContentType string
 
@@ -18,9 +22,10 @@ const (
 )
 
 type Profile struct {
-	ID          string
-	CustomerRef string
-	Type        ProfileType
+	ID            string
+	CustomerRef   string
+	Type          ProfileType
+	MaturityLevel profiledomain.MaturityLevel
 }
 
 type Content struct {
@@ -28,6 +33,7 @@ type Content struct {
 	Type              ContentType
 	SourceID          string
 	Adult             bool
+	MaturityLevel     profiledomain.MaturityLevel
 	Preview           *PreviewThumbnails
 	VideoPresentation VideoPresentation
 	Subtitles         []SubtitleTrack

@@ -3,11 +3,12 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
-func (repository Repository) ListSeries(ctx context.Context, customerRef, profileID string) ([]domain.Series, error) {
-	rows, err := repository.database.Query(ctx, `SELECT s.id::text,s.title,s.synopsis,COALESCE(s.release_year,0),s.age_rating,s.genres,s.cast_members,s.poster_url,s.backdrop_url,s.trailer_url,s.featured,first_episode.id::text,COALESCE(s.content_advisories,'{}'),COALESCE(first_episode.video_resolution,''),COALESCE(first_episode.dynamic_range,'') FROM series s JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN LATERAL(SELECT e.id,ps.video_resolution,ps.dynamic_range FROM seasons sn JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE sn.series_id=s.id AND sn.archived_at IS NULL AND e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' ORDER BY sn.season_number,e.episode_number LIMIT 1)first_episode ON TRUE WHERE s.published=TRUE AND s.archived_at IS NULL AND first_episode.id IS NOT NULL AND (s.publish_from IS NULL OR s.publish_from<=now()) AND (s.publish_until IS NULL OR s.publish_until>now()) AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND s.age_rating NOT IN('18+','R','NC-17'))) ORDER BY s.featured DESC,s.priority DESC,s.title`, profileID, customerRef)
+func (repository Repository) ListSeries(ctx context.Context, query application.Query) ([]domain.Series, error) {
+	rows, err := repository.database.Query(ctx, `SELECT s.id::text,s.title,s.synopsis,COALESCE(s.release_year,0),s.age_rating,s.genres,s.cast_members,s.poster_url,s.backdrop_url,s.trailer_url,s.featured,first_episode.id::text,COALESCE(s.content_advisories,'{}'),COALESCE(first_episode.video_resolution,''),COALESCE(first_episode.dynamic_range,'') FROM series s JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN LATERAL(SELECT e.id,ps.video_resolution,ps.dynamic_range FROM seasons sn JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE sn.series_id=s.id AND sn.archived_at IS NULL AND e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level AND (NOT (s.is_adult OR e.is_adult) OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18)) ORDER BY sn.season_number,e.episode_number LIMIT 1)first_episode ON TRUE WHERE s.published=TRUE AND s.archived_at IS NULL AND first_episode.id IS NOT NULL AND (s.publish_from IS NULL OR s.publish_from<=now()) AND (s.publish_until IS NULL OR s.publish_until>now()) AND content_maturity_level(s.age_rating, s.is_adult) <= p.maturity_level AND (NOT s.is_adult OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18)) ORDER BY s.featured DESC,s.priority DESC,s.title`, query.ProfileID, query.CustomerRef, query.AdultAccess.Allowed)
 	if err != nil {
 		return nil, fmt.Errorf("list series: %w", err)
 	}
@@ -23,9 +24,9 @@ func (repository Repository) ListSeries(ctx context.Context, customerRef, profil
 	return items, rows.Err()
 }
 
-func (repository Repository) GetSeriesDetail(ctx context.Context, customerRef, profileID, id string) (domain.SeriesDetail, error) {
+func (repository Repository) GetSeriesDetail(ctx context.Context, query application.Query, id string) (domain.SeriesDetail, error) {
 	var item domain.Series
-	err := repository.database.QueryRow(ctx, `SELECT s.id::text,s.title,s.synopsis,COALESCE(s.release_year,0),s.age_rating,s.genres,s.cast_members,s.poster_url,s.backdrop_url,s.trailer_url,s.featured,COALESCE(first_episode.id::text,''),COALESCE(s.content_advisories,'{}'),COALESCE(first_episode.video_resolution,''),COALESCE(first_episode.dynamic_range,'') FROM series s JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN LATERAL(SELECT e.id,ps.video_resolution,ps.dynamic_range FROM seasons sn JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE sn.series_id=s.id AND sn.archived_at IS NULL AND e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' ORDER BY sn.season_number,e.episode_number LIMIT 1)first_episode ON TRUE WHERE s.id=$3 AND s.published=TRUE AND s.archived_at IS NULL AND (s.publish_from IS NULL OR s.publish_from<=now()) AND (s.publish_until IS NULL OR s.publish_until>now()) AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND s.age_rating NOT IN('18+','R','NC-17')))`, profileID, customerRef, id).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Featured, &item.FirstEpisodeID, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
+	err := repository.database.QueryRow(ctx, `SELECT s.id::text,s.title,s.synopsis,COALESCE(s.release_year,0),s.age_rating,s.genres,s.cast_members,s.poster_url,s.backdrop_url,s.trailer_url,s.featured,COALESCE(first_episode.id::text,''),COALESCE(s.content_advisories,'{}'),COALESCE(first_episode.video_resolution,''),COALESCE(first_episode.dynamic_range,'') FROM series s JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN LATERAL(SELECT e.id,ps.video_resolution,ps.dynamic_range FROM seasons sn JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE sn.series_id=s.id AND sn.archived_at IS NULL AND e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level AND (NOT (s.is_adult OR e.is_adult) OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18)) ORDER BY sn.season_number,e.episode_number LIMIT 1)first_episode ON TRUE WHERE s.id=$4 AND s.published=TRUE AND s.archived_at IS NULL AND (s.publish_from IS NULL OR s.publish_from<=now()) AND (s.publish_until IS NULL OR s.publish_until>now()) AND content_maturity_level(s.age_rating, s.is_adult) <= p.maturity_level AND (NOT s.is_adult OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18))`, query.ProfileID, query.CustomerRef, query.AdultAccess.Allowed, id).Scan(&item.ID, &item.Title, &item.Description, &item.Year, &item.AgeRating, &item.Genres, &item.Cast, &item.PosterURL, &item.BackdropURL, &item.TrailerURL, &item.Featured, &item.FirstEpisodeID, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
 	if err != nil {
 		return domain.SeriesDetail{}, fmt.Errorf("get series: %w", err)
 	}
@@ -47,7 +48,7 @@ func (repository Repository) GetSeriesDetail(ctx context.Context, customerRef, p
 	if err := seasonRows.Err(); err != nil {
 		return domain.SeriesDetail{}, err
 	}
-	episodeRows, err := repository.database.Query(ctx, `SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,COALESCE(e.intro_start_seconds,0),COALESCE(e.intro_end_seconds,0),COALESCE(e.intro_detection_method,'NONE'),COALESCE(e.intro_detection_status,'NOT_ANALYZED'),COALESCE(e.credits_start_seconds,0),COALESCE(e.credits_detection_method,'NONE'),COALESCE(e.credits_detection_status,'NOT_ANALYZED'),(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'') FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE s.id=$3 AND e.published=TRUE AND e.archived_at IS NULL AND sn.archived_at IS NULL AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE)) ORDER BY sn.season_number,e.display_order,e.episode_number`, profileID, customerRef, id)
+	episodeRows, err := repository.database.Query(ctx, `SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,COALESCE(e.duration_seconds/60,0),e.thumbnail_url,e.artwork_url,COALESCE(e.intro_start_seconds,0),COALESCE(e.intro_end_seconds,0),COALESCE(e.intro_detection_method,'NONE'),COALESCE(e.intro_detection_status,'NOT_ANALYZED'),COALESCE(e.credits_start_seconds,0),COALESCE(e.credits_detection_method,'NONE'),COALESCE(e.credits_detection_status,'NOT_ANALYZED'),(ps.id IS NOT NULL AND ps.active=TRUE AND ps.validation_status='VALID'),COALESCE(NULLIF(e.content_advisories,'{}'),s.content_advisories,'{}'),COALESCE(ps.video_resolution,''),COALESCE(ps.dynamic_range,'') FROM episodes e JOIN seasons sn ON sn.id=e.season_id JOIN series s ON s.id=sn.series_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 LEFT JOIN playback_sources ps ON ps.id=e.playback_source_id WHERE s.id=$4 AND e.published=TRUE AND e.archived_at IS NULL AND sn.archived_at IS NULL AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level AND (NOT (s.is_adult OR e.is_adult) OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18)) ORDER BY sn.season_number,e.display_order,e.episode_number`, query.ProfileID, query.CustomerRef, query.AdultAccess.Allowed, id)
 	if err != nil {
 		return domain.SeriesDetail{}, fmt.Errorf("list episodes: %w", err)
 	}
@@ -76,7 +77,7 @@ func (repository Repository) GetSeriesDetail(ctx context.Context, customerRef, p
 	return domain.SeriesDetail{Series: item, Seasons: filtered}, nil
 }
 
-func (repository Repository) GetEpisode(ctx context.Context, customerRef, profileID, id string) (domain.Episode, error) {
+func (repository Repository) GetEpisode(ctx context.Context, query application.Query, id string) (domain.Episode, error) {
 	var item domain.Episode
 	err := repository.database.QueryRow(ctx, `
 		SELECT e.id::text,sn.id::text,s.id::text,s.title,sn.season_number,e.episode_number,e.title,e.synopsis,
@@ -104,18 +105,23 @@ func (repository Repository) GetEpisode(ctx context.Context, customerRef, profil
 		JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 JOIN playback_sources ps ON ps.id=e.playback_source_id
 		LEFT JOIN marker_certifications intro_marker ON intro_marker.episode_id=e.id AND intro_marker.kind='INTRO'
 		LEFT JOIN marker_certifications credits_marker ON credits_marker.episode_id=e.id AND credits_marker.kind='CREDITS'
-		WHERE e.id=$3 AND e.published=TRUE AND s.published=TRUE AND ps.active=TRUE AND ps.validation_status='VALID'
-			AND (p.profile_type<>'KIDS' OR (s.is_adult=FALSE AND e.is_adult=FALSE))`, profileID, customerRef, id).Scan(&item.ID, &item.SeasonID, &item.SeriesID, &item.SeriesTitle, &item.SeasonNumber, &item.EpisodeNumber, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.ArtworkURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.CreditsStartSeconds, &item.CreditsDetectionMethod, &item.CreditsDetectionStatus, &item.Playable, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
+		WHERE e.id=$4 AND e.published=TRUE AND s.published=TRUE AND ps.active=TRUE AND ps.validation_status='VALID'
+			AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level AND (NOT (s.is_adult OR e.is_adult) OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18))`, query.ProfileID, query.CustomerRef, query.AdultAccess.Allowed, id).Scan(&item.ID, &item.SeasonID, &item.SeriesID, &item.SeriesTitle, &item.SeasonNumber, &item.EpisodeNumber, &item.Title, &item.Description, &item.RuntimeMinutes, &item.ThumbnailURL, &item.ArtworkURL, &item.IntroStartSeconds, &item.IntroEndSeconds, &item.IntroDetectionMethod, &item.IntroDetectionStatus, &item.CreditsStartSeconds, &item.CreditsDetectionMethod, &item.CreditsDetectionStatus, &item.Playable, &item.ContentAdvisories, &item.VideoPresentation.Resolution, &item.VideoPresentation.DynamicRange)
 	if err != nil {
 		return domain.Episode{}, fmt.Errorf("get episode: %w", err)
 	}
 	return item, nil
 }
-func (repository Repository) GetNextEpisode(ctx context.Context, customerRef, profileID, id string) (domain.Episode, error) {
+func (repository Repository) GetNextEpisode(ctx context.Context, query application.Query, id string) (domain.Episode, error) {
+	// An inaccessible episode must not disclose its place in a series through
+	// a subsequent ordinary episode.
+	if _, err := repository.GetEpisode(ctx, query, id); err != nil {
+		return domain.Episode{}, err
+	}
 	var nextID string
-	err := repository.database.QueryRow(ctx, `WITH current AS(SELECT sn.series_id,sn.season_number,e.episode_number FROM episodes e JOIN seasons sn ON sn.id=e.season_id WHERE e.id=$3) SELECT e.id::text FROM current c JOIN seasons sn ON sn.series_id=c.series_id AND sn.archived_at IS NULL JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 WHERE e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' AND (sn.season_number,e.episode_number)>(c.season_number,c.episode_number) ORDER BY sn.season_number,e.display_order,e.episode_number LIMIT 1`, profileID, customerRef, id).Scan(&nextID)
+	err := repository.database.QueryRow(ctx, `WITH current AS(SELECT sn.series_id,sn.season_number,e.episode_number FROM episodes e JOIN seasons sn ON sn.id=e.season_id WHERE e.id=$4) SELECT e.id::text FROM current c JOIN seasons sn ON sn.series_id=c.series_id AND sn.archived_at IS NULL JOIN series s ON s.id=sn.series_id JOIN episodes e ON e.season_id=sn.id JOIN playback_sources ps ON ps.id=e.playback_source_id JOIN profiles p ON p.id=$1 AND p.customer_ref=$2 WHERE e.published=TRUE AND e.archived_at IS NULL AND ps.active=TRUE AND ps.validation_status='VALID' AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level AND (NOT (s.is_adult OR e.is_adult) OR ($3::boolean AND p.profile_type = 'ADULT' AND p.maturity_level = 18)) AND (sn.season_number,e.episode_number)>(c.season_number,c.episode_number) ORDER BY sn.season_number,e.display_order,e.episode_number LIMIT 1`, query.ProfileID, query.CustomerRef, query.AdultAccess.Allowed, id).Scan(&nextID)
 	if err != nil {
 		return domain.Episode{}, err
 	}
-	return repository.GetEpisode(ctx, customerRef, profileID, nextID)
+	return repository.GetEpisode(ctx, query, nextID)
 }

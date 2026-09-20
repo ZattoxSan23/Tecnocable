@@ -6,22 +6,22 @@ import (
 )
 
 type SeriesRepository interface {
-	ListSeries(context.Context, string, string) ([]domain.Series, error)
-	GetSeriesDetail(context.Context, string, string, string) (domain.SeriesDetail, error)
-	GetEpisode(context.Context, string, string, string) (domain.Episode, error)
-	GetNextEpisode(context.Context, string, string, string) (domain.Episode, error)
+	ListSeries(context.Context, Query) ([]domain.Series, error)
+	GetSeriesDetail(context.Context, Query, string) (domain.SeriesDetail, error)
+	GetEpisode(context.Context, Query, string) (domain.Episode, error)
+	GetNextEpisode(context.Context, Query, string) (domain.Episode, error)
 }
 type SeriesService struct{ repository SeriesRepository }
 
 func NewSeriesService(repository SeriesRepository) SeriesService { return SeriesService{repository} }
-func (service SeriesService) ListSeries(ctx context.Context, customerRef, profileID string) ([]domain.Series, error) {
-	return service.repository.ListSeries(ctx, customerRef, profileID)
+func (service SeriesService) ListSeries(ctx context.Context, query Query) ([]domain.Series, error) {
+	return service.repository.ListSeries(ctx, query)
 }
-func (service SeriesService) GetSeriesDetail(ctx context.Context, customerRef, profileID, id string) (domain.SeriesDetail, error) {
-	return service.repository.GetSeriesDetail(ctx, customerRef, profileID, id)
+func (service SeriesService) GetSeriesDetail(ctx context.Context, query Query, id string) (domain.SeriesDetail, error) {
+	return service.repository.GetSeriesDetail(ctx, query, id)
 }
-func (service SeriesService) GetSimilarSeries(ctx context.Context, customerRef, profileID, id string) ([]domain.Series, error) {
-	items, err := service.repository.ListSeries(ctx, customerRef, profileID)
+func (service SeriesService) GetSimilarSeries(ctx context.Context, query Query, id string) ([]domain.Series, error) {
+	items, err := service.repository.ListSeries(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -37,9 +37,9 @@ func (service SeriesService) GetSimilarSeries(ctx context.Context, customerRef, 
 	}
 	return similar, nil
 }
-func (service SeriesService) GetEpisode(ctx context.Context, customerRef, profileID, id string) (domain.Episode, error) {
-	return service.repository.GetEpisode(ctx, customerRef, profileID, id)
+func (service SeriesService) GetEpisode(ctx context.Context, query Query, id string) (domain.Episode, error) {
+	return service.repository.GetEpisode(ctx, query, id)
 }
-func (service SeriesService) GetNextEpisode(ctx context.Context, customerRef, profileID, id string) (domain.Episode, error) {
-	return service.repository.GetNextEpisode(ctx, customerRef, profileID, id)
+func (service SeriesService) GetNextEpisode(ctx context.Context, query Query, id string) (domain.Episode, error) {
+	return service.repository.GetNextEpisode(ctx, query, id)
 }

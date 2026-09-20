@@ -12,6 +12,8 @@ import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
+import retrofit2.http.PATCH
+import retrofit2.http.Query
 
 interface TecnocableGoTvApi {
     @GET("v1/channels") suspend fun channels(@Header("Authorization") authorization: String, @Header("X-Profile-ID") profileId: String): Response<ChannelListDto>
@@ -23,6 +25,11 @@ interface TecnocableGoTvApi {
     @GET("v1/episodes/{id}") suspend fun episode(@Header("Authorization") authorization: String, @Header("X-Profile-ID") profileId: String,@Path("id")episodeId:String):Response<EpisodeDto>
     @GET("v1/episodes/{id}/next") suspend fun nextEpisode(@Header("Authorization") authorization: String, @Header("X-Profile-ID") profileId: String,@Path("id")episodeId:String):Response<NextEpisodeDto>
     @GET("v1/profiles") suspend fun profiles(@Header("Authorization") authorization: String): Response<ProfileListDto>
+    @POST("v1/profiles") suspend fun createProfile(@Header("Authorization") authorization: String, @Header("X-Parental-Grant") parentalGrant: String?, @Body request: CreateProfileDto): Response<com.tecnocable.go.data.remote.auth.ProfileDto>
+    @PATCH("v1/profiles/{id}") suspend fun updateProfile(@Header("Authorization") authorization: String, @Header("X-Parental-Grant") parentalGrant: String?, @Path("id") profileId: String, @Body request: UpdateProfileDto): Response<com.tecnocable.go.data.remote.auth.ProfileDto>
+    @PUT("v1/parental/pin") suspend fun setParentalPin(@Header("Authorization") authorization: String, @Body request: SetParentalPinDto): Response<Unit>
+    @POST("v1/parental/grants") suspend fun createParentalGrant(@Header("Authorization") authorization: String, @Body request: CreateParentalGrantDto): Response<ParentalGrantDto>
+    @GET("v1/movies/top") suspend fun topMovies(@Header("Authorization") authorization: String, @Header("X-Profile-ID") profileId: String, @Query("limit") limit: Int): Response<RankedMovieListDto>
     @POST("v1/playbacks") suspend fun createPlayback(@Header("Authorization") authorization: String, @Body request: CreatePlaybackDto): Response<PlaybackDto>
     @PUT("v1/playbacks/{id}/heartbeat") suspend fun heartbeat(@Header("Authorization") authorization: String, @Path("id") playbackId: String): Response<Unit>
     @DELETE("v1/playbacks/{id}") suspend fun release(@Header("Authorization") authorization: String, @Path("id") playbackId: String): Response<Unit>
@@ -45,6 +52,11 @@ class RetrofitTvRemoteDataSource(
     override suspend fun episode(profileId: String, episodeId: String) = requireBody(api.episode(bearer(), profileId, episodeId))
     override suspend fun nextEpisode(profileId: String, episodeId: String) = requireBody(api.nextEpisode(bearer(), profileId, episodeId))
     override suspend fun profiles() = requireBody(api.profiles(bearer())).items
+    override suspend fun createProfile(parentalGrant: String?, request: CreateProfileDto) = requireBody(api.createProfile(bearer(), parentalGrant, request))
+    override suspend fun updateProfile(parentalGrant: String?, profileId: String, request: UpdateProfileDto) = requireBody(api.updateProfile(bearer(), parentalGrant, profileId, request))
+    override suspend fun setParentalPin(request: SetParentalPinDto) { requireSuccess(api.setParentalPin(bearer(), request)) }
+    override suspend fun createParentalGrant(pin: String) = requireBody(api.createParentalGrant(bearer(), CreateParentalGrantDto(pin)))
+    override suspend fun topMovies(profileId: String, limit: Int) = requireBody(api.topMovies(bearer(), profileId, limit)).items
     override suspend fun createPlayback(request: CreatePlaybackDto) = requireBody(api.createPlayback(bearer(), request))
     override suspend fun heartbeat(playbackId: String) { requireSuccess(api.heartbeat(bearer(), playbackId)) }
     override suspend fun release(playbackId: String) { requireSuccess(api.release(bearer(), playbackId)) }

@@ -14,6 +14,13 @@ func (limiter fixedLimiter) Allow(context.Context, string, int, time.Duration) (
 	return limiter.allowed, nil
 }
 
+type recordingLimiter struct{ key string }
+
+func (limiter *recordingLimiter) Allow(_ context.Context, key string, _ int, _ time.Duration) (bool, error) {
+	limiter.key = key
+	return true, nil
+}
+
 func TestRateLimitRejectsExcessAttempts(t *testing.T) {
 	called := false
 	handler := RateLimit(fixedLimiter{allowed: false}, "login", 10, time.Minute, nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) { called = true }))
@@ -25,5 +32,56 @@ func TestRateLimitRejectsExcessAttempts(t *testing.T) {
 
 	if response.Code != nethttp.StatusTooManyRequests || called {
 		t.Fatalf("code=%d called=%v", response.Code, called)
+	}
+}
+
+func TestRateLimitUsesCustomerIdentityForAuthenticatedRequests(t *testing.T) {
+	keyFor := func(customerRef, realIP string) string {
+		limiter := &recordingLimiter{}
+		handler := RateLimit(limiter, "parental-pin", 5, time.Minute, nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {}))
+		request := httptest.NewRequest(nethttp.MethodPut, "/v1/parental/pin", nil)
+		request.RemoteAddr = "192.0.2.10:4567"
+		request.Header.Set("X-Real-IP", realIP)
+		request = request.WithContext(context.WithValue(request.Context(), customerRefContextKey{}, customerRef))
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+		return limiter.key
+	}
+
+	if first, second := keyFor("customer-1", "198.51.100.1"), keyFor("customer-1", "203.0.113.2"); first != second {
+		t.Fatalf("same customer with different X-Real-IP produced distinct keys: %q != %q", first, second)
+	}
+	if first, second := keyFor("customer-1", "198.51.100.1"), keyFor("customer-2", "198.51.100.1"); first == second {
+		t.Fatalf("different customers produced identical keys: %q", first)
+	}
+}
+
+func TestRateLimitIgnoresXRealIPForUnauthenticatedRequests(t *testing.T) {
+	keyFor := func(realIP string) string {
+		limiter := &recordingLimiter{}
+		handler := RateLimit(limiter, "login", 10, time.Minute, nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {}))
+		request := httptest.NewRequest(nethttp.MethodPost, "/v1/auth/login", nil)
+		request.RemoteAddr = "192.0.2.10:4567"
+		request.Header.Set("X-Real-IP", realIP)
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+		return limiter.key
+	}
+
+	if first, second := keyFor("198.51.100.1"), keyFor("203.0.113.2"); first != second {
+		t.Fatalf("same remote address with different X-Real-IP produced distinct keys: %q != %q", first, second)
+	}
+}
+
+func TestRateLimitUsesStableFallbackForMalformedRemoteAddr(t *testing.T) {
+	keyFor := func(remoteAddr string) string {
+		limiter := &recordingLimiter{}
+		handler := RateLimit(limiter, "login", 10, time.Minute, nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {}))
+		request := httptest.NewRequest(nethttp.MethodPost, "/v1/auth/login", nil)
+		request.RemoteAddr = remoteAddr
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+		return limiter.key
+	}
+
+	if first, second := keyFor("not-a-host-port"), keyFor("also-malformed"); first == "" || first != second {
+		t.Fatalf("malformed remote address keys must be non-empty and stable: %q != %q", first, second)
 	}
 }

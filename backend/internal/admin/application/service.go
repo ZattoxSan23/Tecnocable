@@ -31,6 +31,7 @@ type Actor struct {
 }
 
 type Movie struct {
+	Adult              bool       `json:"adult"`
 	ID                 string     `json:"id"`
 	MetadataProvider   string     `json:"metadata_provider,omitempty"`
 	MetadataProviderID string     `json:"metadata_provider_id,omitempty"`
@@ -120,6 +121,7 @@ type Channel struct {
 	ThumbnailIntervalMinutes int    `json:"thumbnail_interval_minutes"`
 }
 type Series struct {
+	Adult              bool     `json:"adult"`
 	ID                 string   `json:"id"`
 	MetadataProvider   string   `json:"metadata_provider,omitempty"`
 	MetadataProviderID string   `json:"metadata_provider_id,omitempty"`
@@ -262,6 +264,8 @@ type SourcePolicy struct {
 }
 
 type Repository interface {
+	ContentAdult(ctx context.Context, entityType, entityID string) (bool, error)
+	IntroDetectionAdult(ctx context.Context, entityType, entityID string) (bool, error)
 	SaveMovie(ctx context.Context, movie Movie, source PlaybackSource) (Movie, error)
 	ListMovies(ctx context.Context) ([]Movie, error)
 	UpdateMovie(ctx context.Context, id string, command UpdateMovieCommand) (Movie, error)
@@ -304,11 +308,14 @@ type Repository interface {
 }
 
 func (service Service) QueueSeasonIntroDetection(ctx context.Context, actor Actor, seasonID string) error {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SEASON", seasonID, false); err != nil {
+		return err
 	}
 	if strings.TrimSpace(seasonID) == "" {
 		return errors.New("season id is required")
+	}
+	if err := service.authorizeIntroDetection(ctx, actor, "SEASON", seasonID); err != nil {
+		return err
 	}
 	if err := service.repository.QueueIntroDetection(ctx, seasonID); err != nil {
 		return err
@@ -346,8 +353,8 @@ func (service Service) ListMarkerCertifications(ctx context.Context, actor Actor
 }
 
 func (service Service) ReviewMarkerCertification(ctx context.Context, actor Actor, entityType, entityID string, command MarkerCertificationReviewCommand) error {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
+		return err
 	}
 	entityType = strings.ToUpper(strings.TrimSpace(entityType))
 	if entityType != "MOVIE" && entityType != "EPISODE" {
@@ -385,6 +392,7 @@ type AuditEntry struct {
 }
 
 type CreateMovieCommand struct {
+	Adult          bool     `json:"adult"`
 	MetadataID     string   `json:"metadata_id"`
 	Title          string   `json:"title"`
 	OriginalTitle  string   `json:"original_title"`
@@ -423,6 +431,7 @@ type CreateChannelCommand struct {
 	ThumbnailIntervalMinutes int    `json:"thumbnail_interval_minutes"`
 }
 type UpdateMovieCommand struct {
+	Adult          *bool     `json:"adult"`
 	Title          *string   `json:"title"`
 	Description    *string   `json:"description"`
 	Year           *int      `json:"year"`
@@ -459,6 +468,7 @@ type UpdateChannelCommand struct {
 	ThumbnailIntervalMinutes *int    `json:"thumbnail_interval_minutes"`
 }
 type CreateSeriesCommand struct {
+	Adult         bool     `json:"adult"`
 	MetadataID    string   `json:"metadata_id"`
 	Title         string   `json:"title"`
 	OriginalTitle string   `json:"original_title"`
@@ -476,6 +486,7 @@ type CreateSeriesCommand struct {
 	Priority      int      `json:"priority"`
 }
 type UpdateSeriesCommand struct {
+	Adult       *bool     `json:"adult"`
 	Title       *string   `json:"title"`
 	Description *string   `json:"description"`
 	Published   *bool     `json:"published"`
@@ -529,6 +540,7 @@ type UpdateEpisodeCommand struct {
 
 type Service struct {
 	repository       Repository
+	templates        ProfileTemplateRepository
 	metadata         MetadataProvider
 	policy           SourcePolicy
 	validator        SourceValidator
@@ -547,8 +559,8 @@ func (service Service) WithPreviewThumbnailCapture(capture PreviewThumbnailCaptu
 }
 
 func (service Service) RecaptureThumbnail(ctx context.Context, actor Actor, entityType, entityID string) (string, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return "", ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
+		return "", err
 	}
 	if service.thumbnail == nil {
 		return "", ErrThumbnailUnavailable
@@ -597,8 +609,8 @@ func (service Service) PreviewSource(ctx context.Context, actor Actor, entityTyp
 }
 
 func (service Service) ArchiveContent(ctx context.Context, actor Actor, entityType, entityID string) error {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
+		return err
 	}
 	entityType = strings.ToUpper(entityType)
 	if err := service.repository.ArchiveContent(ctx, entityType, entityID); err != nil {
@@ -637,8 +649,8 @@ func (service Service) WithSourceValidator(validator SourceValidator) Service {
 }
 
 func (service Service) ValidateSource(ctx context.Context, actor Actor, entityType, entityID string) (SourceValidation, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return SourceValidation{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
+		return SourceValidation{}, err
 	}
 	if service.validator == nil {
 		return SourceValidation{}, ErrValidatorUnavailable
@@ -682,12 +694,17 @@ func (service Service) ListMediaProcessing(ctx context.Context, actor Actor, ent
 }
 
 func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, entityType, entityID string) (MediaProcessingQueueResult, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return MediaProcessingQueueResult{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
+		return MediaProcessingQueueResult{}, err
 	}
 	entityType = strings.ToUpper(strings.TrimSpace(entityType))
 	if entityType != "MOVIE" && entityType != "EPISODE" {
 		return MediaProcessingQueueResult{}, ErrUnsupportedContentType
+	}
+	if entityType == "EPISODE" {
+		if err := service.authorizeIntroDetection(ctx, actor, entityType, entityID); err != nil {
+			return MediaProcessingQueueResult{}, err
+		}
 	}
 	status, err := service.repository.PlaybackSourceStatus(ctx, entityType, entityID)
 	if err != nil {
@@ -782,8 +799,8 @@ func (service Service) ListMovies(ctx context.Context, actor Actor) ([]Movie, er
 	return service.repository.ListMovies(ctx)
 }
 func (service Service) UpdateMovie(ctx context.Context, actor Actor, id string, command UpdateMovieCommand) (Movie, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Movie{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "MOVIE", id, command.Adult != nil && *command.Adult); err != nil {
+		return Movie{}, err
 	}
 	if command.Published != nil && *command.Published {
 		status, err := service.repository.PlaybackSourceStatus(ctx, "MOVIE", id)
@@ -806,7 +823,7 @@ func (service Service) UpdateMovie(ctx context.Context, actor Actor, id string, 
 	if err != nil {
 		return Movie{}, err
 	}
-	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MOVIE_UPDATED", EntityType: "MOVIE", EntityID: item.ID, Metadata: map[string]any{"published": item.Published}, RequestID: actor.RequestID}); err != nil {
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "MOVIE_UPDATED", EntityType: "MOVIE", EntityID: item.ID, Metadata: map[string]any{"published": item.Published, "adult": item.Adult}, RequestID: actor.RequestID}); err != nil {
 		return Movie{}, err
 	}
 	return item, nil
@@ -818,21 +835,21 @@ func (service Service) ListCategories(ctx context.Context, actor Actor) ([]Categ
 	return service.repository.ListCategories(ctx)
 }
 func (service Service) UpdateCategory(ctx context.Context, actor Actor, id string, command UpdateCategoryCommand) (Category, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Category{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "CATEGORY", id, command.Adult != nil && *command.Adult); err != nil {
+		return Category{}, err
 	}
 	item, err := service.repository.UpdateCategory(ctx, id, command)
 	if err != nil {
 		return Category{}, err
 	}
-	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CATEGORY_UPDATED", EntityType: "CATEGORY", EntityID: item.ID, Metadata: map[string]any{"published": item.Published}, RequestID: actor.RequestID}); err != nil {
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CATEGORY_UPDATED", EntityType: "CATEGORY", EntityID: item.ID, Metadata: map[string]any{"published": item.Published, "adult": item.Adult}, RequestID: actor.RequestID}); err != nil {
 		return Category{}, err
 	}
 	return item, nil
 }
 func (service Service) CreateCategory(ctx context.Context, actor Actor, command CreateCategoryCommand) (Category, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Category{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "CATEGORY", "", command.Adult); err != nil {
+		return Category{}, err
 	}
 	if strings.TrimSpace(command.Name) == "" {
 		return Category{}, errors.New("category name is required")
@@ -841,7 +858,9 @@ func (service Service) CreateCategory(ctx context.Context, actor Actor, command 
 	if err != nil {
 		return Category{}, err
 	}
-	_ = service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CATEGORY_CREATED", EntityType: "CATEGORY", EntityID: category.ID, Metadata: map[string]any{"name": category.Name}, RequestID: actor.RequestID})
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CATEGORY_CREATED", EntityType: "CATEGORY", EntityID: category.ID, Metadata: map[string]any{"adult": category.Adult}, RequestID: actor.RequestID}); err != nil {
+		return Category{}, err
+	}
 	return category, nil
 }
 func (service Service) ListChannels(ctx context.Context, actor Actor) ([]Channel, error) {
@@ -851,8 +870,13 @@ func (service Service) ListChannels(ctx context.Context, actor Actor) ([]Channel
 	return service.repository.ListChannels(ctx)
 }
 func (service Service) UpdateChannel(ctx context.Context, actor Actor, id string, command UpdateChannelCommand) (Channel, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Channel{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "CHANNEL", id, command.Adult != nil && *command.Adult); err != nil {
+		return Channel{}, err
+	}
+	if command.CategoryID != nil {
+		if err := service.authorizeCatalogMutation(ctx, actor, "CATEGORY", *command.CategoryID, false); err != nil {
+			return Channel{}, err
+		}
 	}
 	if command.ThumbnailIntervalMinutes != nil && (*command.ThumbnailIntervalMinutes < 5 || *command.ThumbnailIntervalMinutes > 1440) {
 		return Channel{}, ErrInvalidThumbnailInterval
@@ -878,7 +902,11 @@ func (service Service) UpdateChannel(ctx context.Context, actor Actor, id string
 	if err != nil {
 		return Channel{}, err
 	}
-	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CHANNEL_UPDATED", EntityType: "CHANNEL", EntityID: item.ID, Metadata: map[string]any{"published": item.Published, "active": item.Active}, RequestID: actor.RequestID}); err != nil {
+	categoryAdult, err := service.repository.ContentAdult(ctx, "CATEGORY", item.CategoryID)
+	if err != nil {
+		return Channel{}, err
+	}
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CHANNEL_UPDATED", EntityType: "CHANNEL", EntityID: item.ID, Metadata: map[string]any{"published": item.Published, "active": item.Active, "adult": item.Adult || categoryAdult}, RequestID: actor.RequestID}); err != nil {
 		return Channel{}, err
 	}
 	return item, nil
@@ -889,6 +917,14 @@ func (service Service) CreateChannel(ctx context.Context, actor Actor, command C
 	}
 	if strings.TrimSpace(command.CategoryID) == "" || strings.TrimSpace(command.Name) == "" {
 		return Channel{}, errors.New("channel name and category are required")
+	}
+	categoryAdult, err := service.repository.ContentAdult(ctx, "CATEGORY", command.CategoryID)
+	if err != nil {
+		return Channel{}, err
+	}
+	effectiveAdult := command.Adult || categoryAdult
+	if err := service.authorizeCatalogMutation(ctx, actor, "CHANNEL", "", effectiveAdult); err != nil {
+		return Channel{}, err
 	}
 	interval := command.ThumbnailIntervalMinutes
 	if interval == 0 {
@@ -908,13 +944,15 @@ func (service Service) CreateChannel(ctx context.Context, actor Actor, command C
 	if err != nil {
 		return Channel{}, err
 	}
-	_ = service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CHANNEL_CREATED", EntityType: "CHANNEL", EntityID: channel.ID, Metadata: map[string]any{"name": channel.Name}, RequestID: actor.RequestID})
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "CHANNEL_CREATED", EntityType: "CHANNEL", EntityID: channel.ID, Metadata: map[string]any{"adult": effectiveAdult}, RequestID: actor.RequestID}); err != nil {
+		return Channel{}, err
+	}
 	return channel, nil
 }
 
 func (service Service) CreateMovie(ctx context.Context, actor Actor, command CreateMovieCommand) (Movie, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Movie{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "MOVIE", "", command.Adult); err != nil {
+		return Movie{}, err
 	}
 	if err := service.validatePlayback(command.PlaybackURL, command.SourceType); err != nil {
 		return Movie{}, err
@@ -932,6 +970,7 @@ func (service Service) CreateMovie(ctx context.Context, actor Actor, command Cre
 		return Movie{}, errors.New("movie title is required")
 	}
 	movie.Published, movie.Featured, movie.Priority = false, command.Featured, command.Priority
+	movie.Adult = command.Adult
 	source := PlaybackSource{URL: command.PlaybackURL, Type: command.SourceType, Enabled: true}
 	saved, err := service.repository.SaveMovie(ctx, movie, source)
 	if err != nil {
@@ -939,7 +978,7 @@ func (service Service) CreateMovie(ctx context.Context, actor Actor, command Cre
 	}
 	if err := service.repository.WriteAudit(ctx, AuditEntry{
 		AdminID: actor.ID, Action: actionForMovie(saved.Published), EntityType: "MOVIE", EntityID: saved.ID,
-		Metadata: map[string]any{"title": saved.Title}, RequestID: actor.RequestID,
+		Metadata: map[string]any{"adult": saved.Adult}, RequestID: actor.RequestID,
 	}); err != nil {
 		return Movie{}, err
 	}
@@ -992,8 +1031,8 @@ func (service Service) ListSeries(ctx context.Context, actor Actor) ([]Series, e
 	return service.repository.ListSeries(ctx)
 }
 func (service Service) CreateSeries(ctx context.Context, actor Actor, command CreateSeriesCommand) (Series, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Series{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SERIES", "", command.Adult); err != nil {
+		return Series{}, err
 	}
 	item := Series{Title: strings.TrimSpace(command.Title), OriginalTitle: strings.TrimSpace(command.OriginalTitle), Description: strings.TrimSpace(command.Description), Year: command.Year, AgeRating: defaultAgeRating(command.AgeRating), Genres: command.Genres, Cast: command.Cast, Director: strings.TrimSpace(command.Director), PosterURL: strings.TrimSpace(command.PosterURL), BackdropURL: strings.TrimSpace(command.BackdropURL), TrailerURL: strings.TrimSpace(command.TrailerURL), Published: false, Featured: command.Featured, Priority: command.Priority}
 	if command.MetadataID != "" {
@@ -1038,16 +1077,19 @@ func (service Service) CreateSeries(ctx context.Context, actor Actor, command Cr
 	if item.Title == "" {
 		return Series{}, errors.New("series title is required")
 	}
+	item.Adult = command.Adult
 	item, err := service.repository.SaveSeries(ctx, item)
 	if err != nil {
 		return Series{}, err
 	}
-	_ = service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "SERIES_CREATED", EntityType: "SERIES", EntityID: item.ID, Metadata: map[string]any{"title": item.Title}, RequestID: actor.RequestID})
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "SERIES_CREATED", EntityType: "SERIES", EntityID: item.ID, Metadata: map[string]any{"adult": item.Adult}, RequestID: actor.RequestID}); err != nil {
+		return Series{}, err
+	}
 	return item, nil
 }
 func (service Service) UpdateSeries(ctx context.Context, actor Actor, id string, command UpdateSeriesCommand) (Series, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Series{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SERIES", id, command.Adult != nil && *command.Adult); err != nil {
+		return Series{}, err
 	}
 	if command.Published != nil && *command.Published {
 		playable, err := service.repository.SeriesHasPlayableEpisode(ctx, id)
@@ -1062,7 +1104,9 @@ func (service Service) UpdateSeries(ctx context.Context, actor Actor, id string,
 	if err != nil {
 		return Series{}, err
 	}
-	_ = service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "SERIES_UPDATED", EntityType: "SERIES", EntityID: item.ID, Metadata: map[string]any{"published": item.Published}, RequestID: actor.RequestID})
+	if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "SERIES_UPDATED", EntityType: "SERIES", EntityID: item.ID, Metadata: map[string]any{"published": item.Published, "adult": item.Adult}, RequestID: actor.RequestID}); err != nil {
+		return Series{}, err
+	}
 	return item, nil
 }
 func (service Service) ListSeasons(ctx context.Context, actor Actor, seriesID string) ([]Season, error) {
@@ -1072,8 +1116,8 @@ func (service Service) ListSeasons(ctx context.Context, actor Actor, seriesID st
 	return service.repository.ListSeasons(ctx, seriesID)
 }
 func (service Service) CreateSeason(ctx context.Context, actor Actor, seriesID string, command CreateSeasonCommand) (Season, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Season{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SERIES", seriesID, false); err != nil {
+		return Season{}, err
 	}
 	if command.Number < 0 {
 		return Season{}, errors.New("season number is invalid")
@@ -1086,8 +1130,8 @@ func (service Service) CreateSeason(ctx context.Context, actor Actor, seriesID s
 	return item, nil
 }
 func (service Service) UpdateSeason(ctx context.Context, actor Actor, id string, command UpdateSeasonCommand) (Season, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Season{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SEASON", id, false); err != nil {
+		return Season{}, err
 	}
 	if command.Number != nil && *command.Number < 0 {
 		return Season{}, errors.New("season number is invalid")
@@ -1106,8 +1150,8 @@ func (service Service) ListEpisodes(ctx context.Context, actor Actor, seasonID s
 	return service.repository.ListEpisodes(ctx, seasonID)
 }
 func (service Service) CreateEpisode(ctx context.Context, actor Actor, seasonID string, command CreateEpisodeCommand) (Episode, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Episode{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "SEASON", seasonID, false); err != nil {
+		return Episode{}, err
 	}
 	if command.Number < 0 || strings.TrimSpace(command.Title) == "" || command.IntroStartSeconds < 0 || command.IntroEndSeconds < command.IntroStartSeconds {
 		return Episode{}, errors.New("episode data is invalid")
@@ -1127,8 +1171,8 @@ func (service Service) CreateEpisode(ctx context.Context, actor Actor, seasonID 
 	return saved, nil
 }
 func (service Service) UpdateEpisode(ctx context.Context, actor Actor, id string, command UpdateEpisodeCommand) (Episode, error) {
-	if !actor.Role.Allows(domain.PermissionManageCatalog) {
-		return Episode{}, ErrForbidden
+	if err := service.authorizeCatalogMutation(ctx, actor, "EPISODE", id, false); err != nil {
+		return Episode{}, err
 	}
 	if command.Published != nil && *command.Published {
 		status, err := service.repository.PlaybackSourceStatus(ctx, "EPISODE", id)
@@ -1156,6 +1200,47 @@ func (service Service) UpdateEpisode(ctx context.Context, actor Actor, id string
 	}
 	_ = service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "EPISODE_UPDATED", EntityType: "EPISODE", EntityID: item.ID, Metadata: map[string]any{"published": item.Published}, RequestID: actor.RequestID})
 	return item, nil
+}
+
+// Intro detection queues work for the entire season, even when requested from
+// one episode. Authorize its full scope before any processing or state writes.
+func (service Service) authorizeIntroDetection(ctx context.Context, actor Actor, entityType, entityID string) error {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return ErrForbidden
+	}
+	if actor.Role.Allows(domain.PermissionClassifyAdultContent) {
+		return nil
+	}
+	adult, err := service.repository.IntroDetectionAdult(ctx, entityType, entityID)
+	if err != nil {
+		return err
+	}
+	if adult {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (service Service) authorizeCatalogMutation(ctx context.Context, actor Actor, entityType, entityID string, adult bool) error {
+	if !actor.Role.Allows(domain.PermissionManageCatalog) {
+		return ErrForbidden
+	}
+	if actor.Role.Allows(domain.PermissionClassifyAdultContent) {
+		return nil
+	}
+	if adult {
+		return ErrForbidden
+	}
+	if entityID != "" {
+		restricted, err := service.repository.ContentAdult(ctx, strings.ToUpper(strings.TrimSpace(entityType)), entityID)
+		if err != nil {
+			return err
+		}
+		if restricted {
+			return ErrForbidden
+		}
+	}
+	return nil
 }
 
 func (service Service) replaceSourceIfRequested(ctx context.Context, entityType, entityID string, rawURL, sourceType *string) (bool, error) {

@@ -1,8 +1,15 @@
 package com.tecnocable.go.presentation.screens.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,10 +28,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -36,6 +45,7 @@ import com.tecnocable.go.R
 import com.tecnocable.go.domain.model.PlayableContent
 import com.tecnocable.go.presentation.screens.home.components.ChannelRail
 import com.tecnocable.go.presentation.screens.home.components.HeroSection
+import com.tecnocable.go.presentation.screens.home.components.TopTenRail
 import com.tecnocable.go.presentation.screens.home.components.TvTopNavigation
 import com.tecnocable.go.presentation.theme.TecnocableColors
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
@@ -76,10 +86,26 @@ fun HomeScreen(
     onRetry: () -> Unit,
 ) {
     when (uiState) {
-        HomeUiState.Loading -> HomeStatus(stringResource(R.string.home_loading))
+        HomeUiState.Loading -> HomeLoading()
         HomeUiState.Empty -> HomeStatus(stringResource(R.string.home_empty))
         HomeUiState.Error -> HomeError(onRetry)
         is HomeUiState.Success -> HomeCatalog(uiState, onContentFocused, onTabSelected, onToggleFavorite, onPlay, onOpenDetails, onOpenAccount)
+    }
+}
+
+@Composable
+private fun HomeLoading() {
+    val description = stringResource(R.string.home_loading)
+    Canvas(Modifier.fillMaxSize().background(TecnocableColors.StreamingBlack).padding(32.dp)
+        .semantics { contentDescription = description }) {
+        drawRoundRect(TecnocableColors.StreamingSurface, size = Size(size.width, size.height * .42f), cornerRadius = CornerRadius(6.dp.toPx()))
+        val gap = 16.dp.toPx()
+        val width = (size.width - gap * 3) / 4
+        repeat(4) { index ->
+            drawRoundRect(TecnocableColors.StreamingSurface,
+                topLeft = Offset(index * (width + gap), size.height * .49f),
+                size = Size(width, size.height * .43f), cornerRadius = CornerRadius(6.dp.toPx()))
+        }
     }
 }
 
@@ -97,6 +123,7 @@ private fun HomeCatalog(
     var focusedSectionIndex by rememberSaveable(state.currentTab) { mutableIntStateOf(0) }
     var focusedChannelIndex by rememberSaveable(state.currentTab) { mutableIntStateOf(0) }
     val requesterMatrix = remember(state.currentTab) { mutableMapOf<Int, MutableList<FocusRequester>>() }
+    val heroPlayRequester = remember { FocusRequester() }
 
     LaunchedEffect(state.currentTab, state.focusedContentId, rails) {
         rails.forEachIndexed { sectionIndex, section ->
@@ -112,26 +139,50 @@ private fun HomeCatalog(
     }
 
     val listState = rememberLazyListState()
-    val horizontalPadding = if (LocalConfiguration.current.screenWidthDp < 760) TecnocableSpacing.md else TecnocableSpacing.xl
-    Column(Modifier.fillMaxSize().background(TecnocableColors.StreamingBlack).testTag("home-catalog")) {
-        TvTopNavigation(state.currentTab, onTabSelected, state.profileName, onOpenAccount)
-        if (rails.isNotEmpty()) {
-            HeroSection(
-                content = state.heroContent,
-                onPlay = {
-                    if (state.heroContent is HomeContentItem.VodSeries) onOpenDetails(state.heroContent)
-                    else state.heroContent.playableContent()?.let(onPlay)
-                },
-                previewEnabled = state.heroContent.hasPlayablePreview,
-                modifier = Modifier.padding(horizontal = horizontalPadding).clip(MaterialTheme.shapes.medium),
+    LaunchedEffect(state.hero.tab) {
+        listState.scrollToItem(0)
+    }
+    val horizontalPadding = if (LocalConfiguration.current.screenWidthDp < 960) 32.dp else TecnocableSpacing.xl
+    BoxWithConstraints(Modifier.fillMaxSize().background(TecnocableColors.StreamingBlack).testTag("home-catalog")) {
+        val catalogAvailableHeight = maxHeight
+        Column(Modifier.fillMaxSize()) {
+            TvTopNavigation(
+                currentTab = state.currentTab,
+                onTabSelected = onTabSelected,
+                profileName = state.profileName,
+                onProfileClick = onOpenAccount,
+                modifier = Modifier.focusProperties { down = heroPlayRequester },
             )
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(top = TecnocableSpacing.compact, bottom = TecnocableSpacing.xxl),
-            verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.compact),
-        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).testTag("home-catalog-list"),
+                contentPadding = PaddingValues(bottom = TecnocableSpacing.xxl),
+                verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
+            ) {
+            if (rails.isNotEmpty()) {
+                item(key = "hero") {
+                    HeroSection(
+                        content = state.heroContent,
+                        availableHeight = catalogAvailableHeight,
+                        onPlay = {
+                            if (state.heroContent is HomeContentItem.VodSeries) onOpenDetails(state.heroContent)
+                            else state.heroContent.playableContent()?.let(onPlay)
+                        },
+                        onMoreInfo = { onOpenDetails(state.heroContent) },
+                        previewEnabled = state.heroContent.hasPlayablePreview,
+                        playFocusRequester = heroPlayRequester,
+                    )
+                }
+            }
+            if (state.currentTab == TopNavTab.HOME && state.topTen.isNotEmpty) {
+                item(key = "top-ten") {
+                    TopTenRail(
+                        topTen = state.topTen,
+                        onOpenDetails = onOpenDetails,
+                        modifier = Modifier.padding(horizontal = horizontalPadding),
+                    )
+                }
+            }
             if (rails.isEmpty()) {
                 item(key = "empty-tab") {
                     Text(
@@ -176,6 +227,7 @@ private fun HomeCatalog(
                     modifier = railModifier,
                 )
             }
+            }
         }
     }
 }
@@ -196,7 +248,8 @@ private fun HomeError(onRetry: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md, Alignment.CenterVertically),
     ) {
-        Text(stringResource(R.string.home_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyLarge)
+        Text(stringResource(R.string.home_catalog_error_title), color = TecnocableColors.TextPrimary, style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.home_catalog_error_help), color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
         Button(onClick = onRetry, modifier = Modifier.focusRequester(requester)) { Text(stringResource(R.string.home_retry)) }
     }
 }

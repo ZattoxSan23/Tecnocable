@@ -4,7 +4,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable data class ContentReferenceDto(val type: String, val id: String)
-@Serializable data class CreatePlaybackDto(@SerialName("profile_id") val profileId: String, val content: ContentReferenceDto)
+@Serializable data class CreatePlaybackDto(
+    @SerialName("profile_id") val profileId: String,
+    val content: ContentReferenceDto,
+    @SerialName("parental_grant") val parentalGrant: String? = null,
+)
 @Serializable data class PlaybackDto(
     @SerialName("playback_id") val playbackId: String,
     val url: String,
@@ -69,6 +73,28 @@ import kotlinx.serialization.Serializable
     @SerialName("video_presentation") val videoPresentation: VideoPresentationDto? = null,
 )
 @Serializable data class MovieListDto(val items: List<MovieDto>)
+@Serializable data class RankedMovieDto(
+    val rank: Int,
+    @SerialName("view_count") val viewCount: Long,
+    val id: String,
+    val title: String,
+    val description: String? = null,
+    val year: Int? = null,
+    @SerialName("runtime_minutes") val runtimeMinutes: Int? = null,
+    @SerialName("age_rating") val ageRating: String = "ATP",
+    val genres: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val director: String? = null,
+    @SerialName("poster_url") val posterUrl: String? = null,
+    @SerialName("backdrop_url") val backdropUrl: String? = null,
+    @SerialName("artwork_url") val artworkUrl: String? = null,
+    @SerialName("trailer_url") val trailerUrl: String? = null,
+    @SerialName("imdb_rating") val imdbRating: Double? = null,
+    val featured: Boolean = false,
+    @SerialName("content_advisories") val contentAdvisories: List<String> = emptyList(),
+    @SerialName("video_presentation") val videoPresentation: VideoPresentationDto? = null,
+)
+@Serializable data class RankedMovieListDto(val items: List<RankedMovieDto>)
 @Serializable data class SeriesDto(
     val id: String,
     val title: String,
@@ -114,3 +140,23 @@ import kotlinx.serialization.Serializable
 )
 @Serializable data class NextEpisodeDto(val id:String,val title:String,@SerialName("season_number")val seasonNumber:Int,@SerialName("episode_number")val episodeNumber:Int)
 @Serializable data class ProfileListDto(val items: List<com.tecnocable.go.data.remote.auth.ProfileDto>)
+@Serializable data class CreateProfileDto(
+    val name: String,
+    val type: String,
+    @SerialName("avatar_key") val avatarKey: String,
+    @SerialName("maturity_level") val maturityLevel: Int,
+)
+@Serializable data class UpdateProfileDto(
+    val name: String,
+    @SerialName("avatar_key") val avatarKey: String,
+    @SerialName("maturity_level") val maturityLevel: Int,
+)
+@Serializable data class SetParentalPinDto(
+    @SerialName("current_pin") val currentPin: String? = null,
+    @SerialName("new_pin") val newPin: String,
+)
+@Serializable data class CreateParentalGrantDto(val pin: String)
+@Serializable data class ParentalGrantDto(
+    val token: String,
+    @SerialName("expires_at") val expiresAt: String,
+)

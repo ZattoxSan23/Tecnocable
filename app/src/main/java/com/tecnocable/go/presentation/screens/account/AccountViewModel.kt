@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class AccountServiceStatus { Active }
-enum class AccountDestination { Profiles, Login }
+enum class AccountDestination { Profiles, ProfileManagement, Login }
 
 sealed interface AccountUiState {
     data object Loading : AccountUiState
@@ -45,6 +45,10 @@ class AccountViewModel @Inject constructor(
 
     fun openProfiles() {
         _pendingDestination.value = AccountDestination.Profiles
+    }
+
+    fun openProfileManagement() {
+        _pendingDestination.value = AccountDestination.ProfileManagement
     }
 
     fun logout() {

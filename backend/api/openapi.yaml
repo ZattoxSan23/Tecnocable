@@ -180,6 +180,34 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CatalogMovie'
+  /movies/top:
+    get:
+      operationId: listTopMovies
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+            default: 10
+      responses:
+        '200':
+          description: Películas publicadas y permitidas para el perfil, ordenadas por vistas cualificadas agregadas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopMoviesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /movies/{movie_id}:
     get:
       operationId: getMovie
@@ -409,6 +437,112 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      operationId: createProfile
+      parameters:
+        - $ref: '#/components/parameters/ParentalGrant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProfileRequest'
+      responses:
+        '201':
+          description: Perfil creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Límite de cinco perfiles alcanzado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /profiles/{profile_id}:
+    patch:
+      operationId: updateProfile
+      parameters:
+        - $ref: '#/components/parameters/ProfilePathID'
+        - $ref: '#/components/parameters/ParentalGrant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Perfil actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /parental/pin:
+    put:
+      operationId: setParentalPin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetParentalPinRequest'
+      responses:
+        '204':
+          description: PIN actualizado y grants previos revocados.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /parental/grants:
+    post:
+      operationId: createParentalGrant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateParentalGrantRequest'
+      responses:
+        '201':
+          description: Grant efímero de autorización parental; el token debe mantenerse solo en memoria.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParentalGrantResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 components:
   securitySchemes:
     bearerAuth:
@@ -423,6 +557,21 @@ components:
       schema:
         type: string
         format: uuid
+    ProfilePathID:
+      name: profile_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ParentalGrant:
+      name: X-Parental-Grant
+      in: header
+      required: true
+      description: Grant opaco y efímero. No se persiste en el cliente.
+      schema:
+        type: string
+        writeOnly: true
     PlaybackID:
       name: playback_id
       in: path
@@ -569,7 +718,7 @@ components:
               minimum: 1
     Profile:
       type: object
-      required: [id, name, type, avatar_url, principal]
+      required: [id, name, type, avatar_url, principal, maturity_level]
       properties:
         id:
           type: string
@@ -584,6 +733,99 @@ components:
           format: uri
         principal:
           type: boolean
+        maturity_level:
+          type: integer
+          enum: [0, 7, 13, 16, 18]
+    CreateProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [name, type]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        type:
+          type: string
+          enum: [ADULT, KIDS]
+        avatar_key:
+          type: string
+          enum: [cyan, blue, violet, orange, green]
+        maturity_level:
+          type: integer
+          enum: [0, 7, 13, 16, 18]
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+        avatar_key:
+          type: string
+          enum: [cyan, blue, violet, orange, green]
+        maturity_level:
+          type: integer
+          enum: [0, 7, 13, 16, 18]
+    SetParentalPinRequest:
+      type: object
+      additionalProperties: false
+      required: [new_pin]
+      properties:
+        current_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+          description: Obligatorio si ya existe un PIN; se omite en la primera configuración.
+        new_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+    CreateParentalGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+    ParentalGrantResponse:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+          description: Token opaco de corta duración. No registrar ni persistir.
+          x-sensitive: true
+        expires_at:
+          type: string
+          format: date-time
+    RankedMovie:
+      allOf:
+        - $ref: '#/components/schemas/CatalogMovie'
+        - type: object
+          required: [rank, view_count]
+          properties:
+            rank:
+              type: integer
+              minimum: 1
+              maximum: 10
+            view_count:
+              type: integer
+              format: int64
+              minimum: 1
+    TopMoviesResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/RankedMovie'
     Channel:
       type: object
       required: [id, name, slug, category, age_rating, adult, featured]
@@ -736,6 +978,8 @@ components:
               format: uuid
         parental_grant:
           type: [string, 'null']
+          writeOnly: true
+          description: Grant opaco obtenido de /parental/grants; nunca persistir en el dispositivo.
     PlaybackInfo:
       type: object
       required: [playback_id, url, protocol, expires_at, heartbeat_interval_seconds]

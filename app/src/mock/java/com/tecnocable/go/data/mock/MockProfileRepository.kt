@@ -11,16 +11,17 @@ import kotlinx.coroutines.flow.first
 
 class MockProfileRepository @Inject constructor(
     private val sessionStore: SessionStore,
+    private val profiles: MockProfileStore = MockProfileStore(),
 ) : ProfileRepository {
-    override suspend fun getProfiles(): AppResult<List<Profile>> = AppResult.Success(MockData.profiles)
+    override suspend fun getProfiles(): AppResult<List<Profile>> = AppResult.Success(profiles.list())
 
     override suspend fun getActiveProfile(): AppResult<Profile> {
         val activeId = sessionStore.observeSession().first()?.activeProfileId ?: MockData.ADULT_PROFILE_ID
-        return AppResult.Success(MockData.profileById(activeId) ?: MockData.profiles.first())
+        return AppResult.Success(profiles.find(activeId) ?: profiles.list().first())
     }
 
     override suspend fun setActiveProfile(profileId: String): AppResult<Unit> {
-        if (MockData.profileById(profileId) == null) return AppResult.Failure(AppError.Unauthorized)
+        if (profiles.find(profileId) == null) return AppResult.Failure(AppError.Unauthorized)
         return try {
             sessionStore.setActiveProfileId(profileId)
             AppResult.Success(Unit)

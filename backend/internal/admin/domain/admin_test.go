@@ -2,6 +2,16 @@ package domain
 
 import "testing"
 
+func TestOnlySuperAdminCanManageRestrictedConfiguration(t *testing.T) {
+	for _, permission := range []Permission{PermissionManageProfileTemplates, PermissionClassifyAdultContent} {
+		for _, role := range []Role{RoleSuperAdmin, RoleContentManager, RoleSupport, "UNKNOWN"} {
+			if got := role.Allows(permission); got != (role == RoleSuperAdmin) {
+				t.Errorf("%s allows %s = %v", role, permission, got)
+			}
+		}
+	}
+}
+
 func TestRolePermissionsKeepSupportReadOnlyAndManagersAwayFromAdministrators(t *testing.T) {
 	tests := []struct {
 		role       Role

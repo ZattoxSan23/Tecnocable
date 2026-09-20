@@ -29,6 +29,14 @@ android {
             dimension = "environment"
             buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8088/\"")
         }
+        create("lan") {
+            dimension = "environment"
+            val apiBaseUrl = providers.gradleProperty("TECNOCABLE_GO_LAN_API_BASE_URL").orNull
+                // Make `lanDebug` usable on the Android emulator out of the box.
+                // A physical TV must override this with the computer's LAN address.
+                ?: "http://10.0.2.2:8088/"
+            buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        }
         create("prod") {
             dimension = "environment"
             val apiBaseUrl = providers.gradleProperty("TECNOCABLE_GO_API_BASE_URL").orNull
@@ -38,11 +46,6 @@ android {
     }
 
     buildTypes {
-        debug {
-            // Android Studio often keeps the last selected flavor. Every local debug APK
-            // must target the host backend instead of the production safety sentinel.
-            buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8088/\"")
-        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -66,6 +69,7 @@ android {
 
     sourceSets {
         getByName("staging") { kotlin.srcDir("src/remote/java") }
+        getByName("lan") { kotlin.srcDir("src/remote/java") }
         getByName("prod") { kotlin.srcDir("src/remote/java") }
     }
 }

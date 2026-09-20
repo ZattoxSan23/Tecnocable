@@ -39,6 +39,18 @@ func TestDevelopmentPlaybackSourceAlias(t *testing.T) {
 	}
 }
 
+func TestLocalMediaPublicBaseURL(t *testing.T) {
+	t.Setenv("LOCAL_MEDIA_PUBLIC_BASE_URL", "http://192.168.0.105:8081")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LocalMediaPublicBaseURL != "http://192.168.0.105:8081" {
+		t.Fatalf("public media base URL = %q", cfg.LocalMediaPublicBaseURL)
+	}
+}
+
 func TestThumbnailWorkerDefaults(t *testing.T) {
 	for _, name := range []string{"THUMBNAIL_WORKER_TICK", "THUMBNAIL_CAPTURE_TIMEOUT", "PREVIEW_CAPTURE_TIMEOUT", "THUMBNAIL_RETRY_DELAY", "THUMBNAIL_FAILURE_BACKOFF", "THUMBNAIL_GLOBAL_PAUSE", "THUMBNAIL_BATCH_SIZE", "THUMBNAIL_CONCURRENCY", "THUMBNAIL_FAILURE_THRESHOLD", "MEDIA_PROCESSING_WORKER_ENABLED", "MEDIA_PROCESSING_WORKER_TICK", "MEDIA_PROCESSING_BATCH_SIZE"} {
 		t.Setenv(name, "")

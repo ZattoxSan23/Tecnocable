@@ -52,6 +52,16 @@ class AccountViewModelTest {
         assertNull(viewModel.pendingDestination.value)
     }
 
+    @Test
+    fun openProfileManagementRequestsProfileManagementNavigation() = runTest {
+        val viewModel = AccountViewModel(FakeAuthRepository(), FakeProfileRepository())
+        advanceUntilIdle()
+
+        viewModel.openProfileManagement()
+
+        assertEquals(AccountDestination.ProfileManagement, viewModel.pendingDestination.value)
+    }
+
     private class FakeProfileRepository : ProfileRepository {
         private val profile = Profile("adult", "user", "Principal", ProfileType.ADULT, "avatar_adult")
         override suspend fun getProfiles() = AppResult.Success(listOf(profile))

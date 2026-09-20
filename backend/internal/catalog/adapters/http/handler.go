@@ -7,14 +7,14 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	authhttp "tecnocable-go/backend/internal/auth/adapters/http"
+	"tecnocable-go/backend/internal/catalog/application"
 	"tecnocable-go/backend/internal/catalog/domain"
 )
 
 type channelUseCase interface {
-	ListChannels(ctx context.Context, customerRef, profileID string) ([]domain.Channel, error)
-	GetChannel(ctx context.Context, customerRef, profileID, channelID string) (domain.Channel, error)
-	ListCategories(ctx context.Context, customerRef, profileID string) ([]domain.Category, error)
+	ListChannels(ctx context.Context, query application.Query) ([]domain.Channel, error)
+	GetChannel(ctx context.Context, query application.Query, channelID string) (domain.Channel, error)
+	ListCategories(ctx context.Context, query application.Query) ([]domain.Category, error)
 }
 
 func (handler Handler) ListCategories(response nethttp.ResponseWriter, request *nethttp.Request) {
@@ -23,7 +23,11 @@ func (handler Handler) ListCategories(response nethttp.ResponseWriter, request *
 		writeError(response, nethttp.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	items, err := handler.channels.ListCategories(request.Context(), authhttp.CustomerRef(request.Context()), profileID)
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	items, err := handler.channels.ListCategories(request.Context(), query)
 	if err != nil {
 		writeError(response, nethttp.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos cargar las categorías")
 		return
@@ -31,9 +35,14 @@ func (handler Handler) ListCategories(response nethttp.ResponseWriter, request *
 	writeJSON(response, nethttp.StatusOK, map[string]any{"items": items})
 }
 
-type Handler struct{ channels channelUseCase }
+type Handler struct {
+	channels channelUseCase
+	access   catalogQueryResolver
+}
 
-func NewHandler(channels channelUseCase) Handler { return Handler{channels: channels} }
+func NewHandler(channels channelUseCase, access catalogQueryResolver) Handler {
+	return Handler{channels: channels, access: access}
+}
 
 func (handler Handler) List(response nethttp.ResponseWriter, request *nethttp.Request) {
 	profileID := request.Header.Get("X-Profile-ID")
@@ -41,7 +50,11 @@ func (handler Handler) List(response nethttp.ResponseWriter, request *nethttp.Re
 		writeError(response, nethttp.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
 		return
 	}
-	channels, err := handler.channels.ListChannels(request.Context(), authhttp.CustomerRef(request.Context()), profileID)
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	channels, err := handler.channels.ListChannels(request.Context(), query)
 	if err != nil {
 		writeError(response, nethttp.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos cargar los canales")
 		return
@@ -63,9 +76,13 @@ func (handler Handler) Get(response nethttp.ResponseWriter, request *nethttp.Req
 		writeError(response, nethttp.StatusBadRequest, "INVALID_CHANNEL", "Canal inválido")
 		return
 	}
-	channel, err := handler.channels.GetChannel(request.Context(), authhttp.CustomerRef(request.Context()), profileID, channelID)
+	query, ok := catalogQuery(response, request, handler.access)
+	if !ok {
+		return
+	}
+	channel, err := handler.channels.GetChannel(request.Context(), query, channelID)
 	if err != nil {
-		writeError(response, nethttp.StatusNotFound, "CONTENT_NOT_FOUND", "Canal no disponible")
+		writeError(response, nethttp.StatusNotFound, "CONTENT_UNAVAILABLE", "Canal no disponible")
 		return
 	}
 	writeJSON(response, nethttp.StatusOK, channelJSON(request, channel))

@@ -4,6 +4,7 @@ import {
   formatMarkerClock,
   parseMarkerClock,
   pointerMillis,
+  shouldStartMouseDrag,
 } from "./markerTimeline";
 
 describe("marker timeline", () => {
@@ -47,5 +48,12 @@ describe("marker timeline", () => {
   it("nunca deja un intro fuera de la duración", () => {
     expect(clampMarkerDraft("INTRO", { startMillis: 99_000, endMillis: 102_000 }, 100_000))
       .toEqual({ startMillis: 99_000, endMillis: 100_000 });
+  });
+
+  it("inicia el arrastre solo con el botón principal del mouse", () => {
+    expect(shouldStartMouseDrag("mouse", 0)).toBe(true);
+    expect(shouldStartMouseDrag("mouse", 1)).toBe(false);
+    expect(shouldStartMouseDrag("touch", 0)).toBe(false);
+    expect(shouldStartMouseDrag("pen", 0)).toBe(false);
   });
 });

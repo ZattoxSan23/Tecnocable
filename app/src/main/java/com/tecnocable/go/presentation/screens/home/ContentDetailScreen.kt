@@ -124,7 +124,6 @@ fun ContentDetailScreen(
                 OutlinedButton(onClick = onToggleFavorite) {
                     Text(stringResource(if (favorite) R.string.detail_remove_list else R.string.detail_add_list))
                 }
-                OutlinedButton(onClick = onBack) { Text(stringResource(R.string.detail_back)) }
             }
         }
     }

@@ -123,13 +123,13 @@ fun ChannelArtwork(channel: Channel, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ContentArtwork(content: HomeContentItem, modifier: Modifier = Modifier) {
+fun ContentArtwork(content: HomeContentItem, modifier: Modifier = Modifier, portrait: Boolean = false) {
     if (content is HomeContentItem.Live) {
         ChannelArtwork(content.channel, modifier)
         return
     }
     val context = LocalContext.current
-    val source = content.artworkUrl
+    val source = if (portrait) content.posterUrl else content.artworkUrl
     val localDrawable = remember(source) { source?.let(context::drawableId) ?: 0 }
     val model: Any? = localDrawable.takeIf { it != 0 }
         ?: source?.takeIf { it.startsWith("https://") || it.startsWith("http://") }

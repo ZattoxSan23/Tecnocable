@@ -21,3 +21,13 @@ func TestURLPolicyAllowsOnlyExplicitDevelopmentHTTPHost(t *testing.T) {
 		t.Fatal("production policy allowed HTTP")
 	}
 }
+
+func TestURLPolicyPublishesPrivateLocalMediaThroughConfiguredLANAddress(t *testing.T) {
+	policy := URLPolicy{LocalMediaPublicBaseURL: "http://192.168.0.105:8081"}
+
+	got := policy.PublicURL("http://192.168.1.108:8081/series/MRLNAS02E01.mp4?quality=source")
+	want := "http://192.168.0.105:8081/series/MRLNAS02E01.mp4?quality=source"
+	if got != want {
+		t.Fatalf("public URL = %q, want %q", got, want)
+	}
+}

@@ -13,7 +13,9 @@ var ErrProfileNotOwned = domain.ErrProfileNotOwned
 type ProgressRepository interface {
 	GetOwned(ctx context.Context, customerRef, profileID string) (domain.Profile, error)
 	GetProgress(ctx context.Context, profileID string, contentType domain.ContentType, contentID string) (domain.Progress, error)
+	GetAuthorizedMovieDuration(ctx context.Context, customerRef, profileID, movieID string) (int64, error)
 	UpsertProgress(ctx context.Context, progress domain.Progress) error
+	UpsertProgressAndQualifyMovieView(ctx context.Context, progress domain.Progress) error
 	ListProgressByProfile(ctx context.Context, profileID string, contentTypes ...domain.ContentType) ([]domain.Progress, error)
 }
 
@@ -51,6 +53,17 @@ func (s ProgressService) SaveProgress(ctx context.Context, customerRef, profileI
 	if err := s.ensureOwned(ctx, customerRef, profileID); err != nil {
 		return err
 	}
+	canonicalMovieDuration := int64(0)
+	if contentType == domain.ContentMovie {
+		var err error
+		canonicalMovieDuration, err = s.repo.GetAuthorizedMovieDuration(ctx, customerRef, profileID, contentID)
+		if err != nil {
+			return err
+		}
+		if canonicalMovieDuration > 0 {
+			durationSec = canonicalMovieDuration
+		}
+	}
 	if positionSec < 0 {
 		positionSec = 0
 	}
@@ -73,7 +86,21 @@ func (s ProgressService) SaveProgress(ctx context.Context, customerRef, profileI
 		UpdatedAt:   s.now(),
 		Completed:   completed,
 	}
+	if contentType == domain.ContentMovie && canonicalMovieDuration > 0 && positionSec >= movieViewQualificationThreshold(durationSec) {
+		return s.repo.UpsertProgressAndQualifyMovieView(ctx, progress)
+	}
 	return s.repo.UpsertProgress(ctx, progress)
+}
+
+func movieViewQualificationThreshold(durationSec int64) int64 {
+	tenthCeiling := durationSec / 10
+	if durationSec%10 != 0 {
+		tenthCeiling++
+	}
+	if tenthCeiling < 120 {
+		return tenthCeiling
+	}
+	return 120
 }
 
 func (s ProgressService) ListProgress(ctx context.Context, customerRef, profileID string) ([]domain.Progress, error) {

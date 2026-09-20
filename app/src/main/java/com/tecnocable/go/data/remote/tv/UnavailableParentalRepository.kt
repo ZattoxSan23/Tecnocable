@@ -7,5 +7,7 @@ import com.tecnocable.go.domain.repository.ParentalRepository
 import javax.inject.Inject
 
 class UnavailableParentalRepository @Inject constructor() : ParentalRepository {
-    override suspend fun validatePin(profileId: String, pin: String): AppResult<ParentalGrant> = AppResult.Failure(AppError.PlaybackFailed)
+    override suspend fun authorize(pin: String): AppResult<ParentalGrant> = AppResult.Failure(AppError.PlaybackFailed)
+    override fun currentGrantTokenForPlayback(): String? = null
+    override fun clearGrant() = Unit
 }

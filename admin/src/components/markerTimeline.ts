@@ -36,3 +36,7 @@ export function pointerMillis(offsetX: number, trackWidth: number, durationMilli
   const ratio = Math.min(1, Math.max(0, offsetX / trackWidth));
   return Math.round(ratio * durationMillis);
 }
+
+export function shouldStartMouseDrag(pointerType: string, button: number): boolean {
+  return pointerType === "mouse" && button === 0;
+}

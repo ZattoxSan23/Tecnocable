@@ -9,6 +9,7 @@ import com.tecnocable.go.domain.model.StreamType
 import com.tecnocable.go.domain.model.SubtitleTrack
 import com.tecnocable.go.domain.model.VideoPresentation
 import com.tecnocable.go.domain.repository.PlaybackRepository
+import com.tecnocable.go.domain.repository.ParentalRepository
 import java.io.IOException
 import java.time.Instant
 import javax.inject.Inject
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 
 class RemotePlaybackRepository @Inject constructor(
     private val remote: TvRemoteDataSource,
+    private val parental: ParentalRepository,
 ) : PlaybackRepository {
     override suspend fun requestPlayback(content: PlayableContent, profileId: String): AppResult<PlaybackInfo> = apiResult {
         val reference = when (content) {
@@ -23,7 +25,13 @@ class RemotePlaybackRepository @Inject constructor(
             is PlayableContent.Movie -> ContentReferenceDto("MOVIE", content.movieId)
             is PlayableContent.Episode -> ContentReferenceDto("EPISODE", content.episodeId)
         }
-        val result = remote.createPlayback(CreatePlaybackDto(profileId, reference))
+        val result = remote.createPlayback(
+            CreatePlaybackDto(
+                profileId = profileId,
+                content = reference,
+                parentalGrant = parental.currentGrantTokenForPlayback(),
+            ),
+        )
         PlaybackInfo(
             playbackUrl = result.url,
             expiresAt = runCatching { Instant.parse(result.expiresAt) }.getOrNull(),
@@ -64,6 +72,7 @@ class RemotePlaybackRepository @Inject constructor(
         AppResult.Failure(when (error.errorCode) {
             "CONCURRENT_STREAM_LIMIT" -> AppError.ConcurrentStreamLimit
             "PARENTAL_AUTHORIZATION_REQUIRED" -> AppError.ParentalAuthorizationRequired
+            "PARENTAL_SETUP_REQUIRED" -> AppError.ParentalSetupRequired
             "CONTENT_UNAVAILABLE", "CONTENT_NOT_FOUND" -> AppError.ContentUnavailable
             "UNAUTHORIZED" -> AppError.Unauthorized
             else -> AppError.PlaybackFailed

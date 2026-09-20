@@ -3,17 +3,20 @@ package application
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	authdomain "tecnocable-go/backend/internal/auth/domain"
 	"tecnocable-go/backend/internal/playback/domain"
+	profiledomain "tecnocable-go/backend/internal/profile/domain"
 )
 
 var (
 	ErrUnauthorized                  = errors.New("unauthorized")
 	ErrCustomerInactive              = errors.New("customer inactive")
 	ErrContentUnavailable            = errors.New("content unavailable")
+	ErrParentalSetupRequired         = errors.New("parental PIN setup required")
 	ErrParentalAuthorizationRequired = errors.New("parental authorization required")
 	ErrConcurrentStreamLimit         = errors.New("concurrent stream limit")
 	ErrPlaybackNotFound              = errors.New("playback not found")
@@ -36,7 +39,8 @@ type URLResolver interface {
 }
 
 type ParentalGrantChecker interface {
-	HasValidGrant(ctx context.Context, customerRef, profileID string) (bool, error)
+	GetSettings(ctx context.Context, customerRef string) (profiledomain.ParentalSettings, error)
+	Valid(ctx context.Context, customerRef, token string) (bool, error)
 }
 
 type LeaseManager interface {
@@ -46,10 +50,11 @@ type LeaseManager interface {
 }
 
 type CreateCommand struct {
-	CustomerRef string
-	ProfileID   string
-	ContentType domain.ContentType
-	ContentID   string
+	CustomerRef   string
+	ProfileID     string
+	ContentType   domain.ContentType
+	ContentID     string
+	ParentalGrant string
 }
 
 type Service struct {
@@ -84,11 +89,27 @@ func (service Service) Create(ctx context.Context, command CreateCommand) (domai
 	if err != nil {
 		return domain.Info{}, ErrContentUnavailable
 	}
-	if content.Adult {
-		if profile.Type == domain.ProfileKids {
+	if content.MaturityLevel > profile.MaturityLevel {
+		return domain.Info{}, ErrContentUnavailable
+	}
+	if content.MaturityLevel == profiledomain.Maturity18 {
+		if profile.Type != domain.ProfileAdult || profile.MaturityLevel != profiledomain.Maturity18 {
 			return domain.Info{}, ErrContentUnavailable
 		}
-		granted, grantErr := service.grants.HasValidGrant(ctx, command.CustomerRef, command.ProfileID)
+		settings, setupErr := service.grants.GetSettings(ctx, command.CustomerRef)
+		if setupErr != nil {
+			return domain.Info{}, setupErr
+		}
+		if !settings.PINConfigured {
+			return domain.Info{}, ErrParentalSetupRequired
+		}
+		if !settings.AdultContentEnabled {
+			return domain.Info{}, ErrContentUnavailable
+		}
+		if strings.TrimSpace(command.ParentalGrant) == "" {
+			return domain.Info{}, ErrParentalAuthorizationRequired
+		}
+		granted, grantErr := service.grants.Valid(ctx, command.CustomerRef, command.ParentalGrant)
 		if grantErr != nil {
 			return domain.Info{}, grantErr
 		}

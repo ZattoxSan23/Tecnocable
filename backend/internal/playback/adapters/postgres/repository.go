@@ -16,8 +16,8 @@ func NewRepository(database *pgxpool.Pool) Repository { return Repository{databa
 
 func (repository Repository) GetOwned(ctx context.Context, customerRef, profileID string) (domain.Profile, error) {
 	var profile domain.Profile
-	err := repository.database.QueryRow(ctx, `SELECT id::text, customer_ref, profile_type FROM profiles WHERE id = $1 AND customer_ref = $2`, profileID, customerRef).
-		Scan(&profile.ID, &profile.CustomerRef, &profile.Type)
+	err := repository.database.QueryRow(ctx, `SELECT id::text, customer_ref, profile_type, maturity_level FROM profiles WHERE id = $1 AND customer_ref = $2`, profileID, customerRef).
+		Scan(&profile.ID, &profile.CustomerRef, &profile.Type, &profile.MaturityLevel)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Profile{}, domain.ErrProfileNotOwned
@@ -34,27 +34,30 @@ func (repository Repository) FindAvailable(ctx context.Context, contentType doma
 	switch contentType {
 	case domain.ContentChannel:
 		err = repository.database.QueryRow(ctx, `
-		SELECT c.id::text, c.playback_source_id::text, c.is_adult, COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
-		FROM channels c JOIN playback_sources s ON s.id = c.playback_source_id
+		SELECT c.id::text, c.playback_source_id::text, (c.is_adult OR category.is_adult),
+			content_maturity_level(c.age_rating, c.is_adult OR category.is_adult), COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
+		FROM channels c JOIN categories category ON category.id = c.category_id
+		JOIN playback_sources s ON s.id = c.playback_source_id
 		WHERE c.id = $1 AND c.active = TRUE AND c.published = TRUE AND s.active = TRUE
 		  AND s.validation_status = 'VALID'
 		  AND (c.publish_from IS NULL OR c.publish_from <= now())
-		  AND (c.publish_until IS NULL OR c.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
+		  AND (c.publish_until IS NULL OR c.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
 	case domain.ContentMovie:
 		err = repository.database.QueryRow(ctx, `
-		SELECT m.id::text, m.playback_source_id::text, m.is_adult, COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
+		SELECT m.id::text, m.playback_source_id::text, m.is_adult, content_maturity_level(m.age_rating, m.is_adult), COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
 		FROM movies m JOIN playback_sources s ON s.id = m.playback_source_id
 		WHERE m.id = $1 AND m.published = TRUE AND s.active = TRUE AND s.validation_status = 'VALID'
 		  AND (m.publish_from IS NULL OR m.publish_from <= now())
-		  AND (m.publish_until IS NULL OR m.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
+		  AND (m.publish_until IS NULL OR m.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
 	case domain.ContentEpisode:
 		err = repository.database.QueryRow(ctx, `
-		SELECT e.id::text, e.playback_source_id::text, (e.is_adult OR s.is_adult), COALESCE(ps.video_resolution, ''), COALESCE(ps.dynamic_range, '')
+		SELECT e.id::text, e.playback_source_id::text, (e.is_adult OR s.is_adult),
+			content_maturity_level(s.age_rating, e.is_adult OR s.is_adult), COALESCE(ps.video_resolution, ''), COALESCE(ps.dynamic_range, '')
 		FROM episodes e JOIN seasons sn ON sn.id = e.season_id JOIN series s ON s.id = sn.series_id
 		JOIN playback_sources ps ON ps.id = e.playback_source_id
 		WHERE e.id = $1 AND e.published = TRUE AND s.published = TRUE AND ps.active = TRUE AND ps.validation_status = 'VALID'
 		  AND (s.publish_from IS NULL OR s.publish_from <= now())
-		  AND (s.publish_until IS NULL OR s.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
+		  AND (s.publish_until IS NULL OR s.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
 	default:
 		return domain.Content{}, pgx.ErrNoRows
 	}
@@ -113,19 +116,74 @@ func (repository Repository) GetProgress(ctx context.Context, profileID string, 
 	return progress, nil
 }
 
+func (repository Repository) GetAuthorizedMovieDuration(ctx context.Context, customerRef, profileID, movieID string) (int64, error) {
+	var durationSec int64
+	err := repository.database.QueryRow(ctx, `
+		SELECT COALESCE(m.duration_seconds, 0)
+		FROM movies m
+		JOIN playback_sources ps ON ps.id = m.playback_source_id
+		JOIN profiles p ON p.id = $1 AND p.customer_ref = $2
+		WHERE m.id = $3 AND m.published = TRUE AND m.archived_at IS NULL
+		  AND ps.active = TRUE AND ps.validation_status = 'VALID'
+		  AND (m.publish_from IS NULL OR m.publish_from <= now())
+		  AND (m.publish_until IS NULL OR m.publish_until > now())
+		  AND content_maturity_level(m.age_rating, m.is_adult) <= p.maturity_level`,
+		profileID, customerRef, movieID).Scan(&durationSec)
+	if err != nil {
+		return 0, fmt.Errorf("get authorized movie duration: %w", err)
+	}
+	return durationSec, nil
+}
+
 func (repository Repository) UpsertProgress(ctx context.Context, progress domain.Progress) error {
-	_, err := repository.database.Exec(ctx, `
+	_, err := repository.database.Exec(ctx, upsertProgressSQL,
+		progress.ProfileID, progress.ContentType, progress.ContentID,
+		progress.PositionSec, progress.DurationSec, progress.UpdatedAt, progress.Completed)
+	if err != nil {
+		return fmt.Errorf("upsert progress: %w", err)
+	}
+	return nil
+}
+
+const upsertProgressSQL = `
 		INSERT INTO playback_progress (profile_id, content_type, content_id, position_seconds, duration_seconds, updated_at, completed)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (profile_id, content_type, content_id) DO UPDATE SET
 			position_seconds = EXCLUDED.position_seconds,
 			duration_seconds = EXCLUDED.duration_seconds,
 			updated_at = EXCLUDED.updated_at,
-			completed = EXCLUDED.completed`,
-		progress.ProfileID, progress.ContentType, progress.ContentID,
-		progress.PositionSec, progress.DurationSec, progress.UpdatedAt, progress.Completed)
+			completed = EXCLUDED.completed`
+
+func (repository Repository) UpsertProgressAndQualifyMovieView(ctx context.Context, progress domain.Progress) error {
+	transaction, err := repository.database.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("upsert progress: %w", err)
+		return fmt.Errorf("begin qualified movie progress: %w", err)
+	}
+	defer transaction.Rollback(ctx)
+
+	if _, err := transaction.Exec(ctx, upsertProgressSQL,
+		progress.ProfileID, progress.ContentType, progress.ContentID,
+		progress.PositionSec, progress.DurationSec, progress.UpdatedAt, progress.Completed); err != nil {
+		return fmt.Errorf("upsert qualified movie progress: %w", err)
+	}
+
+	if _, err := transaction.Exec(ctx, `
+		WITH first_view AS (
+			INSERT INTO movie_profile_views (profile_id, movie_id, qualified_at)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (profile_id, movie_id) DO NOTHING
+			RETURNING movie_id
+		)
+		INSERT INTO movie_view_stats (movie_id, qualified_view_count, last_qualified_view_at)
+		SELECT movie_id, 1, $3 FROM first_view
+		ON CONFLICT (movie_id) DO UPDATE SET
+			qualified_view_count = movie_view_stats.qualified_view_count + 1,
+			last_qualified_view_at = EXCLUDED.last_qualified_view_at`,
+		progress.ProfileID, progress.ContentID, progress.UpdatedAt); err != nil {
+		return fmt.Errorf("qualify movie view: %w", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return fmt.Errorf("commit qualified movie progress: %w", err)
 	}
 	return nil
 }

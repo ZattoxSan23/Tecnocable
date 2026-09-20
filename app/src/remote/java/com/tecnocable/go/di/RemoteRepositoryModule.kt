@@ -20,15 +20,17 @@ import com.tecnocable.go.data.remote.tv.RemoteCatalogUpdatesRepository
 import com.tecnocable.go.data.remote.tv.RemoteMovieRepository
 import com.tecnocable.go.data.remote.tv.RemotePlaybackProgressRepository
 import com.tecnocable.go.data.remote.tv.RemotePlaybackRepository
+import com.tecnocable.go.data.remote.tv.RemoteParentalRepository
+import com.tecnocable.go.data.remote.tv.RemoteProfileManagementRepository
 import com.tecnocable.go.data.remote.tv.RemotePreviewThumbnailRepository
 import com.tecnocable.go.data.remote.tv.HttpPreviewManifestLoader
 import com.tecnocable.go.data.remote.tv.PreviewManifestLoader
 import com.tecnocable.go.data.remote.tv.RemoteProfileRepository
 import com.tecnocable.go.data.remote.tv.RemoteSeriesRepository
+import com.tecnocable.go.data.remote.tv.RemoteTopMoviesRepository
 import com.tecnocable.go.data.remote.tv.RetrofitTvRemoteDataSource
 import com.tecnocable.go.data.remote.tv.TecnocableGoTvApi
 import com.tecnocable.go.data.remote.tv.TvRemoteDataSource
-import com.tecnocable.go.data.remote.tv.UnavailableParentalRepository
 import com.tecnocable.go.domain.repository.AuthRepository
 import com.tecnocable.go.domain.repository.DeviceAuthorizationRepository
 import com.tecnocable.go.domain.repository.FavoritesRepository
@@ -40,7 +42,9 @@ import com.tecnocable.go.domain.repository.ParentalRepository
 import com.tecnocable.go.domain.repository.PlaybackRepository
 import com.tecnocable.go.domain.repository.PreviewThumbnailRepository
 import com.tecnocable.go.domain.repository.ProfileRepository
+import com.tecnocable.go.domain.repository.ProfileManagementRepository
 import com.tecnocable.go.domain.repository.SeriesRepository
+import com.tecnocable.go.domain.repository.TopMoviesRepository
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -65,12 +69,14 @@ abstract class RemoteRepositoryModule {
     @Binds @Singleton abstract fun bindMovies(repository: RemoteMovieRepository): MovieRepository
     @Binds @Singleton abstract fun bindSeries(repository: RemoteSeriesRepository): SeriesRepository
     @Binds @Singleton abstract fun bindProfiles(repository: RemoteProfileRepository): ProfileRepository
+    @Binds @Singleton abstract fun bindProfileManagement(repository: RemoteProfileManagementRepository): ProfileManagementRepository
+    @Binds @Singleton abstract fun bindTopMovies(repository: RemoteTopMoviesRepository): TopMoviesRepository
     @Binds @Singleton abstract fun bindPlayback(repository: RemotePlaybackRepository): PlaybackRepository
     @Binds @Singleton abstract fun bindPreviewThumbnails(repository: RemotePreviewThumbnailRepository): PreviewThumbnailRepository
     @Binds @Singleton abstract fun bindPreviewManifestLoader(loader: HttpPreviewManifestLoader): PreviewManifestLoader
     @Binds @Singleton abstract fun bindPlaybackProgress(repository: RemotePlaybackProgressRepository): PlaybackProgressRepository
     @Binds @Singleton abstract fun bindFavorites(repository: LocalFavoritesRepository): FavoritesRepository
-    @Binds @Singleton abstract fun bindParental(repository: UnavailableParentalRepository): ParentalRepository
+    @Binds @Singleton abstract fun bindParental(repository: RemoteParentalRepository): ParentalRepository
 
     companion object {
         @Provides @Singleton fun dataStore(@ApplicationContext context: Context): DataStore<Preferences> = PreferenceDataStoreFactory.create(

@@ -8,6 +8,7 @@ import (
 
 	authdomain "tecnocable-go/backend/internal/auth/domain"
 	"tecnocable-go/backend/internal/playback/domain"
+	profiledomain "tecnocable-go/backend/internal/profile/domain"
 )
 
 type customerStub struct{ customer authdomain.CustomerSnapshot }
@@ -34,9 +35,58 @@ func (stub resolverStub) Resolve(context.Context, string) (domain.ResolvedURL, e
 	return stub.resolved, nil
 }
 
-type grantsStub struct{ granted bool }
+type grantsStub struct {
+	adultEnabled  bool
+	pinConfigured bool
+	granted       bool
+	validCustomer string
+	validToken    string
+	err           error
+	validCalls    *int
+}
 
-func (stub grantsStub) HasValidGrant(context.Context, string, string) (bool, error) {
+func (stub grantsStub) GetSettings(context.Context, string) (profiledomain.ParentalSettings, error) {
+	return profiledomain.ParentalSettings{PINConfigured: stub.pinConfigured, AdultContentEnabled: stub.adultEnabled}, stub.err
+}
+
+func TestCreateRejectsDisabledAdultContentDespiteValidGrant(t *testing.T) {
+	service := fixture(false, true, nil, time.Now())
+	service.contents = contentStub{content: domain.Content{MaturityLevel: profiledomain.Maturity18}}
+	service.grants = grantsStub{pinConfigured: true, granted: true, adultEnabled: false}
+	_, err := service.Create(context.Background(), CreateCommand{CustomerRef: "customer-1", ProfileID: "profile-1", ParentalGrant: "valid"})
+	if !errors.Is(err, ErrContentUnavailable) {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestCreateRejectsKidsWithMaturity18DespiteValidGrant(t *testing.T) {
+	service := fixture(false, true, nil, time.Now())
+	service.profiles = profileStub{profile: domain.Profile{Type: domain.ProfileKids, MaturityLevel: profiledomain.Maturity18}}
+	service.contents = contentStub{content: domain.Content{MaturityLevel: profiledomain.Maturity18}}
+	service.grants = grantsStub{pinConfigured: true, granted: true, adultEnabled: true}
+	_, err := service.Create(context.Background(), CreateCommand{CustomerRef: "customer-1", ProfileID: "profile-1", ParentalGrant: "valid"})
+	if !errors.Is(err, ErrContentUnavailable) {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+func (stub grantsStub) HasPIN(context.Context, string) (bool, error) {
+	return stub.pinConfigured, stub.err
+}
+
+func (stub grantsStub) Valid(_ context.Context, customerRef, token string) (bool, error) {
+	if stub.validCalls != nil {
+		(*stub.validCalls)++
+	}
+	if stub.err != nil {
+		return false, stub.err
+	}
+	if stub.validCustomer != "" && customerRef != stub.validCustomer {
+		return false, nil
+	}
+	if stub.validToken != "" && token != stub.validToken {
+		return false, nil
+	}
 	return stub.granted, nil
 }
 
@@ -100,9 +150,10 @@ func TestCreateIncludesSubtitleTracksFromContent(t *testing.T) {
 	}
 }
 
-func TestCreateRejectsKidsForAdultContentInBackend(t *testing.T) {
-	service := fixture(true, true, nil, time.Now())
-	service.profiles = profileStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileKids}}
+func TestCreateRejectsKidsForContentAboveMaturityInBackend(t *testing.T) {
+	service := fixture(false, true, nil, time.Now())
+	service.profiles = profileStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileKids, MaturityLevel: profiledomain.Maturity7}}
+	service.contents = contentStub{content: domain.Content{ID: "channel-1", Type: domain.ContentChannel, SourceID: "source-1", MaturityLevel: profiledomain.Maturity13}}
 
 	_, err := service.Create(context.Background(), CreateCommand{CustomerRef: "customer-1", ProfileID: "profile-1", ContentType: domain.ContentChannel, ContentID: "channel-1"})
 
@@ -111,13 +162,44 @@ func TestCreateRejectsKidsForAdultContentInBackend(t *testing.T) {
 	}
 }
 
-func TestCreateRequiresGrantForAdultProfileAndMapsStreamLimit(t *testing.T) {
-	service := fixture(true, false, nil, time.Now())
+func TestCreateRequiresPINSetupForMaturity18Content(t *testing.T) {
+	service := fixture(false, false, nil, time.Now())
+	service.contents = contentStub{content: domain.Content{ID: "channel-1", Type: domain.ContentChannel, SourceID: "source-1", MaturityLevel: profiledomain.Maturity18}}
+	service.grants = grantsStub{pinConfigured: false}
+
+	_, err := service.Create(context.Background(), CreateCommand{CustomerRef: "customer-1", ProfileID: "profile-1", ContentType: domain.ContentChannel, ContentID: "channel-1"})
+	if !errors.Is(err, ErrParentalSetupRequired) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestCreateRequiresValidAccountBoundGrantForMaturity18Content(t *testing.T) {
+	service := fixture(false, false, nil, time.Now())
+	service.contents = contentStub{content: domain.Content{ID: "channel-1", Type: domain.ContentChannel, SourceID: "source-1", MaturityLevel: profiledomain.Maturity18}}
+	validCalls := 0
+	service.grants = grantsStub{adultEnabled: true, pinConfigured: true, validCalls: &validCalls}
 	command := CreateCommand{CustomerRef: "customer-1", ProfileID: "profile-1", ContentType: domain.ContentChannel, ContentID: "channel-1"}
 	if _, err := service.Create(context.Background(), command); !errors.Is(err, ErrParentalAuthorizationRequired) {
 		t.Fatalf("error = %v", err)
 	}
-	service.grants = grantsStub{granted: true}
+	if validCalls != 0 {
+		t.Fatalf("Valid() calls for empty grant = %d", validCalls)
+	}
+	service.grants = grantsStub{adultEnabled: true, pinConfigured: true, granted: true, validCustomer: "customer-1", validToken: "customer-1-grant"}
+	command.ParentalGrant = "wrong-grant"
+	if _, err := service.Create(context.Background(), command); !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("wrong grant error = %v", err)
+	}
+	command.ParentalGrant = "customer-2-grant"
+	service.grants = grantsStub{adultEnabled: true, pinConfigured: true, granted: true, validCustomer: "customer-2", validToken: "customer-2-grant"}
+	if _, err := service.Create(context.Background(), command); !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("different-account grant error = %v", err)
+	}
+	service.grants = grantsStub{adultEnabled: true, pinConfigured: true, granted: true, validCustomer: "customer-1", validToken: "customer-1-grant"}
+	command.ParentalGrant = "customer-1-grant"
+	if _, err := service.Create(context.Background(), command); err != nil {
+		t.Fatalf("own account grant error = %v", err)
+	}
 	service.leases = leaseStub{err: ErrConcurrentStreamLimit}
 	if _, err := service.Create(context.Background(), command); !errors.Is(err, ErrConcurrentStreamLimit) {
 		t.Fatalf("error = %v", err)
@@ -127,9 +209,9 @@ func TestCreateRequiresGrantForAdultProfileAndMapsStreamLimit(t *testing.T) {
 func fixture(adult, granted bool, leaseError error, now time.Time) Service {
 	return NewService(
 		customerStub{customer: authdomain.CustomerSnapshot{CustomerRef: "customer-1", Status: authdomain.CustomerActive, Plan: authdomain.PlanSnapshot{MaxConcurrentStreams: 2}}},
-		profileStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileAdult}},
-		contentStub{content: domain.Content{ID: "channel-1", Type: domain.ContentChannel, SourceID: "source-1", Adult: adult}},
+		profileStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileAdult, MaturityLevel: profiledomain.Maturity18}},
+		contentStub{content: domain.Content{ID: "channel-1", Type: domain.ContentChannel, SourceID: "source-1", Adult: adult, MaturityLevel: profiledomain.MaturityAll}},
 		resolverStub{resolved: domain.ResolvedURL{URL: "https://video.example/live.m3u8", Protocol: "HLS", ExpiresAt: now.Add(90 * time.Second)}},
-		grantsStub{granted: granted}, leaseStub{err: leaseError}, 30*time.Second, 90*time.Second, func() time.Time { return now },
+		grantsStub{adultEnabled: true, pinConfigured: true, granted: granted}, leaseStub{err: leaseError}, 30*time.Second, 90*time.Second, func() time.Time { return now },
 	)
 }

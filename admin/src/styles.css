@@ -522,7 +522,8 @@ select:hover,
 textarea:hover {
   border-color: #527387;
 }
-.check-field {
+.check-field,
+.movie-form .check-field {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1352,26 +1353,25 @@ progress {
   transform: translateX(-50%);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
   cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
   z-index: 10;
   transition: 
     background-color 160ms var(--ease),
     border-color 160ms var(--ease),
     transform 120ms var(--ease);
 }
-.marker-handle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-.marker-handle:hover,
-.marker-handle:focus {
-  background: #7dd3fc;
-  border-color: #fff;
-}
 .marker-handle:active,
 .marker-handle[data-dragging="true"] {
   transform: translateX(-50%) scale(1.15);
   background: #fff;
   border-color: var(--accent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .marker-handle:hover {
+    background: #7dd3fc;
+    border-color: #fff;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .marker-handle {

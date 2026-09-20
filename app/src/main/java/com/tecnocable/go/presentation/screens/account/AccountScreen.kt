@@ -23,6 +23,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,7 +54,13 @@ fun AccountRoute(
             onDestination(it)
         }
     }
-    AccountScreen(uiState, viewModel::openProfiles, viewModel::logout, viewModel::retry)
+    AccountScreen(
+        uiState = uiState,
+        onOpenProfiles = viewModel::openProfiles,
+        onLogout = viewModel::logout,
+        onRetry = viewModel::retry,
+        onOpenProfileManagement = viewModel::openProfileManagement,
+    )
 }
 
 @Composable
@@ -59,6 +69,7 @@ fun AccountScreen(
     onOpenProfiles: () -> Unit,
     onLogout: () -> Unit,
     onRetry: () -> Unit,
+    onOpenProfileManagement: () -> Unit = {},
 ) {
     Box(
         modifier = Modifier
@@ -74,7 +85,7 @@ fun AccountScreen(
         when (uiState) {
             AccountUiState.Loading -> AccountStatus(stringResource(R.string.account_loading))
             AccountUiState.Error -> AccountError(onRetry)
-            is AccountUiState.Success -> AccountContent(uiState, onOpenProfiles, onLogout)
+            is AccountUiState.Success -> AccountContent(uiState, onOpenProfiles, onOpenProfileManagement, onLogout)
         }
     }
 }
@@ -83,13 +94,15 @@ fun AccountScreen(
 private fun AccountContent(
     state: AccountUiState.Success,
     onOpenProfiles: () -> Unit,
+    onOpenProfileManagement: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val profilesRequester = remember { FocusRequester() }
+    val managementRequester = remember { FocusRequester() }
     val logoutRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { profilesRequester.requestFocus() }
     Column(
-        modifier = Modifier.fillMaxSize().padding(top = TecnocableSpacing.lg),
+        modifier = Modifier.fillMaxSize().padding(top = TecnocableSpacing.lg).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
     ) {
         Text(stringResource(R.string.account_title), color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.displayLarge)
@@ -100,7 +113,7 @@ private fun AccountContent(
         ) {
             Column(
                 modifier = Modifier
-                    .width(TvDimensions.accountProfileWidth)
+                    .width((LocalConfiguration.current.screenWidthDp * .28f).dp.coerceIn(180.dp, TvDimensions.accountProfileWidth))
                     .clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(TecnocableSpacing.md),
@@ -128,16 +141,28 @@ private fun AccountContent(
                 onClick = onOpenProfiles,
                 modifier = Modifier
                     .focusRequester(profilesRequester)
-                    .focusProperties { right = logoutRequester }
+                    .focusProperties { right = managementRequester }
                     .testTag("account-change-profile"),
             ) {
                 Text(stringResource(R.string.account_change_profile), style = MaterialTheme.typography.labelLarge)
             }
             Button(
+                onClick = onOpenProfileManagement,
+                modifier = Modifier
+                    .focusRequester(managementRequester)
+                    .focusProperties {
+                        left = profilesRequester
+                        right = logoutRequester
+                    }
+                    .testTag("account-manage-profiles"),
+            ) {
+                Text(stringResource(R.string.account_manage_profiles), style = MaterialTheme.typography.labelLarge)
+            }
+            Button(
                 onClick = onLogout,
                 modifier = Modifier
                     .focusRequester(logoutRequester)
-                    .focusProperties { left = profilesRequester }
+                    .focusProperties { left = managementRequester }
                     .testTag("account-logout"),
                 colors = ButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
