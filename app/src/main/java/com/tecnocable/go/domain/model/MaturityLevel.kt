@@ -13,6 +13,7 @@ enum class MaturityLevel(val apiValue: Int) {
 
         fun defaultFor(type: ProfileType): MaturityLevel = when (type) {
             ProfileType.KIDS -> SEVEN
+            ProfileType.TEEN -> SIXTEEN
             ProfileType.ADULT -> ADULT
         }
     }

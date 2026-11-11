@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tecnocable-go/backend/internal/auth/application"
+	"tecnocable-go/backend/internal/auth/domain"
 )
 
 var dniPattern = regexp.MustCompile(`^[0-9]{8,12}$`)
@@ -57,13 +58,18 @@ func (handler Handler) Login(response nethttp.ResponseWriter, request *nethttp.R
 func writeSession(response nethttp.ResponseWriter, session application.Session, now time.Time) {
 	profiles := make([]map[string]any, 0, len(session.Profiles))
 	for _, profile := range session.Profiles {
-		profiles = append(profiles, map[string]any{
+		item := map[string]any{
 			"id": profile.ID, "name": profile.Name, "type": profile.Type,
-			"avatar_url": nil, "principal": profile.Principal,
-		})
+			"avatar_key": profile.AvatarKey, "principal": profile.Principal, "has_profile_pin": profile.HasProfilePIN,
+		}
+		if profile.Type == domain.ProfileAdult {
+			item["adult_pin_configured"] = profile.AdultPINConfigured
+		}
+		profiles = append(profiles, item)
 	}
 	writeJSON(response, nethttp.StatusOK, map[string]any{
 		"access_token": session.AccessToken, "refresh_token": session.RefreshToken,
+		"session_id":         session.SessionID,
 		"expires_in_seconds": max(1, int64(session.ExpiresAt.Sub(now).Seconds())),
 		"customer": map[string]any{
 			"customer_ref":   session.Customer.CustomerRef,

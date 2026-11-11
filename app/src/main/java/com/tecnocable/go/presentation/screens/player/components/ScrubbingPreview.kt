@@ -166,6 +166,7 @@ fun ScrubbingPreview(
             }
         }
         Text(formatPreviewTime(positionMs), color = Color.White, style = MaterialTheme.typography.labelLarge)
+        Text("OK confirma · Abajo oculta · Atrás cancela", color = Color.White.copy(alpha = .72f), style = MaterialTheme.typography.labelSmall)
         val progress = if (durationMs <= 0L) 0f else positionMs.toFloat().div(durationMs).coerceIn(0f, 1f)
         Box(
             Modifier

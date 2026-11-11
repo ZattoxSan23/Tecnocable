@@ -9,6 +9,7 @@ type Movie struct {
 	Year              int
 	RuntimeMinutes    int
 	AgeRating         string
+	Adult             bool
 	Genres            []string
 	Cast              []string
 	Director          string
@@ -16,6 +17,7 @@ type Movie struct {
 	BackdropURL       *string
 	ArtworkURL        *string
 	TrailerURL        *string
+	TrailerPreviewURL *string
 	IMDbRating        *float64
 	IMDbVoteCount     *int64
 	Featured          bool

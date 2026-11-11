@@ -3,7 +3,9 @@ package com.tecnocable.go.presentation.screens.profiles
 import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.domain.model.MaturityLevel
+import com.tecnocable.go.domain.model.AdultPinGeneration
 import com.tecnocable.go.domain.model.ParentalGrant
+import com.tecnocable.go.domain.model.ParentalSettings
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
 import com.tecnocable.go.domain.repository.CreateProfileCommand
@@ -27,6 +29,143 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileManagementViewModelTest {
     @get:Rule val mainDispatcherRule = MainDispatcherRule()
+
+    @Test fun tvCanRecoverExistingAdultPinOnlyWithAccountCredentials() = runTest {
+        val management = FakeManagement()
+        val adult = profile("adult").copy(adultPinConfigured = true)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(adult)), management, FakeParental())
+        advanceUntilIdle()
+        viewModel.startEdit("adult")
+        viewModel.regenerateAdultPinForDraft("12345678", "secreta")
+        advanceUntilIdle()
+        assertEquals("adult", management.regeneratedForProfileId)
+        assertEquals("DEV_ONLY_NOT_SENT", (viewModel.uiState.value as ProfileManagementUiState.Editing).adultPinNotice?.delivery)
+    }
+
+    @Test fun existingProfilesRequireAccountReauthenticationBeforeTvManagement() = runTest {
+        val management = FakeManagement(authorized = false)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(profile("main"))), management, FakeParental())
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value is ProfileManagementUiState.AuthRequired)
+        viewModel.authenticateManagement("12345678", "secreta")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value is ProfileManagementUiState.List)
+    }
+
+    @Test fun missingBackendRouteShowsServiceErrorInsteadOfInvalidCredentials() = runTest {
+        val management = FakeManagement(authorized = false, authenticationResult = AppResult.Failure(AppError.ProfileManagementUnavailable))
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(profile("main"))), management, FakeParental())
+        advanceUntilIdle()
+        viewModel.authenticateManagement("12345678", "valid-password")
+        advanceUntilIdle()
+        assertEquals(ProfileManagementAuthError.ServiceUnavailable,
+            (viewModel.uiState.value as ProfileManagementUiState.AuthRequired).error)
+    }
+
+    @Test fun editingAnotherProfileDoesNotUseContentAdultPinAsManagementCredential() = runTest {
+        val parental = FakeParental()
+        val principal = profile("main").copy(isPrincipal = true)
+        val child = profile("kid", type = ProfileType.KIDS)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(principal, child)), FakeManagement(), parental)
+        advanceUntilIdle()
+        viewModel.startEdit("kid")
+        viewModel.submitDraft()
+        advanceUntilIdle()
+        assertNull(parental.authorizedProfileId)
+    }
+
+    @Test fun tvCanConfigureEntryPinForItsSelectedProfileWithoutAdultPin() = runTest {
+        val management = FakeManagement()
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(profile("kid", type = ProfileType.KIDS))), management, FakeParental())
+        advanceUntilIdle()
+        viewModel.startEdit("kid")
+        viewModel.startProfilePinSetup()
+        enterPin(viewModel, "1234")
+        viewModel.submitPin()
+        enterPin(viewModel, "1234")
+        viewModel.submitPin()
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("kid", null, "1234")), management.profilePinCalls)
+    }
+
+    @Test fun reauthenticatedTvCanRecoverForgottenEntryPinWithoutOldPin() = runTest {
+        val management = FakeManagement()
+        val locked = profile("kid", type = ProfileType.KIDS).copy(hasProfilePin = true)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(locked)), management, FakeParental())
+        advanceUntilIdle()
+        viewModel.startEdit("kid")
+        viewModel.startProfilePinRecovery()
+        enterPin(viewModel, "5678")
+        viewModel.submitPin()
+        enterPin(viewModel, "5678")
+        viewModel.submitPin()
+        advanceUntilIdle()
+        assertEquals(listOf(Triple("kid", null, "5678")), management.profilePinCalls)
+    }
+
+    @Test fun secondaryAdultCanGenerateItsOwnAdultPinFromTvEditor() = runTest {
+        val management = FakeManagement()
+        val viewModel = ProfileManagementViewModel(
+            FakeProfiles(listOf(profile("main").copy(isPrincipal = true), profile("second"))),
+            management,
+            FakeParental(),
+        )
+        advanceUntilIdle()
+        viewModel.startEdit("second")
+        viewModel.generateAdultPinForDraft()
+        advanceUntilIdle()
+        assertEquals("second", management.generatedForProfileId)
+        assertEquals("DEV_ONLY_NOT_SENT", (viewModel.uiState.value as ProfileManagementUiState.Editing).adultPinNotice?.delivery)
+    }
+
+    @Test fun firstTvProfileMustBeAdultAndDoesNotAskForNonexistentGrant() = runTest {
+        val management = FakeManagement()
+        val viewModel = ProfileManagementViewModel(FakeProfiles(emptyList()), management, FakeParental())
+        advanceUntilIdle()
+        val initial = viewModel.uiState.value as ProfileManagementUiState.Editing
+        assertEquals(ProfileType.ADULT, initial.draft.type)
+        viewModel.selectType(ProfileType.KIDS)
+        assertEquals(ProfileType.ADULT, (viewModel.uiState.value as ProfileManagementUiState.Editing).draft.type)
+        viewModel.updateName("Principal")
+        viewModel.submitDraft()
+        advanceUntilIdle()
+        assertEquals(1, management.createCalls)
+    }
+
+    @Test fun principalAdultCanGenerateDevOnlyPinWithoutClaimingDelivery() = runTest {
+        val management = FakeManagement()
+        val adult = profile("adult").copy(isPrincipal = true)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(adult)), management, FakeParental())
+        advanceUntilIdle()
+
+        viewModel.generateAdultPin()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value as ProfileManagementUiState.List
+        assertEquals("DEV_ONLY_NOT_SENT", state.adultPinNotice?.delivery)
+        assertEquals("0042", state.adultPinNotice?.devOnlyPin)
+        assertEquals(1, management.generateCalls)
+    }
+
+    @Test fun existingAdultPinCannotBeRegeneratedWithBearerAlone() = runTest {
+        val management = FakeManagement()
+        val adult = profile("adult").copy(isPrincipal = true)
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(adult)), management, FakeParental(pinConfigured = true))
+        advanceUntilIdle()
+        assertFalse((viewModel.uiState.value as ProfileManagementUiState.List).canGenerateAdultPin)
+        viewModel.generateAdultPin()
+        advanceUntilIdle()
+        assertEquals(0, management.generateCalls)
+    }
+
+    @Test fun childProfileCannotGenerateAdultPinFromManagement() = runTest {
+        val management = FakeManagement()
+        val viewModel = ProfileManagementViewModel(FakeProfiles(listOf(profile("kid", type = ProfileType.KIDS))), management, FakeParental())
+        advanceUntilIdle()
+        viewModel.generateAdultPin()
+        advanceUntilIdle()
+        assertEquals(0, management.generateCalls)
+    }
 
     @Test
     fun newKidsDraftDefaultsToCyanAndSevenAndTypeChangesResetTheAge() = runTest {
@@ -61,7 +200,7 @@ class ProfileManagementViewModelTest {
     }
 
     @Test
-    fun invalidDraftAndMalformedUnlockPinNeverRunAMutation() = runTest {
+    fun invalidDraftNeverRunsAMutationAndValidDraftDoesNotRequestAdultPin() = runTest {
         val profiles = FakeProfiles()
         val management = FakeManagement()
         val viewModel = ProfileManagementViewModel(profiles, management, FakeParental())
@@ -74,43 +213,21 @@ class ProfileManagementViewModelTest {
 
         viewModel.updateName("Nora")
         viewModel.submitDraft()
-        var editing = viewModel.uiState.value as ProfileManagementUiState.Editing
-        assertEquals(PinMode.UNLOCK, editing.pinMode)
-        assertEquals(0, editing.pinDigitCount)
-
-        viewModel.appendPinDigit(1)
-        viewModel.appendPinDigit(2)
-        viewModel.appendPinDigit(3)
-        viewModel.submitPin()
         advanceUntilIdle()
-
-        editing = viewModel.uiState.value as ProfileManagementUiState.Editing
-        assertEquals(PinMode.UNLOCK, editing.pinMode)
-        assertEquals(3, editing.pinDigitCount)
-        assertEquals(0, management.createCalls)
+        assertEquals(1, management.createCalls)
+        assertTrue(viewModel.uiState.value is ProfileManagementUiState.List)
     }
 
     @Test
-    fun invalidUnlockPinClearsItsDigitsAndNeverResumesTheMutation() = runTest {
+    fun invalidAccountReauthenticationNeverResumesTheMutation() = runTest {
         val profiles = FakeProfiles()
-        val management = FakeManagement()
-        val parental = FakeParental(
-            authorizationResult = AppResult.Failure(AppError.ParentalPinInvalid),
-        )
-        val viewModel = ProfileManagementViewModel(profiles, management, parental)
+        val management = FakeManagement(authorized = false)
+        val viewModel = ProfileManagementViewModel(profiles, management, FakeParental())
         advanceUntilIdle()
-
-        viewModel.startCreate()
-        viewModel.updateName("Nora")
-        viewModel.submitDraft()
-        enterPin(viewModel, "1234")
-        viewModel.submitPin()
+        viewModel.authenticateManagement("", "")
         advanceUntilIdle()
-
-        val editing = viewModel.uiState.value as ProfileManagementUiState.Editing
-        assertEquals(PinMode.UNLOCK, editing.pinMode)
-        assertEquals(0, editing.pinDigitCount)
-        assertEquals(ProfileManagementMessage.InvalidPin, editing.message)
+        val state = viewModel.uiState.value as ProfileManagementUiState.AuthRequired
+        assertEquals(ProfileManagementAuthError.InvalidCredentials, state.error)
         assertEquals(0, management.createCalls)
     }
 
@@ -293,9 +410,21 @@ class ProfileManagementViewModelTest {
         private val createResults: ArrayDeque<AppResult<Profile>> = ArrayDeque(),
         private val setPinResults: ArrayDeque<AppResult<Unit>> = ArrayDeque(),
         private val createGate: CompletableDeferred<AppResult<Profile>>? = null,
+        private var authorized: Boolean = true,
+        private val authenticationResult: AppResult<Unit>? = null,
     ) : ProfileManagementRepository {
         var createCalls = 0
+        var generateCalls = 0
+        var generatedForProfileId: String? = null
+        var regeneratedForProfileId: String? = null
         val setPinCalls = mutableListOf<Pair<String?, String>>()
+        val profilePinCalls = mutableListOf<Triple<String, String?, String>>()
+        override fun hasManagementGrant() = authorized
+        override suspend fun authenticateManagement(dni: String, password: String): AppResult<Unit> {
+            authenticationResult?.let { return it }
+            authorized = dni.isNotBlank() && password.isNotBlank()
+            return if (authorized) AppResult.Success(Unit) else AppResult.Failure(AppError.InvalidCredentials)
+        }
 
         override suspend fun create(command: CreateProfileCommand): AppResult<Profile> {
             createCalls += 1
@@ -310,21 +439,46 @@ class ProfileManagementViewModelTest {
             setPinCalls += currentPin to newPin
             return setPinResults.removeFirstOrNull() ?: AppResult.Success(Unit)
         }
+        override suspend fun setProfilePin(profileId: String, currentPin: String?, newPin: String): AppResult<Unit> {
+            profilePinCalls += Triple(profileId, currentPin, newPin)
+            return AppResult.Success(Unit)
+        }
+
+        override suspend fun generateAdultPin(): AppResult<AdultPinGeneration> {
+            generateCalls++
+            return AppResult.Success(AdultPinGeneration("DEV_ONLY_NOT_SENT", "0042"))
+        }
+        override suspend fun generateAdultPin(profileId: String): AppResult<AdultPinGeneration> {
+            generatedForProfileId = profileId
+            return AppResult.Success(AdultPinGeneration("DEV_ONLY_NOT_SENT", "0042"))
+        }
+        override suspend fun regenerateAdultPin(profileId: String, dni: String, password: String): AppResult<AdultPinGeneration> {
+            regeneratedForProfileId = profileId
+            return AppResult.Success(AdultPinGeneration("DEV_ONLY_NOT_SENT", "0042"))
+        }
     }
 
     private class FakeParental(
         hasGrant: Boolean = false,
         private val authorizationResult: AppResult<ParentalGrant>? = null,
+        private val pinConfigured: Boolean = false,
     ) : ParentalRepository {
         private var grant = if (hasGrant) "existing-grant" else null
         val authorizeCalls = mutableListOf<String>()
         var grantWasCleared = false
+        var authorizedProfileId: String? = null
+
+        override suspend fun getSettings() = AppResult.Success(ParentalSettings(pinConfigured, true, false))
 
         override suspend fun authorize(pin: String): AppResult<ParentalGrant> {
             authorizeCalls += pin
             authorizationResult?.let { return it }
             grant = "new-grant"
             return AppResult.Success(ParentalGrant(grant!!, Instant.parse("2026-09-16T00:15:00Z")))
+        }
+        override suspend fun authorize(profileId: String, pin: String): AppResult<ParentalGrant> {
+            authorizedProfileId = profileId
+            return authorize(pin)
         }
 
         override fun currentGrantTokenForPlayback(): String? = grant

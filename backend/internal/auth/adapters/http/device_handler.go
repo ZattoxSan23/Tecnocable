@@ -34,7 +34,7 @@ func (handler DeviceHandler) Begin(response nethttp.ResponseWriter, request *net
 		DeviceName string `json:"device_name"`
 		Platform   string `json:"platform"`
 	}
-	if decodeDeviceRequest(response, request, &input) != nil || strings.TrimSpace(input.DeviceName) == "" || len(input.DeviceName) > 64 || input.Platform != "ANDROID_TV" {
+	if decodeDeviceRequest(response, request, &input) != nil || strings.TrimSpace(input.DeviceName) == "" || len(input.DeviceName) > 64 || (input.Platform != "ANDROID_TV" && input.Platform != "WEBOS_TV" && input.Platform != "TIZEN_TV") {
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Revisa los datos enviados")
 		return
 	}

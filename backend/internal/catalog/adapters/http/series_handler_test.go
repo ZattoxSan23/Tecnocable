@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,9 +16,23 @@ type seriesUseCaseStub struct {
 	episode domain.Episode
 	series  []domain.Series
 	detail  domain.SeriesDetail
+	queries *[]application.Query
 }
 
-func (stub seriesUseCaseStub) ListSeries(context.Context, application.Query) ([]domain.Series, error) {
+func (stub seriesUseCaseStub) ListSeries(_ context.Context, query application.Query) ([]domain.Series, error) {
+	if stub.queries != nil {
+		*stub.queries = append(*stub.queries, query)
+	}
+	if query.Limit > 0 {
+		if query.Offset >= len(stub.series) {
+			return []domain.Series{}, nil
+		}
+		end := query.Offset + query.Limit + 1
+		if end > len(stub.series) {
+			end = len(stub.series)
+		}
+		return stub.series[query.Offset:end], nil
+	}
 	return stub.series, nil
 }
 
@@ -29,6 +44,44 @@ func TestSeriesListIncludesManagedGenresAndCast(t *testing.T) {
 	handler.List(response, request)
 	if body := response.Body.String(); !strings.Contains(body, `"genres":["Drama"]`) || !strings.Contains(body, `"cast":["Actor"]`) {
 		t.Fatalf("managed metadata missing: %s", body)
+	}
+}
+
+func TestSeriesListRejectsInvalidSearchParameters(t *testing.T) {
+	handler := NewSeriesHandler(seriesUseCaseStub{}, ordinaryQueryResolver{})
+	for _, suffix := range []string{"?q=x", "?limit=25", "?cursor=broken", "?genre=%20"} {
+		request := httptest.NewRequest(http.MethodGet, "/v1/series"+suffix, nil)
+		request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+		response := httptest.NewRecorder()
+		handler.List(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d body=%s", suffix, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestSeriesSearchPassesAuthorizedQueryAndFacets(t *testing.T) {
+	var queries []application.Query
+	handler := NewSeriesHandler(seriesUseCaseStub{series: []domain.Series{
+		{ID: "one", Title: "Dark", Genres: []string{"Drama"}},
+		{ID: "two", Title: "Darkness", Genres: []string{"Comedia"}},
+	}, queries: &queries}, ordinaryQueryResolver{})
+	request := httptest.NewRequest(http.MethodGet, "/v1/series?q=dark&genre=Drama&limit=1", nil)
+	request.Header.Set("X-Profile-ID", "00000000-0000-4000-8000-000000000001")
+	response := httptest.NewRecorder()
+	handler.List(response, request)
+	var result struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		Next   string   `json:"next_cursor"`
+		Genres []string `json:"available_genres"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || len(result.Items) != 1 || result.Next == "" || len(result.Genres) != 2 || len(queries) != 2 || queries[0].Search != "dark" || queries[0].Genre != "Drama" || queries[1].Limit != 0 {
+		t.Fatalf("status=%d body=%s queries=%+v", response.Code, response.Body.String(), queries)
 	}
 }
 

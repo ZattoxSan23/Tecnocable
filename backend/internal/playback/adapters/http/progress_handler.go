@@ -13,7 +13,7 @@ import (
 
 type progressUseCase interface {
 	GetProgress(ctx context.Context, customerRef, profileID string, contentType domain.ContentType, contentID string) (domain.Progress, error)
-	SaveProgress(ctx context.Context, customerRef, profileID string, contentType domain.ContentType, contentID string, positionSec, durationSec int64) error
+	SaveProgress(ctx context.Context, customerRef, profileID string, contentType domain.ContentType, contentID string, positionSec, durationSec int64, parentalGrant ...string) error
 	ListProgress(ctx context.Context, customerRef, profileID string) ([]domain.Progress, error)
 }
 
@@ -111,9 +111,13 @@ func (h ProgressHandler) Save(response nethttp.ResponseWriter, request *nethttp.
 		input.DurationSec = 1
 	}
 
-	if err := h.progress.SaveProgress(request.Context(), authhttp.CustomerRef(request.Context()), input.ProfileID, contentType, input.ContentID, input.PositionSec, input.DurationSec); err != nil {
+	if err := h.progress.SaveProgress(request.Context(), authhttp.CustomerRef(request.Context()), input.ProfileID, contentType, input.ContentID, input.PositionSec, input.DurationSec, request.Header.Get("X-Parental-Grant")); err != nil {
 		if errors.Is(err, application.ErrProfileNotOwned) {
 			writeError(response, nethttp.StatusForbidden, "FORBIDDEN", "No autorizado")
+			return
+		}
+		if errors.Is(err, application.ErrParentalAuthorizationRequired) || errors.Is(err, application.ErrParentalSetupRequired) || errors.Is(err, application.ErrContentUnavailable) {
+			writePlaybackError(response, err)
 			return
 		}
 		writeError(response, nethttp.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos guardar el progreso")

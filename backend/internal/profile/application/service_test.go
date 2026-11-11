@@ -24,10 +24,11 @@ type profilesMemory struct {
 	updateErr      error
 	ownedProfile   authdomain.Profile
 	ownedErr       error
+	listedProfiles []authdomain.Profile
 }
 
 func (repository *profilesMemory) ListOwned(context.Context, string) ([]authdomain.Profile, error) {
-	return nil, nil
+	return repository.listedProfiles, nil
 }
 
 func (repository *profilesMemory) CreateOwnedIfBelowLimit(_ context.Context, customerRef string, maximum int, command Command) (authdomain.Profile, bool, error) {
@@ -69,7 +70,15 @@ func (repository *profilesMemory) GetOwned(_ context.Context, customerRef, profi
 		return authdomain.Profile{}, repository.ownedErr
 	}
 	if repository.ownedProfile.ID == "" {
-		return authdomain.Profile{ID: profileID, CustomerRef: customerRef, Type: authdomain.ProfileAdult}, nil
+		for _, profile := range repository.listedProfiles {
+			if profile.ID == profileID && profile.CustomerRef == customerRef {
+				return profile, nil
+			}
+		}
+		if len(repository.listedProfiles) > 0 {
+			return authdomain.Profile{}, ErrProfileNotFound
+		}
+		return authdomain.Profile{ID: profileID, CustomerRef: customerRef, Type: authdomain.ProfileAdult, MaturityLevel: domain.Maturity18}, nil
 	}
 	if repository.ownedProfile.ID != profileID || repository.ownedProfile.CustomerRef != customerRef {
 		return authdomain.Profile{}, ErrProfileNotFound
@@ -140,6 +149,17 @@ func (repository *pinsMemory) WithPINLock(_ context.Context, _ string, operation
 	}
 	return operation(repository)
 }
+func (repository *pinsMemory) WithAdultPINLock(_ context.Context, _ string, operation func(AdultPINState) error) error {
+	repository.mutex.Lock()
+	defer repository.mutex.Unlock()
+	return operation(repository)
+}
+func (repository *pinsMemory) GetAdultPINHash(ctx context.Context, _ string) (string, error) {
+	return repository.GetPINHash(ctx, "")
+}
+func (repository *pinsMemory) UpsertAdultPINHash(ctx context.Context, _ string, hash string) error {
+	return repository.UpsertPINHash(ctx, "", hash)
+}
 
 type hasherStub struct{}
 
@@ -149,9 +169,27 @@ func (hasherStub) Verify(hash, pin string) bool    { return hash == "hash-of-"+p
 type grantsMemory struct {
 	puts, revocations int
 	token, customer   string
+	profileID         string
+	expiresAt         time.Time
 	err               error
 	putStarted        chan struct{}
 	allowPut          chan struct{}
+}
+
+type profileOnlyGrantStore struct{ *grantsMemory }
+
+func (profileOnlyGrantStore) Valid(context.Context, string, string) (bool, error) { return false, nil }
+
+type adultPINNotifierSpy struct {
+	recipient string
+	pin       string
+	err       error
+}
+
+func (spy *adultPINNotifierSpy) NotifyAdultPIN(_ context.Context, recipient, pin string) (AdultPINDelivery, error) {
+	spy.recipient = recipient
+	spy.pin = pin
+	return AdultPINDeliveryAccepted, spy.err
 }
 
 func (store *grantsMemory) Put(_ context.Context, customerRef, token string, _ time.Time) error {
@@ -172,6 +210,33 @@ func (store *grantsMemory) RevokeCustomer(context.Context, string) error {
 	store.token = ""
 	return store.err
 }
+func (store *grantsMemory) RevokeProfile(_ context.Context, customerRef, profileID string) error {
+	store.revocations++
+	if store.customer == customerRef && store.profileID == profileID {
+		store.token = ""
+	}
+	return store.err
+}
+
+func (store *grantsMemory) PutForProfile(_ context.Context, customerRef, profileID, token string, expiresAt time.Time) error {
+	store.puts++
+	store.customer = customerRef
+	store.profileID = profileID
+	store.token = token
+	store.expiresAt = expiresAt
+	return store.err
+}
+
+func (store *grantsMemory) ValidForProfile(_ context.Context, customerRef, profileID, token string) (bool, error) {
+	return customerRef == store.customer && profileID == store.profileID && token == store.token && token != "", store.err
+}
+
+func (store *grantsMemory) RevokeProfileToken(_ context.Context, customerRef, profileID, token string) error {
+	if customerRef == store.customer && profileID == store.profileID && token == store.token {
+		store.token = ""
+	}
+	return store.err
+}
 
 func fixture() (Service, *profilesMemory, *pinsMemory, *grantsMemory) {
 	profiles := &profilesMemory{}
@@ -182,12 +247,138 @@ func fixture() (Service, *profilesMemory, *pinsMemory, *grantsMemory) {
 	}), profiles, pins, grants
 }
 
-type settingsReader interface {
-	GetSettings(context.Context, string) (domain.ParentalSettings, error)
+func TestCreateAdultGrantUsesConfiguredTTL(t *testing.T) {
+	service, profiles, pins, grants := fixture()
+	profiles.ownedProfile = authdomain.Profile{
+		ID:            "profile-adult",
+		CustomerRef:   "customer-1",
+		Type:          authdomain.ProfileAdult,
+		MaturityLevel: domain.Maturity18,
+	}
+	pins.hash = "hash-of-1234"
+	service.settings = &settingsMemory{settings: map[string]domain.ParentalSettings{
+		"customer-1": {CustomerRef: "customer-1", PINConfigured: true, AdultContentEnabled: true},
+	}}
+	service = service.WithAdultGrantTTL(7 * time.Minute)
+
+	grant, err := service.CreateAdultGrant(context.Background(), "customer-1", "profile-adult", "1234")
+	if err != nil {
+		t.Fatalf("CreateAdultGrant() error = %v", err)
+	}
+	wantExpiry := time.Date(2026, 9, 15, 18, 7, 0, 0, time.UTC)
+	if !grant.ExpiresAt.Equal(wantExpiry) {
+		t.Fatalf("grant expires at %s, want %s", grant.ExpiresAt, wantExpiry)
+	}
+	if !grants.expiresAt.Equal(wantExpiry) {
+		t.Fatalf("stored grant expires at %s, want %s", grants.expiresAt, wantExpiry)
+	}
 }
 
-type mutationAuthorizer interface {
-	AuthorizeMutation(context.Context, string, string) error
+func TestGenerateAdultPINAlwaysNotifiesExactlyFourDigits(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{{ID: "adult-1", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18}}
+	notifier := &adultPINNotifierSpy{}
+	service = service.WithAdultPINNotifier(notifier, "dev-recipient")
+	service.random = strings.NewReader("\xff\xff\x00\x2a")
+
+	if _, err := service.GenerateAdultPIN(context.Background(), "customer-1", "adult-1"); err != nil {
+		t.Fatalf("GenerateAdultPIN() error = %v", err)
+	}
+	if notifier.recipient != "dev-recipient" {
+		t.Fatalf("recipient = %q", notifier.recipient)
+	}
+	if len(notifier.pin) != 4 {
+		t.Fatalf("PIN %q has %d digits, want 4", notifier.pin, len(notifier.pin))
+	}
+	if pins.hash != "hash-of-0042" {
+		t.Fatalf("stored hash = %q", pins.hash)
+	}
+}
+
+func TestGenerateAdultPINDoesNotReplaceExistingPINWithoutCurrentPIN(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{{ID: "adult-1", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18}}
+	pins.hash = "hash-of-1234"
+	notifier := &adultPINNotifierSpy{err: errors.New("provider unavailable")}
+	service = service.WithAdultPINNotifier(notifier, "dev-recipient")
+	service.random = strings.NewReader("\x00\x2a")
+
+	if _, err := service.GenerateAdultPIN(context.Background(), "customer-1", "adult-1"); !errors.Is(err, ErrCurrentPINRequired) {
+		t.Fatalf("GenerateAdultPIN() error = %v", err)
+	}
+	if pins.hash != "hash-of-1234" {
+		t.Fatalf("unverified regeneration replaced existing PIN: %q", pins.hash)
+	}
+	if notifier.pin != "" {
+		t.Fatal("notifier was called before current PIN validation")
+	}
+}
+
+func TestGenerateAdultPINDoesNotPersistWhenNotifierFails(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{{ID: "adult-1", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18}}
+	service = service.WithAdultPINNotifier(&adultPINNotifierSpy{err: errors.New("unavailable")}, "dev-recipient")
+	service.random = strings.NewReader("\x00\x2a")
+	if _, err := service.GenerateAdultPIN(context.Background(), "customer-1", "adult-1"); !errors.Is(err, ErrParentalUnavailable) {
+		t.Fatalf("GenerateAdultPIN() error = %v", err)
+	}
+	if pins.hash != "" {
+		t.Fatalf("failed delivery persisted a PIN: %q", pins.hash)
+	}
+}
+
+func TestGenerateAdultPINLabelsDevOnlyDeliveryAndRevealsOnlyForTesting(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{{ID: "adult-1", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18}}
+	service = service.WithAdultPINNotifier(devOnlyNotifierStub{}, "dev-recipient")
+	service.random = strings.NewReader("\x00\x2a")
+
+	result, err := service.GenerateAdultPIN(context.Background(), "customer-1", "adult-1")
+	if err != nil {
+		t.Fatalf("GenerateAdultPIN() error = %v", err)
+	}
+	if result.Delivery != "DEV_ONLY_NOT_SENT" || result.DevOnlyPIN != "0042" || pins.hash != "hash-of-0042" {
+		t.Fatalf("DEV_ONLY result = %+v, hash = %q", result, pins.hash)
+	}
+}
+
+func TestGenerateAdultPINRequiresPrincipalAdultProfile(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{{ID: "kid-1", CustomerRef: "customer-1", Type: authdomain.ProfileKids}}
+	service = service.WithAdultPINNotifier(&adultPINNotifierSpy{}, "dev-recipient")
+	service.random = strings.NewReader("\x00\x2a")
+
+	if _, err := service.GenerateAdultPIN(context.Background(), "customer-1", "kid-1"); !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("GenerateAdultPIN() error = %v", err)
+	}
+	if pins.hash != "" {
+		t.Fatalf("PIN was stored without a principal adult: %q", pins.hash)
+	}
+}
+
+func TestGenerateAdultPINRejectsSelectedChildEvenWhenAccountHasPrincipalAdult(t *testing.T) {
+	service, profiles, pins, _ := fixture()
+	profiles.listedProfiles = []authdomain.Profile{
+		{ID: "adult-1", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true},
+		{ID: "kid-1", CustomerRef: "customer-1", Type: authdomain.ProfileKids},
+	}
+	service = service.WithAdultPINNotifier(&adultPINNotifierSpy{}, "dev-recipient")
+	if _, err := service.GenerateAdultPIN(context.Background(), "customer-1", "kid-1"); !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("GenerateAdultPIN(child) error = %v", err)
+	}
+	if pins.hash != "" {
+		t.Fatalf("child profile changed adult PIN: %q", pins.hash)
+	}
+}
+
+type devOnlyNotifierStub struct{}
+
+func (devOnlyNotifierStub) NotifyAdultPIN(context.Context, string, string) (AdultPINDelivery, error) {
+	return AdultPINDeliveryDevOnly, nil
+}
+
+type settingsReader interface {
+	GetSettings(context.Context, string) (domain.ParentalSettings, error)
 }
 
 type createCommandResolver interface {
@@ -260,7 +451,7 @@ func TestNewServiceBindsAllCapabilitiesOfOneCollaborator(t *testing.T) {
 	service := NewService(collaborator, hasherStub{}, grants)
 	ctx := context.Background()
 
-	if err := service.SetPIN(ctx, "customer-1", "", "1234"); err != nil {
+	if err := service.SetLegacyPIN(ctx, "customer-1", "", "1234"); err != nil {
 		t.Fatalf("SetPIN() error = %v", err)
 	}
 	if configured, err := service.HasPIN(ctx, "customer-1"); err != nil || !configured {
@@ -329,7 +520,9 @@ func TestUpdateRejectsMaturity18OnlyForStoredKidsProfiles(t *testing.T) {
 }
 
 func newProfileService(settings domain.ParentalSettings) Service {
-	profiles := &profilesMemory{}
+	profiles := &profilesMemory{listedProfiles: []authdomain.Profile{{
+		ID: "principal-adult", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18,
+	}}}
 	pins := &pinsMemory{}
 	grants := &grantsMemory{}
 	return NewService(profiles, pins, hasherStub{}, grants, &settingsMemory{
@@ -347,6 +540,15 @@ func TestCreateKidsProfileWithoutPINWhenAdultContentDisabled(t *testing.T) {
 	service := newProfileService(domain.ParentalSettings{AdultContentEnabled: false})
 	if _, err := service.Create(context.Background(), "customer-1", Command{Name: "Mia", Type: authdomain.ProfileKids}); err != nil {
 		t.Fatalf("create: %v", err)
+	}
+}
+
+func TestCreateRejectsNonAdultFirstProfile(t *testing.T) {
+	service, _, _, _ := fixture()
+
+	_, err := service.Create(context.Background(), "customer-1", Command{Name: "Mia", Type: authdomain.ProfileKids})
+	if !errors.Is(err, ErrValidation) {
+		t.Fatalf("Create() error = %v, want ErrValidation", err)
 	}
 }
 
@@ -368,15 +570,33 @@ func TestCreateAdultProfileWithoutPINDoesNotEnableAdultCatalog(t *testing.T) {
 	}
 }
 
-func TestProfileMutationNeedsGrantAfterAdultProtectionEnabled(t *testing.T) {
-	service := newProfileService(domain.ParentalSettings{AdultContentEnabled: true})
-	authorizer, ok := any(service).(mutationAuthorizer)
-	if !ok {
-		t.Fatal("service does not expose mutation authorization")
+func TestSettingsUpdateAcceptsPrincipalProfileGrant(t *testing.T) {
+	principal := authdomain.Profile{ID: "principal", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true, MaturityLevel: domain.Maturity18}
+	profiles := &profilesMemory{listedProfiles: []authdomain.Profile{principal}}
+	grants := &grantsMemory{customer: "customer-1", profileID: "principal", token: "principal-grant"}
+	settings := &settingsMemory{settings: map[string]domain.ParentalSettings{"customer-1": {
+		CustomerRef: "customer-1", AdultContentEnabled: true, PINConfigured: true,
+	}}}
+	service := NewService(profiles, &pinsMemory{}, hasherStub{}, profileOnlyGrantStore{grants}, settings)
+	err := service.UpdateSettings(context.Background(), domain.ParentalSettings{CustomerRef: "customer-1", AdultContentEnabled: true}, "principal-grant")
+	if err != nil {
+		t.Fatalf("settings grant rejected: %v", err)
 	}
-	err := authorizer.AuthorizeMutation(context.Background(), "customer-1", "")
-	if !errors.Is(err, ErrParentalAuthorizationRequired) {
-		t.Fatalf("err=%v", err)
+}
+
+func TestFirstPrincipalAdultCanBeCreatedWithoutImpossibleGrant(t *testing.T) {
+	profiles := &profilesMemory{}
+	service := NewService(profiles, &pinsMemory{}, hasherStub{}, &grantsMemory{}, &settingsMemory{
+		settings: map[string]domain.ParentalSettings{"customer-1": {CustomerRef: "customer-1", AdultContentEnabled: true}},
+	})
+	if bootstrap, err := service.AuthorizeCreate(context.Background(), "customer-1", "jti", "", Command{Name: "Principal", Type: authdomain.ProfileAdult}); err != nil || !bootstrap {
+		t.Fatalf("first profile must not require nonexistent grant: %v", err)
+	}
+	if _, err := service.Create(context.Background(), "customer-1", Command{Name: "Principal", Type: authdomain.ProfileAdult}); err != nil {
+		t.Fatalf("create first adult: %v", err)
+	}
+	if _, err := service.Create(context.Background(), "customer-1", Command{Name: "Niño", Type: authdomain.ProfileKids}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("kids cannot be first profile: %v", err)
 	}
 }
 
@@ -436,9 +656,9 @@ func TestUpdateSettingsRequiresPINBeforeEnablingAdultCatalog(t *testing.T) {
 	settings := &settingsMemory{settings: map[string]domain.ParentalSettings{
 		"customer-1": {CustomerRef: "customer-1", PINConfigured: false, AdultContentEnabled: false, LockAdultProfile: true},
 	}}
-	profiles := &profilesMemory{}
+	profiles := &profilesMemory{listedProfiles: []authdomain.Profile{{ID: "principal", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true}}}
 	pins := &pinsMemory{}
-	grants := &grantsMemory{customer: "customer-1", token: "valid"}
+	grants := &grantsMemory{customer: "customer-1", profileID: "principal", token: "valid"}
 	service := NewService(profiles, pins, hasherStub{}, grants, settings)
 	updater, ok := any(service).(settingsUpdater)
 	if !ok {
@@ -456,9 +676,9 @@ func TestUpdateSettingsRevokesGrantsWhenAdultCatalogIsDisabled(t *testing.T) {
 	settings := &settingsMemory{settings: map[string]domain.ParentalSettings{
 		"customer-1": {CustomerRef: "customer-1", PINConfigured: true, AdultContentEnabled: true, LockAdultProfile: true},
 	}}
-	profiles := &profilesMemory{}
+	profiles := &profilesMemory{listedProfiles: []authdomain.Profile{{ID: "principal", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true}}}
 	pins := &pinsMemory{}
-	grants := &grantsMemory{customer: "customer-1", token: "valid"}
+	grants := &grantsMemory{customer: "customer-1", profileID: "principal", token: "valid"}
 	service := NewService(profiles, pins, hasherStub{}, grants, settings)
 	updater, ok := any(service).(settingsUpdater)
 	if !ok {
@@ -498,6 +718,7 @@ func TestListTemplatesReturnsOnlyEnabledTemplates(t *testing.T) {
 func TestCreateRejectsSixthProfile(t *testing.T) {
 	service, profiles, _, _ := fixture()
 	profiles.count = 5
+	profiles.listedProfiles = []authdomain.Profile{{ID: "principal-adult", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true}}
 
 	_, err := service.Create(context.Background(), "customer-1", Command{Name: "Sexto", Type: authdomain.ProfileKids})
 	if !errors.Is(err, ErrProfileLimit) {
@@ -539,7 +760,10 @@ func TestCreateDefaultsAndExplicitAll(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			service, _, _, _ := fixture()
+			service, profiles, _, _ := fixture()
+			if test.type_ != authdomain.ProfileAdult {
+				profiles.listedProfiles = []authdomain.Profile{{ID: "principal-adult", CustomerRef: "customer-1", Type: authdomain.ProfileAdult, Principal: true}}
+			}
 			profile, err := service.Create(context.Background(), "customer-1", Command{Name: " Niña ", Type: test.type_, MaturityLevel: domain.MaturityAll, MaturityLevelSet: test.set})
 			if err != nil {
 				t.Fatalf("Create() error = %v", err)
@@ -601,16 +825,16 @@ func TestUpdateUsesCustomerScopedRepositoryAndNormalizesCommand(t *testing.T) {
 func TestSetPINInitialAndReplacement(t *testing.T) {
 	service, _, pins, grants := fixture()
 	ctx := context.Background()
-	if err := service.SetPIN(ctx, "customer-1", "", "1234"); err != nil || pins.hash != "hash-of-1234" {
+	if err := service.SetLegacyPIN(ctx, "customer-1", "", "1234"); err != nil || pins.hash != "hash-of-1234" {
 		t.Fatalf("initial SetPIN() error = %v hash=%q", err, pins.hash)
 	}
-	if err := service.SetPIN(ctx, "customer-1", "", "5678"); !errors.Is(err, ErrCurrentPINRequired) {
+	if err := service.SetLegacyPIN(ctx, "customer-1", "", "5678"); !errors.Is(err, ErrCurrentPINRequired) {
 		t.Fatalf("missing current PIN error = %v", err)
 	}
-	if err := service.SetPIN(ctx, "customer-1", "0000", "5678"); !errors.Is(err, ErrInvalidPIN) {
+	if err := service.SetLegacyPIN(ctx, "customer-1", "0000", "5678"); !errors.Is(err, ErrInvalidPIN) {
 		t.Fatalf("wrong current PIN error = %v", err)
 	}
-	if err := service.SetPIN(ctx, "customer-1", "1234", "5678"); err != nil || pins.hash != "hash-of-5678" || grants.revocations != 1 {
+	if err := service.SetLegacyPIN(ctx, "customer-1", "1234", "5678"); err != nil || pins.hash != "hash-of-5678" || grants.revocations != 1 {
 		t.Fatalf("replacement error=%v hash=%q revocations=%d", err, pins.hash, grants.revocations)
 	}
 }
@@ -618,7 +842,7 @@ func TestSetPINInitialAndReplacement(t *testing.T) {
 func TestPINMustBeFourASCIIDigits(t *testing.T) {
 	for _, pin := range []string{"123", "12345", "１２３４", "12 4", "abcd"} {
 		service, _, _, grants := fixture()
-		if err := service.SetPIN(context.Background(), "customer-1", "", pin); !errors.Is(err, ErrValidation) {
+		if err := service.SetLegacyPIN(context.Background(), "customer-1", "", pin); !errors.Is(err, ErrValidation) {
 			t.Fatalf("SetPIN(%q) error = %v", pin, err)
 		}
 		if _, err := service.CreateGrant(context.Background(), "customer-1", pin); !errors.Is(err, ErrValidation) || grants.puts != 0 {
@@ -671,7 +895,7 @@ func TestCreateGrantAndPINChangeAreSerialized(t *testing.T) {
 	mustReceive(t, pins.entered, "CreateGrant PIN lock")
 
 	changed := make(chan error, 1)
-	go func() { changed <- service.SetPIN(context.Background(), "customer-1", "1234", "5678") }()
+	go func() { changed <- service.SetLegacyPIN(context.Background(), "customer-1", "1234", "5678") }()
 	select {
 	case <-pins.entered:
 		t.Fatal("PIN change entered its critical section before old grant storage finished")
@@ -715,7 +939,7 @@ func TestPINChangeFailsClosedWhenRevocationFails(t *testing.T) {
 	pins.hash = "hash-of-1234"
 	grants.err = errors.New("redis unavailable")
 
-	if err := service.SetPIN(context.Background(), "customer-1", "1234", "5678"); err == nil || pins.hash != "hash-of-1234" {
+	if err := service.SetLegacyPIN(context.Background(), "customer-1", "1234", "5678"); err == nil || pins.hash != "hash-of-1234" {
 		t.Fatalf("error=%v hash=%q", err, pins.hash)
 	}
 }
@@ -724,7 +948,7 @@ func TestPINStorageErrorsDoNotExposePIN(t *testing.T) {
 	service, _, pins, _ := fixture()
 	pins.err = errors.New("PIN 1234 rejected by storage")
 
-	err := service.SetPIN(context.Background(), "customer-1", "", "1234")
+	err := service.SetLegacyPIN(context.Background(), "customer-1", "", "1234")
 	if err == nil || strings.Contains(err.Error(), "1234") {
 		t.Fatalf("error exposed a PIN: %v", err)
 	}

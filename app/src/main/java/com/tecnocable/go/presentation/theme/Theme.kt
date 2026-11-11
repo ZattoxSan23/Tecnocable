@@ -1,6 +1,12 @@
 package com.tecnocable.go.presentation.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -33,10 +39,22 @@ val TecnocableTypography = Typography(
 
 @Composable
 fun TecnocableTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = TecnocableColorScheme,
-        typography = TecnocableTypography,
-        shapes = TecnocableShapes,
-        content = content,
-    )
+    val isTv = LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val layout = ClientLayout(maxWidth, maxHeight, isTv)
+        val typography = if (layout.compact || layout.short) TecnocableTypography.copy(
+            displayLarge = TecnocableTypography.displayLarge.copy(fontSize = 36.sp, lineHeight = 44.sp),
+            headlineLarge = TecnocableTypography.headlineLarge.copy(fontSize = 32.sp, lineHeight = 40.sp),
+            headlineMedium = TecnocableTypography.headlineMedium.copy(fontSize = 28.sp, lineHeight = 36.sp),
+            titleLarge = TecnocableTypography.titleLarge.copy(fontSize = 24.sp, lineHeight = 32.sp),
+        ) else TecnocableTypography
+        CompositionLocalProvider(LocalClientLayout provides layout) {
+            MaterialTheme(
+                colorScheme = TecnocableColorScheme,
+                typography = typography,
+                shapes = TecnocableShapes,
+                content = content,
+            )
+        }
+    }
 }

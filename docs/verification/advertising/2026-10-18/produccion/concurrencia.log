@@ -1,0 +1,68 @@
+=== RUN   TestCommercialModesDeliverActualGoals
+=== RUN   TestCommercialModesDeliverActualGoals/four_companies_share_400_opportunities
+    engine_integration_test.go:148: SHARE: 100 confirmed, 100 distinct profiles, 0 pending
+    engine_integration_test.go:148: SHARE: 100 confirmed, 100 distinct profiles, 0 pending
+    engine_integration_test.go:148: SHARE: 100 confirmed, 100 distinct profiles, 0 pending
+    engine_integration_test.go:148: SHARE: 100 confirmed, 100 distinct profiles, 0 pending
+=== RUN   TestCommercialModesDeliverActualGoals/1000_impressions_from_500_repeating_profiles
+    engine_integration_test.go:148: IMPRESSIONS: 1000 confirmed, 500 distinct profiles, 0 pending
+=== RUN   TestCommercialModesDeliverActualGoals/400_unique_profiles_with_500_candidates
+    engine_integration_test.go:148: REACH: 400 confirmed, 400 distinct profiles, 0 pending
+--- PASS: TestCommercialModesDeliverActualGoals (25.68s)
+    --- PASS: TestCommercialModesDeliverActualGoals/four_companies_share_400_opportunities (5.48s)
+    --- PASS: TestCommercialModesDeliverActualGoals/1000_impressions_from_500_repeating_profiles (12.79s)
+    --- PASS: TestCommercialModesDeliverActualGoals/400_unique_profiles_with_500_candidates (7.41s)
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/not_enough_playback
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/paused
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/buffering
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/background
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/closed_session
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/stale_heartbeat
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/heartbeat_at_expiry_boundary
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/missing_playback_lease
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/expired_playback_lease
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/playback_lease_at_expiry_boundary
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/entry_grace
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/global_pause
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/unpublished_material
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/archived_material
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/incompatible_target
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/age_restriction
+=== RUN   TestPlaybackEligibilityPreventsUnwantedAds/outside_sold_schedule
+--- PASS: TestPlaybackEligibilityPreventsUnwantedAds (3.83s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/not_enough_playback (0.24s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/paused (0.23s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/buffering (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/background (0.21s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/closed_session (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/stale_heartbeat (0.25s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/heartbeat_at_expiry_boundary (0.23s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/missing_playback_lease (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/expired_playback_lease (0.21s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/playback_lease_at_expiry_boundary (0.23s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/entry_grace (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/global_pause (0.21s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/unpublished_material (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/archived_material (0.23s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/incompatible_target (0.22s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/age_restriction (0.23s)
+    --- PASS: TestPlaybackEligibilityPreventsUnwantedAds/outside_sold_schedule (0.23s)
+=== RUN   TestExtendSaleKeepsStartedHours
+=== RUN   TestExtendSaleKeepsStartedHours/during_original_hour
+=== RUN   TestExtendSaleKeepsStartedHours/last_seconds_of_original_hour
+=== RUN   TestExtendSaleKeepsStartedHours/original_hour_already_ended
+=== RUN   TestExtendSaleKeepsStartedHours/legacy_unrestricted_calendar_after_original_hour_ended
+--- PASS: TestExtendSaleKeepsStartedHours (0.76s)
+    --- PASS: TestExtendSaleKeepsStartedHours/during_original_hour (0.19s)
+    --- PASS: TestExtendSaleKeepsStartedHours/last_seconds_of_original_hour (0.19s)
+    --- PASS: TestExtendSaleKeepsStartedHours/original_hour_already_ended (0.19s)
+    --- PASS: TestExtendSaleKeepsStartedHours/legacy_unrestricted_calendar_after_original_hour_ended (0.19s)
+=== RUN   TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict
+=== RUN   TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict/new_hour_blocked=false
+=== RUN   TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict/new_hour_blocked=true
+--- PASS: TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict (0.47s)
+    --- PASS: TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict/new_hour_blocked=false (0.24s)
+    --- PASS: TestExtendActiveSaleCountsOwnSlotsAndRollsBackRealConflict/new_hour_blocked=true (0.23s)
+PASS
+ok  	tecnocable-go/backend/internal/advertising/delivery	31.772s

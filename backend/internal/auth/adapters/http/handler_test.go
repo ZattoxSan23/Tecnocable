@@ -31,7 +31,7 @@ func TestLoginReturnsPlatformNeutralSession(t *testing.T) {
 			CustomerRef: "customer-123", DisplayName: "Cliente", Status: domain.CustomerActive,
 			Plan: domain.PlanSnapshot{Code: "familiar", Name: "Familiar", MaxConcurrentStreams: 2},
 		},
-		Profiles: []domain.Profile{{ID: "profile-123", Name: "Principal", Type: domain.ProfileAdult, Principal: true}},
+		Profiles: []domain.Profile{{ID: "profile-123", Name: "Principal", Type: domain.ProfileAdult, Principal: true, HasProfilePIN: true}},
 	}}
 	handler := NewHandler(useCase, func() time.Time { return time.Now() })
 	request := httptest.NewRequest(http.MethodPost, "/v1/auth/login", strings.NewReader(`{"dni":"12345678","password":"123456"}`))
@@ -48,6 +48,9 @@ func TestLoginReturnsPlatformNeutralSession(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, `"access_token":"access"`) || strings.Contains(body, "password") {
 		t.Fatalf("unexpected response body: %s", body)
+	}
+	if !strings.Contains(body, `"has_profile_pin":true`) || strings.Contains(body, "pin_hash") {
+		t.Fatalf("profile PIN flag missing or hash leaked: %s", body)
 	}
 }
 

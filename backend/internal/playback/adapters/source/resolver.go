@@ -81,9 +81,12 @@ func NewFixedURLResolver(database *pgxpool.Pool, cipher Cipher, policies ...URLP
 
 func (resolver FixedURLResolver) Resolve(ctx context.Context, sourceID string) (domain.ResolvedURL, error) {
 	var encrypted []byte
-	var protocol string
-	if err := resolver.database.QueryRow(ctx, `SELECT source_url_encrypted, source_type FROM playback_sources WHERE id = $1 AND active = TRUE AND validation_status = 'VALID'`, sourceID).Scan(&encrypted, &protocol); err != nil {
+	var protocol, preparedKey string
+	if err := resolver.database.QueryRow(ctx, `SELECT source_url_encrypted, COALESCE(playback_format,source_type), COALESCE(prepared_object_key,'') FROM playback_sources WHERE id = $1 AND active = TRUE AND validation_status = 'VALID'`, sourceID).Scan(&encrypted, &protocol, &preparedKey); err != nil {
 		return domain.ResolvedURL{}, fmt.Errorf("load playback source: %w", err)
+	}
+	if preparedKey != "" {
+		return domain.ResolvedURL{PreparedKey: preparedKey, Protocol: protocol}, nil
 	}
 	playbackURL, err := resolver.cipher.Decrypt(encrypted)
 	if err != nil {

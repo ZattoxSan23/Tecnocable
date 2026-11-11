@@ -1,0 +1,162 @@
+TAP version 13
+# Subtest: Publicidad: navegador y contratos contra servicios aislados
+    # Subtest: reglas mínimas, cambios simultáneos y rechazo sin permiso
+    ok 1 - reglas mínimas, cambios simultáneos y rechazo sin permiso
+      ---
+      duration_ms: 187.531105
+      type: 'test'
+      ...
+    # Subtest: reservas reintentadas, cuatro empresas y exclusividad
+    ok 2 - reservas reintentadas, cuatro empresas y exclusividad
+      ---
+      duration_ms: 167.411425
+      type: 'test'
+      ...
+    # Subtest: calendario usa la versión publicada y devuelve las horas en conflicto
+    ok 3 - calendario usa la versión publicada y devuelve las horas en conflicto
+      ---
+      duration_ms: 53.078611
+      type: 'test'
+      ...
+    # Subtest: apariciones y perfiles: 59:59 no entrega, una hora permite y la meta cierra una vez
+    ok 4 - apariciones y perfiles: 59:59 no entrega, una hora permite y la meta cierra una vez
+      ---
+      duration_ms: 4689.256313
+      type: 'test'
+      ...
+    # Subtest: resultados agrupan perfiles repetidos entre horas y ventas de una empresa
+    ok 5 - resultados agrupan perfiles repetidos entre horas y ventas de una empresa
+      ---
+      duration_ms: 419.176381
+      type: 'test'
+      ...
+    1..5
+ok 1 - Publicidad: navegador y contratos contra servicios aislados
+  ---
+  duration_ms: 6346.241273
+  type: 'test'
+  ...
+# Subtest: editar y eliminar una imagen sin ventas desde el asistente
+ok 2 - editar y eliminar una imagen sin ventas desde el asistente
+  ---
+  duration_ms: 1483.008866
+  type: 'test'
+  ...
+# Subtest: una venta vinculada protege la imagen frente a eliminación definitiva
+ok 3 - una venta vinculada protege la imagen frente a eliminación definitiva
+  ---
+  duration_ms: 499.418176
+  type: 'test'
+  ...
+# Subtest: GIF conserva movimiento, MIME y confirmación visible desde la web
+ok 4 - GIF conserva movimiento, MIME y confirmación visible desde la web
+  ---
+  duration_ms: 1287.250361
+  type: 'test'
+  ...
+# Subtest: subir imagen no pide ubicación, destino ni calendario
+ok 5 - subir imagen no pide ubicación, destino ni calendario
+  ---
+  duration_ms: 607.245173
+  type: 'test'
+  ...
+# Subtest: el asistente configura ubicación y destino sin alterar una imagen ya publicada
+ok 6 - el asistente configura ubicación y destino sin alterar una imagen ya publicada
+  ---
+  duration_ms: 1282.450006
+  type: 'test'
+  ...
+# Subtest: Operador: crea y retoma publicidad desde la web
+    # Subtest: pasos comprensibles, navegación conserva el borrador y meta explícita
+    ok 1 - pasos comprensibles, navegación conserva el borrador y meta explícita
+      ---
+      duration_ms: 1006.568546
+      type: 'test'
+      ...
+    # Subtest: doble clic y respuesta perdida conservan una sola venta
+    ok 2 - doble clic y respuesta perdida conservan una sola venta
+      ---
+      duration_ms: 349.795289
+      type: 'test'
+      ...
+    # Subtest: la búsqueda encuentra el borrador y permite retomarlo después de recargar
+    ok 3 - la búsqueda encuentra el borrador y permite retomarlo después de recargar
+      ---
+      duration_ms: 573.64165
+      type: 'test'
+      ...
+    # Subtest: una venta guardada sin entregas cambia modalidad y fechas desde el asistente
+    ok 4 - una venta guardada sin entregas cambia modalidad y fechas desde el asistente
+      ---
+      duration_ms: 159.302891
+      type: 'test'
+      ...
+    # Subtest: la revisión final activa la venta guardada
+    ok 5 - la revisión final activa la venta guardada
+      ---
+      duration_ms: 415.057859
+      type: 'test'
+      ...
+    # Subtest: exclusividad de cuatro y seis partes se reserva y revisa antes de activar
+    ok 6 - exclusividad de cuatro y seis partes se reserva y revisa antes de activar
+      ---
+      duration_ms: 1251.922071
+      type: 'test'
+      ...
+    # Subtest: rechazo definitivo de reserva pendiente permite corregir horario y volver a reservar
+    ok 7 - rechazo definitivo de reserva pendiente permite corregir horario y volver a reservar
+      ---
+      duration_ms: 1317.13954
+      type: 'test'
+      ...
+    # Subtest: una reserva pendiente del calendario se recupera al volver a la sección
+    ok 8 - una reserva pendiente del calendario se recupera al volver a la sección
+      ---
+      duration_ms: 1187.557701
+      type: 'test'
+      ...
+    # Subtest: resultados y CSV comparten el corte; un fallo de red conserva la última respuesta
+    ok 9 - resultados y CSV comparten el corte; un fallo de red conserva la última respuesta
+      ---
+      duration_ms: 857.410143
+      type: 'test'
+      ...
+    # Subtest: pantalla estrecha, ampliación y teclado mantienen controles utilizables
+    ok 10 - pantalla estrecha, ampliación y teclado mantienen controles utilizables
+      ---
+      duration_ms: 207.930497
+      type: 'test'
+      ...
+    # Subtest: simulación sin efectos reales y resolución explícita de cambios simultáneos
+    ok 11 - simulación sin efectos reales y resolución explícita de cambios simultáneos
+      ---
+      duration_ms: 659.60534
+      type: 'test'
+      ...
+    # Subtest: una sesión vencida durante creación explica el acceso y permite retomar el borrador
+    ok 12 - una sesión vencida durante creación explica el acceso y permite retomar el borrador
+      ---
+      duration_ms: 1005.927287
+      type: 'test'
+      ...
+    # Subtest: una venta con reservas ofrece iniciar otra sin alterar el contrato original
+    ok 13 - una venta con reservas ofrece iniciar otra sin alterar el contrato original
+      ---
+      duration_ms: 536.45027
+      type: 'test'
+      ...
+    1..13
+ok 7 - Operador: crea y retoma publicidad desde la web
+  ---
+  duration_ms: 10157.765602
+  type: 'test'
+  ...
+1..7
+# tests 25
+# suites 0
+# pass 25
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 22043.688712

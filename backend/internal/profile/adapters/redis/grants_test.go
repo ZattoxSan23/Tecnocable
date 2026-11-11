@@ -135,6 +135,40 @@ func TestGrantStoreHashesOpaqueTokensAndScopesByCustomer(t *testing.T) {
 	}
 }
 
+func TestChangingAdultPINRevokesOnlyThatProfilesGrants(t *testing.T) {
+	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+	store := NewGrantStore(newMemoryClient(func() time.Time { return now }), func() time.Time { return now })
+	ctx := context.Background()
+	for _, profile := range []string{"adult-a", "adult-b"} {
+		if err := store.PutForProfile(ctx, "customer", profile, profile+"-token", now.Add(15*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RevokeProfile(ctx, "customer", "adult-a"); err != nil {
+		t.Fatal(err)
+	}
+	if valid, _ := store.ValidForProfile(ctx, "customer", "adult-a", "adult-a-token"); valid {
+		t.Fatal("old A grant survived")
+	}
+	if valid, _ := store.ValidForProfile(ctx, "customer", "adult-b", "adult-b-token"); !valid {
+		t.Fatal("B grant was revoked")
+	}
+}
+
+func TestGrantStoreBindsGrantToProfile(t *testing.T) {
+	now := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	store := NewGrantStore(newMemoryClient(func() time.Time { return now }), func() time.Time { return now })
+	if err := store.PutForProfile(context.Background(), "customer-a", "profile-a", "opaque-token", now.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if valid, err := store.ValidForProfile(context.Background(), "customer-a", "profile-a", "opaque-token"); err != nil || !valid {
+		t.Fatalf("owner valid=%v err=%v", valid, err)
+	}
+	if valid, err := store.ValidForProfile(context.Background(), "customer-a", "profile-b", "opaque-token"); err != nil || valid {
+		t.Fatalf("other profile valid=%v err=%v", valid, err)
+	}
+}
+
 func TestGrantStoreRejectsExpiredAndFailsClosed(t *testing.T) {
 	now := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 	client := newMemoryClient(func() time.Time { return now })
@@ -174,6 +208,27 @@ func TestGrantStoreRevokeRemovesAccountKeys(t *testing.T) {
 		valid, err := store.Valid(context.Background(), "c", token)
 		if err != nil || valid {
 			t.Fatalf("revoked Valid(%q) = %v, %v", token, valid, err)
+		}
+	}
+}
+
+func TestGrantStoreRevokeCustomerRemovesProfileBoundGrants(t *testing.T) {
+	now := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	client := newMemoryClient(func() time.Time { return now })
+	store := NewGrantStore(client, func() time.Time { return now })
+	if err := store.PutForProfile(context.Background(), "customer-a", "profile-a", "token-a", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutForProfile(context.Background(), "customer-a", "profile-b", "token-b", now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RevokeCustomer(context.Background(), "customer-a"); err != nil {
+		t.Fatal(err)
+	}
+	for profileID, token := range map[string]string{"profile-a": "token-a", "profile-b": "token-b"} {
+		valid, err := store.ValidForProfile(context.Background(), "customer-a", profileID, token)
+		if err != nil || valid {
+			t.Fatalf("revoked ValidForProfile(%q) = %v, %v", profileID, valid, err)
 		}
 	}
 }

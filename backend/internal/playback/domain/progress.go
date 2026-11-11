@@ -16,6 +16,6 @@ type ProgressRepository interface {
 
 type ProgressService interface {
 	GetProgress(ctx context.Context, customerRef, profileID string, contentType ContentType, contentID string) (Progress, error)
-	SaveProgress(ctx context.Context, customerRef, profileID string, contentType ContentType, contentID string, positionSec, durationSec int64) error
+	SaveProgress(ctx context.Context, customerRef, profileID string, contentType ContentType, contentID string, positionSec, durationSec int64, parentalGrant ...string) error
 	ListProgress(ctx context.Context, customerRef, profileID string) ([]Progress, error)
 }

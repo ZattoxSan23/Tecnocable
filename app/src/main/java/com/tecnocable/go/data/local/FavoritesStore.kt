@@ -5,5 +5,5 @@ import kotlinx.coroutines.flow.Flow
 interface FavoritesStore {
     fun observeFavoriteIds(profileId: String): Flow<Set<String>>
 
-    suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean)
+    suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean)
 }

@@ -24,7 +24,7 @@ class RemoteChannelRepository @Inject constructor(private val remote: TvRemoteDa
         is AppResult.Failure -> channels
         is AppResult.Success -> channels.value.firstOrNull { it.id == channelId }?.let { AppResult.Success(it) } ?: AppResult.Failure(AppError.ContentUnavailable)
     }
-    private fun ChannelDto.toDomain(favorite: Boolean) = Channel(id, name, logoUrl.orEmpty(), category.id, favorite, adult, ageRating, null, null, artworkUrl ?: logoUrl, featured)
+    private fun ChannelDto.toDomain(favorite: Boolean) = Channel(id, name, logoUrl.orEmpty(), category.id, favorite, adult, ageRating, null, null, artworkUrl ?: logoUrl, featured, isLocked, requiresAdultPin)
     private suspend fun <T> result(block: suspend () -> T): AppResult<T> = try { AppResult.Success(block()) }
     catch (error: CancellationException) { throw error }
     catch (_: IOException) { AppResult.Failure(AppError.NetworkUnavailable) }

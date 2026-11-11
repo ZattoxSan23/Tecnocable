@@ -38,6 +38,13 @@ class InMemoryParentalGrantStore @Inject constructor() {
     }
 
     @Synchronized
+    fun currentTokenForPlayback(profileId: String): String? {
+        val current = grant ?: return null
+        if (current.profileId != null && current.profileId != profileId) return null
+        return currentTokenForPlayback()
+    }
+
+    @Synchronized
     fun clear() {
         grant = null
     }

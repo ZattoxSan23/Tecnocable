@@ -15,6 +15,9 @@ const (
 )
 
 type MediaProcessingJob struct {
+	InputFormat        string           `json:"input_format,omitempty"`
+	PlaybackFormat     string           `json:"playback_format,omitempty"`
+	PreparationStatus  string           `json:"preparation_status,omitempty"`
 	ID                 string           `json:"id"`
 	Kind               ProcessingKind   `json:"kind"`
 	EntityType         string           `json:"entity_type"`

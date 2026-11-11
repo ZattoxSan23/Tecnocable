@@ -1,8 +1,10 @@
 package s3store
 
 import (
+	"context"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 
 	"github.com/minio/minio-go/v7"
@@ -11,14 +13,24 @@ import (
 type AssetHandler struct {
 	client *minio.Client
 	bucket string
+	lookup RestrictedAssetLookup
 }
 
-func NewAssetHandler(client *minio.Client, bucket string) AssetHandler {
-	return AssetHandler{client: client, bucket: bucket}
+type RestrictedAssetLookup interface {
+	IsRestrictedAsset(context.Context, string) (bool, error)
+}
+
+func NewAssetHandler(client *minio.Client, bucket string, lookup RestrictedAssetLookup) AssetHandler {
+	return AssetHandler{client: client, bucket: bucket, lookup: lookup}
 }
 func (handler AssetHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	key := strings.TrimPrefix(r.PathValue("key"), "/")
-	if key == "" {
+	key := strings.TrimLeft(r.PathValue("key"), "/")
+	if key == "" || path.Clean(key) != key || strings.HasPrefix(key, "vod/") || handler.lookup == nil {
+		http.NotFound(w, r)
+		return
+	}
+	restricted, err := handler.lookup.IsRestrictedAsset(r.Context(), key)
+	if err != nil || restricted {
 		http.NotFound(w, r)
 		return
 	}

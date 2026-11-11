@@ -39,7 +39,7 @@ func NewProfileTemplate(id, slug, name string, kind ProfileType, maturity Maturi
 }
 
 func IsValidProfileType(kind ProfileType) bool {
-	return kind == ProfileAdult || kind == ProfileKids
+	return kind == ProfileAdult || kind == ProfileTeen || kind == ProfileKids
 }
 
 func IsValidAvatarKey(avatar string) bool {
@@ -61,5 +61,5 @@ func validProfileTemplate(slug, name string, kind ProfileType, maturity Maturity
 	if _, err := ParseMaturityLevel(int(maturity)); err != nil {
 		return false
 	}
-	return kind != ProfileKids || maturity < Maturity18
+	return kind == ProfileAdult || maturity < Maturity18
 }

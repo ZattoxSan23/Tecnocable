@@ -37,9 +37,12 @@ func (a *accessDependencies) GetOwned(_ context.Context, customer, id string) (a
 func (a *accessDependencies) GetSettings(context.Context, string) (profiledomain.ParentalSettings, error) {
 	return profiledomain.ParentalSettings{PINConfigured: true, AdultContentEnabled: a.enabled}, a.err
 }
-func (a *accessDependencies) Valid(_ context.Context, customer, token string) (bool, error) {
+func (a *accessDependencies) AdultPINConfigured(context.Context, string, string) (bool, error) {
+	return true, a.err
+}
+func (a *accessDependencies) ValidAdultGrant(_ context.Context, customer, profileID, token string) (bool, error) {
 	a.calls++
-	return customer == "customer-1" && token == "opaque-secret", a.err
+	return customer == "customer-1" && profileID == "00000000-0000-4000-8000-000000000001" && token == "opaque-secret", a.err
 }
 
 // This boundary double records the mandatory query passed by the real handlers

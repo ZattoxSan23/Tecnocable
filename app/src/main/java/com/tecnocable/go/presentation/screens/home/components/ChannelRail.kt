@@ -22,6 +22,8 @@ import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.home.HomeContentItem
 import com.tecnocable.go.presentation.screens.home.HomeContentSection
+import com.tecnocable.go.presentation.screens.home.LivePreview
+import com.tecnocable.go.presentation.screens.home.LivePreviewIssue
 import com.tecnocable.go.presentation.theme.TecnocableColors
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 
@@ -36,6 +38,10 @@ fun ChannelRail(
     focusRequesters: MutableList<FocusRequester>,
     progress: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier,
+    livePreview: LivePreview? = null,
+    livePreviewIssue: LivePreviewIssue? = null,
+    onLiveFocusChanged: (HomeContentItem.Live, Boolean) -> Unit = { _, _ -> },
+    onLivePreviewError: () -> Unit = {},
 ) {
     CenteredChannelRail(
         section = section,
@@ -47,6 +53,10 @@ fun ChannelRail(
         focusRequesters = focusRequesters,
         progress = progress,
         modifier = modifier,
+        livePreview = livePreview,
+        livePreviewIssue = livePreviewIssue,
+        onLiveFocusChanged = onLiveFocusChanged,
+        onLivePreviewError = onLivePreviewError,
     )
 }
 

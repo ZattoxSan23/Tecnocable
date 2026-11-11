@@ -134,7 +134,7 @@ func (service DeviceAuthorizationService) Exchange(ctx context.Context, deviceCo
 	if err != nil {
 		return Session{}, err
 	}
-	principal, err := service.profiles.EnsurePrincipal(ctx, customer)
+	profiles, err := service.profiles.ListOwned(ctx, customer.CustomerRef)
 	if err != nil {
 		return Session{}, err
 	}
@@ -143,8 +143,8 @@ func (service DeviceAuthorizationService) Exchange(ctx context.Context, deviceCo
 		return Session{}, err
 	}
 	return Session{
-		AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, ExpiresAt: tokens.ExpiresAt,
-		Customer: customer, Profiles: []domain.Profile{principal},
+		AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken, SessionID: tokens.SessionID, ExpiresAt: tokens.ExpiresAt,
+		Customer: customer, Profiles: profiles,
 	}, nil
 }
 

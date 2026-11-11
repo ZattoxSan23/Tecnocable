@@ -3,6 +3,10 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
 
+  migrate:
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-tecnocable}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-tecnocable_go}?sslmode=disable
+
   minio:
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
@@ -14,6 +18,9 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
 
   api:
+    # The API is reached through Nginx. A fixed host port would prevent
+    # docker compose --scale api=2 from starting a second replica.
+    ports: !override []
     environment:
       APP_ENV: production
       DATABASE_URL: postgres://${POSTGRES_USER:-tecnocable}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-tecnocable_go}?sslmode=disable
@@ -39,5 +46,6 @@ services:
     environment:
       TECNOCABLE_GO_HOST: ${TECNOCABLE_GO_HOST:?TECNOCABLE_GO_HOST is required}
     volumes: !override
+      - ./nginx/nginx-global.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/nginx.production.conf:/etc/nginx/templates/default.conf.template:ro
       - ./tls:/etc/nginx/tls:ro

@@ -14,6 +14,16 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PlayerMediaItemTest {
     @Test
+    fun privateOpaqueUrlsUseCanonicalMimeType() {
+        for ((type, mime) in listOf(StreamType.PROGRESSIVE to MimeTypes.VIDEO_MP4, StreamType.HLS to MimeTypes.APPLICATION_M3U8, StreamType.DASH to MimeTypes.APPLICATION_MPD)) {
+            val url = "https://api.example/v1/vod/file?ticket=opaque"
+            val item = PlaybackInfo(url, null, type).toMediaItem().localConfiguration!!
+            assertEquals(url, item.uri.toString())
+            assertEquals(mime, item.mimeType)
+        }
+    }
+
+    @Test
     fun addsExternalSubtitleTracksToThePlaybackMediaItem() {
         val playback = PlaybackInfo(
             playbackUrl = "https://video.example/movie.m3u8",

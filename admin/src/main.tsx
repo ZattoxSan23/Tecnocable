@@ -15,6 +15,8 @@ import { AdvertisingWorkspace } from "./components/CommercialAds";
 import { AdBannerCropEditor } from "./components/AdBannerCropEditor";
 import type { BannerOutput } from "./components/AdBannerCropEditor";
 import { BANNER_WIDTH, bannerHeightFraction, loadExistingBanner } from "./bannerCrop";
+import { inspectGifBytes, validateGifBanner, type GifBannerInfo } from "./bannerGif";
+import { ActionFeedbackViewport, actionRequestLabels, useActionMessage, publishFeedback } from "./feedback/ActionFeedback";
 import type { PreviewSource } from "./components/Dialogs";
 import { formatMarkerClock } from "./components/markerTimeline";
 import { commitBannerReplacement, campaignScheduleStatus, campaignTiming, campaignDurationError, normalizeActiveDays, type DeliveryPolicy } from "./advertising";
@@ -28,9 +30,10 @@ import {RatingPolicyEditor} from "./components/RatingPolicyEditor";
 import {RatingReviewBatch} from "./components/RatingReviewBatch";
 import {RatingReview, type RatingCandidate} from "./components/RatingReview";
 import {TrailerEditor, parseTrailerLink, parsePreviewClip, type TrailerCandidate} from "./components/TrailerEditor";
-import {expireAdminSession} from "./operationsApi";
+import {adminFetch, expireAdminSession, loadAdminSession, logoutAdminSession, tokenExpiresAt} from "./operationsApi";
+import {orderEpisodes, orderSeasons} from "./contentOrder";
+import {playbackReadiness} from "./playbackReadiness";
 
-const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/v1";
 type MetadataMovie = {
   rating_warning?: string;
   trailer_candidates?: TrailerCandidate[];
@@ -63,20 +66,31 @@ async function request<T>(
   session?: Session,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, {
-    ...init,
-    headers: {
-      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-      ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
-      ...init?.headers,
-    },
-  });
-  if (!response.ok) {
-    if (response.status === 401 && session) expireAdminSession(session.token);
-    const body = await response.json().catch(() => null);
-    throw new AdminApiError(body?.error?.message ?? "No se pudo completar la acción", body?.error?.code ?? "");
+  const method = (init?.method ?? "GET").toUpperCase();
+  const feedbackScope = `request:${path}`;
+  const tracked = !!session && method !== "GET";
+  const labels = actionRequestLabels(path, method);
+  if (tracked) publishFeedback({ scope: feedbackScope, state: "pending", title: labels.pending });
+  let response: Response;
+  try { response = await adminFetch(path, session, init); } catch (cause) {
+    if (tracked) publishFeedback({ scope: feedbackScope, state: "error", title: `No se pudo contactar al servidor. ${cause instanceof Error ? cause.message : "Revisa la conexión."}` });
+    throw cause;
   }
-  return response.status === 204 ? (undefined as T) : response.json();
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const error = new AdminApiError(body?.error?.message ?? "No se pudo completar la acción", body?.error?.code ?? "");
+    if (tracked) publishFeedback({ scope: feedbackScope, state: "error", title: `No se completó la acción: ${error.message}` });
+    throw error;
+  }
+  let result: T;
+  try { result = response.status === 204 ? (undefined as T) : await response.json() as T; }
+  catch {
+    const error = new AdminApiError("El servidor devolvió una respuesta incompleta.", "INVALID_RESPONSE");
+    if (tracked) publishFeedback({ scope: feedbackScope, state: "error", title: error.message });
+    throw error;
+  }
+  if (tracked) publishFeedback({ scope: feedbackScope, state: "success", title: labels.success });
+  return result;
 }
 function emulatorSourceUrl(value: string) {
   return value
@@ -85,33 +99,50 @@ function emulatorSourceUrl(value: string) {
 }
 
 function App() {
-  const [session, setSession] = useState<Session | null>(() => {
-    const raw = localStorage.getItem("tcgo-admin");
-    return raw ? JSON.parse(raw) : null;
-  });
+  const [session, setSession] = useState<Session | null>(loadAdminSession);
   const [page, setPageState] = useState("dashboard");
   const [exitReason, setExitReason] = useState<"expired" | null>(null);
   const setPage=(next:string)=>{if(next!==page&&page==="ads"&&!window.dispatchEvent(new Event("tcgo-ad-before-leave",{cancelable:true})))return;setPageState(next)};
   const [jump,setJump]=useState<{kind:string;id:string;nonce:number}|null>(null);
   const logout = () => {
-    localStorage.removeItem("tcgo-admin");
+    void logoutAdminSession();
+    sessionStorage.removeItem("tcgo-admin");
     setExitReason(null);
     setSession(null);
   };
   useEffect(() => {
     const expired = () => {
+      void logoutAdminSession();
       setExitReason("expired");
       setSession(null);
     };
     window.addEventListener("tcgo-admin-expired", expired);
-    return () => window.removeEventListener("tcgo-admin-expired", expired);
+    return () => {
+      window.removeEventListener("tcgo-admin-expired", expired);
+    };
   }, []);
+  useEffect(() => {
+    if (!session) return;
+    const expiresAt = tokenExpiresAt(session.token);
+    const checkExpiry = () => {
+      if (!expiresAt || Date.now() >= expiresAt) expireAdminSession(session.token);
+    };
+    checkExpiry();
+    const timer = window.setTimeout(checkExpiry, Math.max(0, (expiresAt ?? 0) - Date.now()));
+    document.addEventListener("visibilitychange", checkExpiry);
+    window.addEventListener("focus", checkExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkExpiry);
+      window.removeEventListener("focus", checkExpiry);
+    };
+  }, [session]);
   if (!session)
     return (
       <Login
         reason={exitReason}
         onSession={(next) => {
-          localStorage.setItem("tcgo-admin", JSON.stringify(next));
+          sessionStorage.setItem("tcgo-admin", JSON.stringify(next));
           setExitReason(null);
           setSession(next);
         }}
@@ -119,6 +150,7 @@ function App() {
     );
   return (
     <>
+      <ActionFeedbackViewport />
       <a className="skip-link" href="#main-content">
         Ir al contenido principal
       </a>
@@ -139,7 +171,7 @@ function App() {
             Cerrar sesión
           </button>
         </aside>
-        <main id="main-content">
+        <main id="main-content" className={page === "ads" ? "ads-active" : undefined}>
           <header>
             <div>
               <p className="eyebrow">OPERACIONES DE CONTENIDO</p>
@@ -150,7 +182,7 @@ function App() {
               <span>{session.role}</span>
             </div>
           </header>
-          {session.role!=="SUPPORT"&&<div className="global-content-search"><ContentPicker session={session} kind="content" label="Contenido en el catálogo" value="" onChange={(id,item)=>{if(item?.kind){setJump({kind:item.kind,id,nonce:Date.now()});setPage(item.kind)}}}/></div>}
+          {session.role!=="SUPPORT"&&page!=="ads"&&<div className="global-content-search"><ContentPicker session={session} kind="content" label="Contenido en el catálogo" value="" onChange={(id,item)=>{if(item?.kind){setJump({kind:item.kind,id,nonce:Date.now()});setPage(item.kind)}}}/></div>}
           {page === "dashboard" ? (
             <Dashboard
               session={session}
@@ -700,10 +732,9 @@ async function streamIntroDetectionProgress(
   signal: AbortSignal,
   onProgress: (progress: IntroDetectionProgress) => void,
 ) {
-  const response = await fetch(`${apiBase}/admin/seasons/${seasonId}/intro-detection/events`, {
+  const response = await adminFetch(`/admin/seasons/${seasonId}/intro-detection/events`, session, {
     headers: {
       Accept: "text/event-stream",
-      Authorization: `Bearer ${session.token}`,
     },
     signal,
   });
@@ -742,8 +773,8 @@ async function streamMarkerAnalysisProgress(
   signal: AbortSignal,
   onProgress: (progress: MarkerAnalysisProgress) => void,
 ) {
-  const response = await fetch(`${apiBase}/admin/${entityType}/${entityId}/marker-analysis/events`, {
-    headers: { Accept: "text/event-stream", Authorization: `Bearer ${session.token}` },
+  const response = await adminFetch(`/admin/${entityType}/${entityId}/marker-analysis/events`, session, {
+    headers: { Accept: "text/event-stream" },
     signal,
   });
   if (!response.ok || !response.body) throw new Error("No se pudo abrir la actualización V5 en tiempo real");
@@ -867,6 +898,10 @@ function ProcessingStatus({
   };
   return (
     <div className="processing-status" aria-label="Preparación para TV en tiempo real">
+      <div className="processing-heading"><strong>Reproducción en TV</strong><span>Android TV · LG · Samsung</span></div>
+      <ul className="playback-readiness" aria-label="Estado del video y sus imágenes">
+        {playbackReadiness(jobs, sourceStatus).map(item => <li key={item.key} data-state={loadError ? "unknown" : item.status}><span>{item.label}</span><strong>{loadError ? "Sin actualizar" : item.text}</strong></li>)}
+      </ul>
       {jobs.some(job => job.job_type === "VOD_PREPARE" && job.preparation_status !== "READY") && sourceStatus === "VALID" && <p>La fuente vigente sigue disponible. El reemplazo se prepara por separado y se aplicará cuando esté listo.</p>}
       <div className={`processing-connection${loadError ? " processing-connection-error" : ""}`}>
         {loadError ? `No se pudo actualizar: ${loadError}` : watching ? "● Preparación activa · sincronizado" : lastUpdated ? `✓ Estado actualizado ${lastUpdated.toLocaleTimeString()}` : "Consultando preparación..."}
@@ -1310,7 +1345,7 @@ function Movies({
   const search=useAdminSearch<AdminMovie>("movies",session,filters,"movies");
   const items=search.data.items;
   const
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("movies"),
     [editing, setEditing] = useState<AdminMovie | null>(null),
     [preview, setPreview] = useState<{
       item: AdminMovie;
@@ -1425,9 +1460,6 @@ function Movies({
       <div className="list-summary">
         <strong>{search.data.total_matching}</strong> películas registradas
       </div>
-      <p className="feedback" aria-live="polite">
-        {message}
-      </p>
       {items.length === 0 && !message && !search.loading && !search.error ? (
         <EmptyState
           title={search.q?"Sin películas para esta búsqueda":"Aún no hay películas"}
@@ -1789,7 +1821,7 @@ function Categories({ session }: { session: Session }) {
     [adult, setAdult] = useState(false),
     [order, setOrder] = useState(0),
     [creating, setCreating] = useState(false),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("categories"),
     [editing, setEditing] = useState<Category | null>(null),
     [deleting, setDeleting] = useState<Category | null>(null),
     [hardDeleting, setHardDeleting] = useState<Category | null>(null);
@@ -1897,9 +1929,6 @@ function Categories({ session }: { session: Session }) {
           Cancelar
         </button>
       </article>}
-      <p className="feedback" aria-live="polite">
-        {message}
-      </p>
       {items.length === 0 && (
         <EmptyState
           title="Aún no hay categorías"
@@ -2064,7 +2093,7 @@ function Channels({ session,openId }: { session: Session;openId?:string }) {
     [logo, setLogo] = useState(""),
     [thumbnailInterval, setThumbnailInterval] = useState(30),
     [creating, setCreating] = useState(false),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("channels"),
     [editing, setEditing] = useState<AdminChannel | null>(null),
     [preview, setPreview] = useState<{
       item: AdminChannel;
@@ -2236,9 +2265,6 @@ function Channels({ session,openId }: { session: Session;openId?:string }) {
           Cancelar
         </button>
       </article>}
-      <p className="feedback" aria-live="polite">
-        {message}
-      </p>
       {items.length === 0 && (
         <EmptyState
           title="Aún no hay canales"
@@ -2639,7 +2665,7 @@ function SeriesAdmin({ session,openId }: { session: Session;openId?:string }) {
     [episodeSaving, setEpisodeSaving] = useState(false),
     [savedValidationPending, setSavedValidationPending] = useState<AdminEpisode[]>([]),
     [retryingSavedId, setRetryingSavedId] = useState(""),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("series"),
     [editingSeries, setEditingSeries] = useState<AdminSeries | null>(null),
     [editingSeason, setEditingSeason] = useState<AdminSeason | null>(null),
     [editingEpisode, setEditingEpisode] = useState<AdminEpisode | null>(null),
@@ -2699,8 +2725,8 @@ function SeriesAdmin({ session,openId }: { session: Session;openId?:string }) {
   const readOnly = session.role !== "SUPER_ADMIN" && !!series.find((item) => item.id === seriesId)?.adult;
   const loadSeasons = async (id:string) => {if(id===selection.current.seriesId)seasonsSearch.reload();};
   const loadEpisodes = async (id:string) => {if(id===selection.current.seasonId)episodesSearch.reload();};
-  useEffect(()=>{if(seasonsSearch.loading)return;const page=seasonsSearch.data.items;setSeasons(previous=>{const selected=previous.find(v=>v.id===selection.current.seasonId);return selected&&!page.some(v=>v.id===selected.id)?[selected,...page]:page});if(!selection.current.seasonId&&page.length)selectSeason(page[0].id)},[seasonsSearch.data,seasonsSearch.loading]);
-  useEffect(()=>{if(!episodesSearch.loading)setEpisodes(episodesSearch.data.items)},[episodesSearch.data,episodesSearch.loading]);
+  useEffect(()=>{if(seasonsSearch.loading)return;const page=orderSeasons(seasonsSearch.data.items);setSeasons(previous=>{const selected=previous.find(v=>v.id===selection.current.seasonId);return orderSeasons(selected&&!page.some(v=>v.id===selected.id)?[selected,...page]:page)});if(!selection.current.seasonId&&page.length)selectSeason(page[0].id)},[seasonsSearch.data,seasonsSearch.loading]);
+  useEffect(()=>{if(!episodesSearch.loading)setEpisodes(orderEpisodes(episodesSearch.data.items))},[episodesSearch.data,episodesSearch.loading]);
   useEffect(() => {
     if (!seasonId || !episodes.some((episode) => episode.intro_detection_status === "PENDING"))
       return;
@@ -3244,9 +3270,6 @@ function SeriesAdmin({ session,openId }: { session: Session;openId?:string }) {
           Cancelar
         </button>
       </article>}
-      <p className="feedback" aria-live="polite">
-        {message}
-      </p>
       <div className="workspace-grid">
         <section className="workspace-panel">
           <h3>1. Elige una serie</h3><SearchToolbar search={seriesSearch} label="Buscar serie"><CatalogFilters kind="series" value={seriesFilters} onChange={setSeriesFilters}/></SearchToolbar>
@@ -3630,14 +3653,14 @@ function SeasonEditDialog({
     [number, setNumber] = useState(item.season_number),
     [title, setTitle] = useState(item.title),
     [order, setOrder] = useState(item.order),
-    [episodes, setEpisodes] = useState(initialEpisodes),
+    [episodes, setEpisodes] = useState(() => orderEpisodes(initialEpisodes)),
     [newEpisodeNumber, setNewEpisodeNumber] = useState(() => Math.max(0, ...initialEpisodes.map((episode) => episode.episode_number)) + 1 || 1),
     [newEpisodeTitle, setNewEpisodeTitle] = useState(""),
     [newEpisodeUrl, setNewEpisodeUrl] = useState(""),
     [sourceHint, setSourceHint] = useState("MP4"),
     [prepKick, setPrepKick] = useState<Record<string, number>>({});
   const episodeSearch=useAdminSearch<AdminEpisode>("episodes",session,{season_id:item.id});
-  useEffect(()=>{if(!episodeSearch.loading)setEpisodes(episodeSearch.data.items)},[episodeSearch.data,episodeSearch.loading]);
+  useEffect(()=>{if(!episodeSearch.loading)setEpisodes(orderEpisodes(episodeSearch.data.items))},[episodeSearch.data,episodeSearch.loading]);
   useEffect(() => {
     dialog.current?.showModal();
     return () => dialog.current?.close();
@@ -3715,11 +3738,9 @@ function SeasonEditDialog({
   const saveEpisodeNumber = async (episode: AdminEpisode, value: number) => {
     if (!Number.isFinite(value) || value < 0 || value === episode.episode_number) return;
     await onEpisodeSave(episode, { episode_number: value, order: value });
-    setEpisodes((current) =>
-      current
-        .map((item) => (item.id === episode.id ? { ...item, episode_number: value, order: value } : item))
-        .sort((a, b) => a.episode_number - b.episode_number),
-    );
+    setEpisodes((current) => orderEpisodes(
+      current.map((item) => (item.id === episode.id ? { ...item, episode_number: value, order: value } : item)),
+    ));
   };
   return (
     <dialog ref={dialog} className="modal" onClose={onClose} style={{maxWidth:"960px", width:"94%"}}>
@@ -4105,7 +4126,7 @@ function Featured({ session }: { session: Session }) {
   const search=useAdminSearch<FeaturedItem>("content",session,filters,"featured");
   const items=search.data.items;
   const
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("featured"),
     [priorities, setPriorities] = useState<Record<string, number>>({});
   const load = async () => { search.reload(); };
   useEffect(()=>{setPriorities(Object.fromEntries(search.data.items.map(x=>[`${x.kind}-${x.id}`,x.priority])))},[search.data]);
@@ -4134,9 +4155,6 @@ function Featured({ session }: { session: Session }) {
           </p>
         </div>
       </div>
-      <p className="feedback" aria-live="polite">
-        {message}
-      </p>
       <div className="content-list">
         {items.map((x) => {
           const key = `${x.kind}-${x.id}`;
@@ -4218,7 +4236,7 @@ function Administrators({ session }: { session: Session }) {
     [username, setUsername] = useState(""),
     [password, setPassword] = useState(""),
     [role, setRole] = useState<AdminUser["role"]>("CONTENT_MANAGER"),
-    [message, setMessage] = useState("");
+    [message, setMessage] = useActionMessage("administrators");
   const load = async () => { search.reload(); };
   const create = async () => {
     try {
@@ -4350,11 +4368,11 @@ const adTargetLabels: Record<AdTarget["type"], string> = { GLOBAL: "General", SE
 const adSections = [
   ["HOME", "Inicio"], ["MOVIES", "Películas"], ["SERIES", "Series"], ["CHANNELS", "Canales"], ["MY_LIST", "Mi lista"],
 ] as const;
-function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMaterialSaved, onMaterialBack, onMaterialDeleted, capabilities }: { session: Session; onCreateSale:(id:string)=>void; openRequest:{id:string;version:number;step?:number;resume?:boolean}|null; onOrdersClick:(id:string)=>void; onMaterialSaved?:(id:string)=>void; onMaterialBack?:()=>void; onMaterialDeleted?:()=>void; capabilities:Capabilities }) {
+function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMaterialSaved, onMaterialBack, onMaterialDeleted, capabilities }: { session: Session; onCreateSale:(id:string)=>void; openRequest:{id:string;version:number;step?:number;resume?:boolean;name?:string}|null; onOrdersClick:(id:string)=>void; onMaterialSaved?:(id:string)=>void; onMaterialBack?:()=>void; onMaterialDeleted?:()=>void; capabilities:Capabilities }) {
   const [filters,setFilters]=useSearchFilters(session,"campaigns");
   const search=useAdminSearch<AdCampaign>("campaigns",session,filters,"campaigns");
   const items=search.data.items.map(item=>({...item,active_days:normalizeActiveDays(item.active_days)}));
-  const  [draft, setDraft] = useState(emptyAd), [editing, setEditing] = useState<AdCampaign | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useState(""), [preview, setPreview] = useState("");
+  const  [draft, setDraft] = useState(emptyAd), [editing, setEditing] = useState<AdCampaign | null>(null), [busy, setBusy] = useState(false), [message, setMessage] = useActionMessage("ad-material"), [preview, setPreview] = useState("");
   const demoEnabled=search.data.demo_enabled??false;
   const [deletingCampaign, setDeletingCampaign] = useState<AdCampaign | null>(null);
   const [policy, setPolicy] = useState<DeliveryPolicy | null>(null);
@@ -4362,25 +4380,31 @@ function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMate
   useEffect(() => { refreshPolicy(); window.addEventListener("tcgo-ad-policy-changed",refreshPolicy); return()=>window.removeEventListener("tcgo-ad-policy-changed",refreshPolicy); }, [session]);
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number } | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
+  const [animatedFile, setAnimatedFile] = useState<File | null>(null);
+  const [animatedInfo, setAnimatedInfo] = useState<GifBannerInfo | null>(null);
+  const [animatedHeightFraction, setAnimatedHeightFraction] = useState<number | null>(null);
+  const [animatedPreview, setAnimatedPreview] = useState("");
+  const clearAnimatedSelection = () => { setAnimatedFile(null); setAnimatedInfo(null); setAnimatedHeightFraction(null); setAnimatedPreview(""); };
   const materialBaseline=useRef(JSON.stringify(draft));
   const [loadedRequestVersion, setLoadedRequestVersion] = useState<number | null>(null);
   useEffect(()=>{
     const guard=(event:Event)=>{
-      const dirtyMaterial=JSON.stringify(draft)!==materialBaseline.current||!!cropFile;
+      const dirtyMaterial=JSON.stringify(draft)!==materialBaseline.current||!!cropFile||!!animatedFile;
       if(!allowDraftReplacement({pending:busy,dirty:dirtyMaterial},()=>window.confirm('Hay cambios sin guardar en esta imagen. ¿Descartar el recorte y los cambios para abrir otro material?')))event.preventDefault();
     };
     window.addEventListener('tcgo-ad-replace-material',guard);
     window.addEventListener('tcgo-ad-before-leave',guard);
-    const unload=(event:BeforeUnloadEvent)=>{if(JSON.stringify(draft)!==materialBaseline.current||cropFile){event.preventDefault();event.returnValue=''}};
+    const unload=(event:BeforeUnloadEvent)=>{if(JSON.stringify(draft)!==materialBaseline.current||cropFile||animatedFile){event.preventDefault();event.returnValue=''}};
     window.addEventListener('beforeunload',unload);
     return()=>{window.removeEventListener('tcgo-ad-replace-material',guard);window.removeEventListener('tcgo-ad-before-leave',guard);window.removeEventListener('beforeunload',unload)};
-  },[draft,cropFile,busy]);
+  },[draft,cropFile,animatedFile,busy]);
 
   const [heightInput, setHeightInput] = useState("135");
   const [heightTouched, setHeightTouched] = useState(false);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const timer = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(timer); }, []);
   useEffect(() => () => { if (preview.startsWith("blob:")) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => () => { if (animatedPreview) URL.revokeObjectURL(animatedPreview); }, [animatedPreview]);
   const normalizeCampaign = (item: AdCampaign): AdCampaign => ({ ...item, height_fraction: item.height_fraction || .125, active_days: normalizeActiveDays(item.active_days) });
   const load = async () => { search.reload(); return items; };
   useEffect(() => {
@@ -4390,13 +4414,14 @@ function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMate
       return;
     }
     if (!openRequest.id) {
-      const fresh = emptyAd();
+      const fresh = { ...emptyAd(), name: openRequest.name?.trim() || "" };
       materialBaseline.current = JSON.stringify(fresh);
       setEditing(null);
       setDraft(fresh);
       setHeightInput("135");
       setHeightTouched(false);
       setCropFile(null);
+      clearAnimatedSelection();
       setPreview("");
       setImageDimensions(null);
       setLoadedRequestVersion(openRequest.version);
@@ -4415,6 +4440,7 @@ function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMate
         setHeightInput(String(Math.round(normalized.height_fraction * 1080)));
         setHeightTouched(false);
         setCropFile(null);
+        clearAnimatedSelection();
         setPreview("");
         setImageDimensions(null);
         setLoadedRequestVersion(openRequest.version);
@@ -4428,15 +4454,31 @@ function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMate
   catch { heightError = "El alto debe estar entre 90 y 270 px para una TV de 1080p."; }
   const status = (item: AdCampaign) => campaignScheduleStatus(item, now);
   const targetSummary = (item: AdCampaign) => item.targets.map((entry) => entry.type === "SECTION" ? adSections.find(([id]) => id === entry.section)?.[1] ?? entry.section : adTargetLabels[entry.type]).join(", ");
-  const createDemo = async () => { setBusy(true); try { const created = await request<{ items: AdCampaign[] }>("/admin/ads/demo", session, { method: "POST" }); const saved = (await load()).find((item) => item.id === created.items[0]?.id) ?? (created.items[0] && normalizeCampaign(created.items[0])); if (!saved) { setMessage("El servidor no creó las imágenes de prueba."); return; } setEditing(saved); setDraft(saved); setHeightInput(String(Math.round((saved.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); setPreview(saved.asset_url ?? ""); setImageDimensions(null); setMessage("2 imágenes de prueba creadas como borradores. Revisa cada una antes de crear una venta."); } catch (cause) { setMessage(cause instanceof Error ? cause.message : "No se pudieron crear las imágenes de prueba."); } finally { setBusy(false); } };
-  const chooseBanner = (file: File) => {
-    if (!["image/png", "image/jpeg"].includes(file.type)) return setMessage("Elige una imagen PNG o JPEG.");
-    if (file.size > 20 * 1024 * 1024) return setMessage("La imagen original supera 20 MB. Elige una más pequeña.");
+  const createDemo = async () => { setBusy(true); try { const created = await request<{ items: AdCampaign[] }>("/admin/ads/demo", session, { method: "POST" }); const saved = (await load()).find((item) => item.id === created.items[0]?.id) ?? (created.items[0] && normalizeCampaign(created.items[0])); if (!saved) { setMessage("El servidor no creó las imágenes de prueba."); return; } setEditing(saved); setDraft(saved); setHeightInput(String(Math.round((saved.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(saved.asset_url ?? ""); setImageDimensions(null); setMessage("2 imágenes de prueba creadas como borradores. Revisa cada una antes de crear una venta."); } catch (cause) { setMessage(cause instanceof Error ? cause.message : "No se pudieron crear las imágenes de prueba."); } finally { setBusy(false); } };
+  const chooseBanner = async (file: File) => {
+    if (file.type === "image/gif" || file.name.toLowerCase().endsWith(".gif")) {
+      try {
+        if (file.size > 5 * 1024 * 1024) throw new Error("El GIF supera 5 MB.");
+        const info = inspectGifBytes(new Uint8Array(await file.arrayBuffer()));
+        const heightFraction = validateGifBanner(info, file.size);
+        setCropFile(null);
+        setAnimatedFile(file);
+        setAnimatedInfo(info);
+        setAnimatedHeightFraction(heightFraction);
+        setAnimatedPreview(URL.createObjectURL(file));
+        setMessage(`GIF listo para revisar: ${info.width}×${info.height} px, ${info.frames} fotogramas, ${(info.durationMs / 1000).toFixed(1)} s. Confirma la subida antes de guardar la campaña.`);
+      } catch (cause) { clearAnimatedSelection(); setMessage(cause instanceof Error ? cause.message : "No se pudo revisar el GIF."); }
+      return;
+    }
+    if (!["image/png", "image/jpeg"].includes(file.type)) { clearAnimatedSelection(); return setMessage("Elige PNG, JPEG o GIF animado."); }
+    if (file.size > 20 * 1024 * 1024) { clearAnimatedSelection(); return setMessage("La imagen original supera 20 MB. Elige una más pequeña."); }
+    clearAnimatedSelection();
     setCropFile(file);
     setMessage("Ajusta el recorte y revisa cómo se verá antes de subirlo.");
   };
   const editExistingBanner = async () => {
     if (!draft.asset_url) return setMessage("Esta campaña no tiene un banner disponible para recortar. Selecciona un archivo local.");
+    if (draft.asset_url.toLowerCase().endsWith(".gif")) return setMessage("Los GIF conservan su movimiento: elige otro archivo GIF para reemplazarlo.");
     setBusy(true);
     try {
       setCropFile(await loadExistingBanner(draft.asset_url));
@@ -4464,51 +4506,73 @@ function Advertising({ session, onCreateSale, openRequest, onOrdersClick, onMate
       setBusy(false);
     }
   };
+  const uploadAnimatedBanner = async () => {
+    if (!animatedFile || !animatedInfo) return;
+    setBusy(true);
+    setMessage("Subiendo GIF animado…");
+    try {
+      const body = new FormData(); body.append("banner", animatedFile, animatedFile.name.endsWith(".gif") ? animatedFile.name : "banner.gif");
+      const result = await request<{ asset_id: string; url: string }>("/admin/ad-assets", session, { method: "POST", body });
+      const heightFraction = validateGifBanner(animatedInfo, animatedFile.size);
+      setDraft((current) => ({ ...commitBannerReplacement(current, result), height_fraction: heightFraction }));
+      setHeightInput(String(Math.round(heightFraction * 1080)));
+      setHeightTouched(false);
+      setPreview(result.url);
+      setImageDimensions({ width: animatedInfo.width, height: animatedInfo.height });
+      clearAnimatedSelection();
+      setMessage("GIF animado cargado. Revisa la vista previa y guarda la campaña para usarlo.");
+    } catch (cause) {
+      setMessage(cause instanceof Error ? `${cause.message}. El banner anterior sigue disponible.` : "No se pudo subir el GIF. El banner anterior sigue disponible.");
+    } finally { setBusy(false); }
+  };
   const save = async () => {
     if (materialPending) return setMessage("Espera a que termine de cargar la imagen antes de guardar.");
     if (cropFile) return setMessage("Confirma o cancela el recorte antes de guardar la campaña.");
+    if (animatedFile) return setMessage("Sube o cancela el GIF antes de guardar la campaña.");
     if (heightError) return setMessage(heightError);
     if (!draft.name.trim() || !draft.asset_id) return setMessage("Escribe un nombre y carga el banner antes de guardar.");
-    setBusy(true); try { const saved = await request<AdCampaign>(editing ? `/admin/ads/${editing.id}` : "/admin/ads", session, { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...draft, published: editing?.published ?? false }) }); if(onMaterialSaved){materialBaseline.current=JSON.stringify(draft);await load();onMaterialSaved(saved.id);return;} setDraft(emptyAd()); setEditing(null); setHeightInput("135"); setHeightTouched(false); setCropFile(null); setPreview(""); setImageDimensions(null); await load(); setMessage("Imagen guardada. Crea una venta para elegir ubicación, contenido y horario."); } catch (cause) { setMessage(cause instanceof Error ? cause.message : "No se pudo guardar la imagen."); } finally { setBusy(false); }
+    setBusy(true); try { const saved = await request<AdCampaign>(editing ? `/admin/ads/${editing.id}` : "/admin/ads", session, { method: editing ? "PATCH" : "POST", body: JSON.stringify({ ...draft, published: editing?.published ?? false }) }); if(onMaterialSaved){materialBaseline.current=JSON.stringify(draft);await load();onMaterialSaved(saved.id);return;} setDraft(emptyAd()); setEditing(null); setHeightInput("135"); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(""); setImageDimensions(null); await load(); setMessage("Imagen guardada. Crea una venta para elegir ubicación, contenido y horario."); } catch (cause) { setMessage(cause instanceof Error ? cause.message : "No se pudo guardar la imagen."); } finally { setBusy(false); }
   };
   const archive = async (item: AdCampaign) => { if (!window.confirm(`¿Archivar “${item.name}”?`)) return; try { await request(`/admin/ads/${item.id}`, session, { method: "DELETE" }); await load(); setMessage("Campaña archivada."); } catch (cause) { setMessage(cause instanceof Error ? cause.message : "No se pudo archivar la campaña."); } };
   const deleteCampaign = async () => {
     if (!deletingCampaign) return;
     if ((deletingCampaign.order_count ?? 0) > 0) throw Error("Este material tiene ventas vinculadas y debe conservarse como parte del historial. Revisa esas ventas antes de archivarlo.");
     await request(`/admin/ads/${deletingCampaign.id}/permanent`, session, { method: "DELETE" });
-    if (editing?.id === deletingCampaign.id) { setEditing(null); setDraft(emptyAd()); setHeightInput("135"); setHeightTouched(false); setCropFile(null); setPreview(""); }
+    if (editing?.id === deletingCampaign.id) { setEditing(null); setDraft(emptyAd()); setHeightInput("135"); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(""); }
     await load();
     setMessage("Material eliminado definitivamente.");
     onMaterialDeleted?.();
   };
   const visibleItems = items;
-  return <section className="content-page ad-page">{onMaterialSaved&&<div className="ops-actions"><button type="button" className="button secondary" onClick={onMaterialBack}>Volver al asistente</button><p>La ubicación, el contenido, la duración y las fechas se eligen en el asistente.</p></div>}<div className="page-intro"><div><p className="eyebrow">PUBLICIDAD TV</p><h2>Imágenes publicitarias</h2><p>Sube y recorta la imagen. Configura su aparición cuando crees una venta.</p></div><div className="actions">{demoEnabled && !onMaterialSaved && <button className="button secondary" disabled={busy} onClick={() => void createDemo()}>Crear 2 campañas de prueba</button>}{!onMaterialSaved&&<button className="button primary" disabled={busy} onClick={() => { setEditing(null); setDraft(emptyAd()); setHeightInput("135"); setHeightTouched(false); setCropFile(null); setPreview(""); setImageDimensions(null); }}>Nueva imagen</button>}</div></div>
+  return <section className="content-page ad-page">{onMaterialSaved&&<div className="ops-actions"><button type="button" className="button secondary" onClick={onMaterialBack}>Volver al asistente</button><p>La ubicación, el contenido, la duración y las fechas se eligen en el asistente.</p></div>}<div className="page-intro"><div><p className="eyebrow">PUBLICIDAD TV</p><h2>Imágenes publicitarias</h2><p>Sube una imagen o un GIF animado. Configura su aparición cuando crees una venta.</p></div><div className="actions">{demoEnabled && !onMaterialSaved && <button className="button secondary" disabled={busy} onClick={() => void createDemo()}>Crear 2 campañas de prueba</button>}{!onMaterialSaved&&<button className="button primary" disabled={busy} onClick={() => { setEditing(null); setDraft(emptyAd()); setHeightInput("135"); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(""); setImageDimensions(null); }}>Nueva imagen</button>}</div></div>
     <div className="ad-stats"><span><b>{items.filter((item) => status(item) === "Publicada").length}</b> publicadas en esta página</span><span><b>{items.filter((item) => !item.published).length}</b> borradores en esta página</span><span><b>{items.filter((item) => status(item) === "Vencida").length}</b> vencidas en esta página</span></div>
     {message && <p className="form-help" role="status">{message}</p>}
     {materialPending ? <p role="status" className="form-help">Cargando imagen publicitaria…</p> : <article className="form-panel guided-form"><h3>{editing ? "Editar imagen" : "Nueva imagen"}</h3>
       {editing && session.role === "SUPER_ADMIN" && <div className="ad-material-delete"><button type="button" className="button danger-action" disabled={busy || (editing.order_count ?? 0) > 0} onClick={() => setDeletingCampaign(editing)}>Eliminar publicidad</button>{(editing.order_count ?? 0) > 0 && <small>Este material tiene {editing.order_count} venta(s) vinculada(s). Se conserva para mantener su historial; revisa las ventas antes de archivarlo.</small>}</div>}
-      <p className="form-help">Aquí solo preparas la imagen. El asistente de venta pregunta dónde y cuándo se mostrará.</p>
+      <p className="form-help">Prepara el banner de esta publicidad. Al volver podrás elegir su destino y horario; la imagen aparecerá automáticamente en la biblioteca.</p>
       <div className="ad-step">
         <div className="form-grid">
-          <Field label="Nombre de la imagen" hint="Ejemplo: Promoción de septiembre"><input autoFocus value={draft.name} onChange={(event) => { const name = event.currentTarget.value; setDraft((current) => ({ ...current, name })); }} /></Field>
+          {!openRequest?.name && <Field label="Nombre de la imagen" hint="Ejemplo: Promoción de septiembre"><input autoFocus value={draft.name} onChange={(event) => { const name = event.currentTarget.value; setDraft((current) => ({ ...current, name })); }} /></Field>}
           <Field label="Descripción de la imagen" hint="Describe lo que muestra; también sirve para lectores de pantalla."><input value={draft.alt_text} onChange={(event) => { const alt_text = event.currentTarget.value; setDraft((current) => ({ ...current, alt_text })); }} /></Field>
-          <Field label="Banner PNG/JPEG" hint="Elige una imagen y ajusta el recorte y tamaño. Original de hasta 20 MB." wide>
-            <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) chooseBanner(file); }} />
+          <Field label="Banner PNG, JPEG o GIF animado" hint="PNG/JPEG: recorte disponible, original hasta 20 MB. GIF: hasta 5 MB, 1280–1920 px, máximo 60 fotogramas y 10 s; se carga sin recorte para conservar el movimiento." wide>
+            <input type="file" accept="image/png,image/jpeg,image/gif" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void chooseBanner(file); }} />
           </Field>
           {!cropFile && <Field label="Alto visible en TV (px a 1080p)" hint="Cambia el alto sin reemplazar la imagen. Puede recortar sus lados; usa «Recortar banner actual» para ajustar el encuadre.">
-            <input type="number" min="90" max="270" step="1" value={heightInput} disabled={busy} aria-invalid={heightTouched && !!heightError} aria-describedby={heightTouched && heightError ? "ad-height-error" : undefined} onBlur={() => setHeightTouched(true)} onChange={(event) => { const value = event.target.value; const numericHeight = Number(value); setHeightInput(value); setHeightTouched(false); try { setDraft((current) => ({ ...current, height_fraction: bannerHeightFraction(BANNER_WIDTH, numericHeight) })); } catch { /* Mantener la última altura válida mientras se escribe. */ } }} />
+            <input type="number" min="90" max="270" step="1" value={heightInput} disabled={busy || !!animatedFile} aria-invalid={heightTouched && !!heightError} aria-describedby={heightTouched && heightError ? "ad-height-error" : undefined} onBlur={() => setHeightTouched(true)} onChange={(event) => { const value = event.target.value; const numericHeight = Number(value); setHeightInput(value); setHeightTouched(false); try { setDraft((current) => ({ ...current, height_fraction: bannerHeightFraction(BANNER_WIDTH, numericHeight) })); } catch { /* Mantener la última altura válida mientras se escribe. */ } }} />
           </Field>}
         </div>
         {!cropFile && heightTouched && heightError && <p className="error" id="ad-height-error" role="alert">{heightError}</p>}
         {cropFile ? <AdBannerCropEditor file={cropFile} busy={busy} initialHeightFraction={draft.height_fraction} onUpload={upload} onCancel={() => { setCropFile(null); setMessage("Recorte cancelado; el banner anterior sigue disponible."); }} /> : <>
+          {animatedFile && animatedInfo && <div className="ad-crop-editor__existing" role="status"><p>GIF animado listo: {animatedInfo.width}×{animatedInfo.height} px · {animatedInfo.frames} fotogramas · {(animatedInfo.durationMs / 1000).toFixed(1)} s. Revisa cómo se verá y súbelo para conservar el movimiento.</p><div className="actions"><button type="button" className="button primary" disabled={busy} onClick={() => void uploadAnimatedBanner()}>{busy ? "Subiendo GIF…" : "Subir GIF animado"}</button><button type="button" className="button secondary" disabled={busy} onClick={() => { clearAnimatedSelection(); setMessage("GIF cancelado; el banner anterior sigue disponible."); }}>Cancelar GIF</button></div></div>}
           {imageDimensions && <p className="form-help">Banner listo: {imageDimensions.width}×{imageDimensions.height} px; ocupará {Number((draft.height_fraction * 100).toFixed(1))} % de la altura de TV.</p>}
-          <AdPlayerPreview imageUrl={preview || draft.asset_url} altText={draft.alt_text} placement={draft.placements.includes("PLAYBACK") ? "PLAYBACK" : "CATALOG"} heightFraction={draft.height_fraction} />
-          {draft.asset_url && <div className="ad-crop-editor__existing"><button type="button" className="button secondary" disabled={busy} onClick={() => void editExistingBanner()}>{busy ? "Cargando banner…" : "Recortar banner actual"}</button><p className="form-help">También puedes elegir otro archivo arriba. Si el banner antiguo ya se recortó, las partes perdidas solo se recuperan desde el original.</p></div>}
+          <AdPlayerPreview imageUrl={animatedPreview || preview || draft.asset_url} animated={!!animatedFile || /\.gif(?:$|[?#])/i.test(preview || draft.asset_url || "")} altText={draft.alt_text} placement={draft.placements.includes("PLAYBACK") ? "PLAYBACK" : "CATALOG"} heightFraction={animatedHeightFraction ?? draft.height_fraction} displaySeconds={draft.display_seconds} repeatAfterSeconds={draft.repeat_after_seconds} />
+          {draft.asset_url && !draft.asset_url.toLowerCase().endsWith(".gif") && <div className="ad-crop-editor__existing"><button type="button" className="button secondary" disabled={busy} onClick={() => void editExistingBanner()}>{busy ? "Cargando banner…" : "Recortar banner actual"}</button><p className="form-help">También puedes elegir otro archivo arriba. Si el banner antiguo ya se recortó, las partes perdidas solo se recuperan desde el original.</p></div>}
+          {draft.asset_url?.toLowerCase().endsWith(".gif") && <p className="form-help">GIF animado guardado. Para cambiarlo, elige otro GIF arriba; el movimiento se conservará.</p>}
         </>}
       </div>
-      <div className="modal-actions"><button className="button primary" disabled={busy || !!cropFile || !!heightError} onClick={() => void save()}>{onMaterialSaved ? "Guardar imagen y volver" : "Guardar imagen"}</button></div>
+      <div className="modal-actions"><button className="button primary" disabled={busy || !!cropFile || !!animatedFile || !!heightError} onClick={() => void save()}>{onMaterialSaved ? "Guardar imagen y volver" : "Guardar imagen"}</button></div>
     </article>}
-    <AdMaterialLibrary embedded={!!onMaterialSaved}>{()=> <>    <div className="ad-list-head"><h3>Imágenes guardadas</h3></div><SearchToolbar search={search} label="Buscar campaña"><CatalogFilters kind="campaigns" value={filters} onChange={setFilters}/><label>Ubicación<select value={String(filters.placement??"")} onChange={e=>setFilters({...filters,placement:e.target.value})}><option value="">Todas</option><option value="PLAYBACK">Reproducción</option><option value="CATALOG">Catálogo</option></select></label></SearchToolbar><div className="table-list">{visibleItems.map((item) => <article className="list-row ad-list-row" key={item.id}>{item.asset_url ? <img className="thumb" src={item.asset_url} alt="" /> : <div className="thumb" />}<div><b>{item.name}</b><span>{item.active_order_count ? `${item.active_order_count} pedido(s) activo(s) vinculado(s)` : item.order_count ? "Sin pedidos activos" : "Sin pedido comercial"} · {status(item)} · {item.placements.map((placement) => placement === "CATALOG" ? "Catálogo" : "Reproducción").join(", ")} · {targetSummary(item)}</span><small>{campaignTiming(item, policy).map((line) => <span key={line}>{line}<br /></span>)}{item.placements.includes("PLAYBACK") && item.display_seconds > capabilities.playback.display_seconds.max && <b>Requiere ajustar duración</b>}</small></div><div className="row-actions">{item.placements.includes("PLAYBACK")&&<button className="button primary" disabled={busy||!!campaignDurationError(item,true,capabilities.playback.display_seconds)} onClick={()=>onCreateSale(item.id)}>Crear venta</button>}<button className="button secondary" onClick={()=>onOrdersClick(item.id)}>Ver pedidos</button><button className="button secondary" disabled={busy} onClick={() => { setEditing(item); setDraft(item); setHeightInput(String(Math.round((item.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); setPreview(""); setImageDimensions(null); }}>Editar</button><button className="button secondary" disabled={busy} onClick={() => { setEditing(null); setDraft({ ...item, id: undefined, published: false, starts_at: undefined, ends_at: undefined, active_days: [], daily_start_minute: 0, daily_end_minute: 1440 } as Omit<AdCampaign, "id">); setHeightInput(String(Math.round((item.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); setPreview(item.asset_url ?? ""); setImageDimensions(null); }}>Duplicar</button><button className="button danger-action" disabled={busy} onClick={() => void archive(item)}>Archivar</button>{session.role === "SUPER_ADMIN" && <button className="button danger-action" disabled={busy||(item.order_count??0)>0} onClick={() => setDeletingCampaign(item)}>Eliminar publicidad</button>}</div></article>)}</div></>}</AdMaterialLibrary>
+    <AdMaterialLibrary embedded={!!onMaterialSaved}>{()=> <>    <div className="ad-list-head"><h3>Imágenes guardadas</h3></div><SearchToolbar search={search} label="Buscar campaña"><CatalogFilters kind="campaigns" value={filters} onChange={setFilters}/><label>Ubicación<select value={String(filters.placement??"")} onChange={e=>setFilters({...filters,placement:e.target.value})}><option value="">Todas</option><option value="PLAYBACK">Reproducción</option><option value="CATALOG">Catálogo</option></select></label></SearchToolbar><div className="table-list">{visibleItems.map((item) => <article className="list-row ad-list-row" key={item.id}>{item.asset_url ? <img className="thumb" src={item.asset_url} alt="" /> : <div className="thumb" />}<div><b>{item.name}</b><span>{/\.gif(?:$|[?#])/i.test(item.asset_url || "") ? "GIF animado" : "Imagen estática"} · {item.active_order_count ? `${item.active_order_count} pedido(s) activo(s) vinculado(s)` : item.order_count ? "Sin pedidos activos" : "Sin pedido comercial"} · {status(item)} · {item.placements.map((placement) => placement === "CATALOG" ? "Catálogo" : "Reproducción").join(", ")} · {targetSummary(item)}</span><small>{campaignTiming(item, policy).map((line) => <span key={line}>{line}<br /></span>)}{item.placements.includes("PLAYBACK") && item.display_seconds > capabilities.playback.display_seconds.max && <b>Requiere ajustar duración</b>}</small></div><div className="row-actions">{item.placements.includes("PLAYBACK")&&<button className="button primary" disabled={busy||!!campaignDurationError(item,true,capabilities.playback.display_seconds)} onClick={()=>onCreateSale(item.id)}>Crear venta</button>}<button className="button secondary" onClick={()=>onOrdersClick(item.id)}>Ver pedidos</button><button className="button secondary" disabled={busy} onClick={() => { setEditing(item); setDraft(item); setHeightInput(String(Math.round((item.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(""); setImageDimensions(null); }}>Editar</button><button className="button secondary" disabled={busy} onClick={() => { setEditing(null); setDraft({ ...item, id: undefined, published: false, starts_at: undefined, ends_at: undefined, active_days: [], daily_start_minute: 0, daily_end_minute: 1440 } as Omit<AdCampaign, "id">); setHeightInput(String(Math.round((item.height_fraction || .125) * 1080))); setHeightTouched(false); setCropFile(null); clearAnimatedSelection(); setPreview(item.asset_url ?? ""); setImageDimensions(null); }}>Duplicar</button><button className="button danger-action" disabled={busy} onClick={() => void archive(item)}>Archivar</button>{session.role === "SUPER_ADMIN" && <button className="button danger-action" disabled={busy||(item.order_count??0)>0} onClick={() => setDeletingCampaign(item)}>Eliminar publicidad</button>}</div></article>)}</div></>}</AdMaterialLibrary>
     {deletingCampaign && <ConfirmDialog title="Eliminar material definitivamente" message={`Se eliminará “${deletingCampaign.name}” y sus destinos de la base de datos. Esta acción no se puede deshacer. Las ventas vinculadas impiden eliminarlo para conservar su historial.`} confirmLabel="Sí, eliminar material" onConfirm={deleteCampaign} onClose={() => setDeletingCampaign(null)} />}
   </section>;
 }
@@ -4534,7 +4598,7 @@ function ProfileTemplates({ session }: { session: Session }) {
   const [draft, setDraft] = useState(empty);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useActionMessage("profile-templates");
   const nameInput = useRef<HTMLInputElement>(null);
   const load = async () => {
     search.reload();
@@ -4625,7 +4689,6 @@ function ProfileTemplates({ session }: { session: Session }) {
         </div>
       </form>
       {error && <p className="error" role="alert">{error}</p>}
-      <p className="feedback" aria-live="polite">{message}</p>
       {!busy && !error && items.length === 0 && <p className="form-help">Aún no hay perfiles predefinidos. Crea el primero con el formulario.</p>}
       <div className="content-list">
         {items.map((item) => (
@@ -4681,7 +4744,7 @@ function MovieForm({
     [movieValidationPending, setMovieValidationPending] = useState(false),
     [moviePrepKick, setMoviePrepKick] = useState(0),
     [sourceType, setSourceType] = useState("HLS"),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("new-movie"),
     [saving, setSaving] = useState(false);
   const search = async () => {
     setMessage("");

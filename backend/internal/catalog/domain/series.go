@@ -6,11 +6,13 @@ type Series struct {
 	Description       string
 	Year              int
 	AgeRating         string
+	Adult             bool
 	Genres            []string
 	Cast              []string
 	PosterURL         *string
 	BackdropURL       *string
 	TrailerURL        *string
+	TrailerPreviewURL *string
 	Featured          bool
 	FirstEpisodeID    string
 	ContentAdvisories []string
@@ -32,6 +34,8 @@ type SeriesDetail struct {
 
 type Episode struct {
 	ID                     string
+	Adult                  bool
+	AgeRating              string
 	SeriesID               string
 	SeriesTitle            string
 	SeasonNumber           int

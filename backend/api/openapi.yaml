@@ -165,8 +165,13 @@ paths:
   /movies:
     get:
       operationId: listMovies
+      description: Sin filtros entrega el catálogo completo autorizado. Con filtros pagina hasta 24 títulos por solicitud; las facetas incluyen todos los géneros visibles para el perfil, independientemente de la página y de q.
       parameters:
         - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/CatalogSearch'
+        - $ref: '#/components/parameters/CatalogGenre'
+        - $ref: '#/components/parameters/CatalogLimit'
+        - $ref: '#/components/parameters/CatalogCursor'
       responses:
         '200':
           description: Películas autorizadas para el perfil.
@@ -180,6 +185,16 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CatalogMovie'
+                  next_cursor:
+                    type: string
+                    description: Cursor vacío cuando no quedan resultados; presente en respuestas filtradas.
+                  available_genres:
+                    type: array
+                    description: Géneros de todos los títulos autorizados, sin aplicar q, genre ni la página; presente en respuestas filtradas.
+                    items:
+                      type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /movies/top:
     get:
       operationId: listTopMovies
@@ -226,8 +241,13 @@ paths:
   /series:
     get:
       operationId: listSeries
+      description: Sin filtros entrega el catálogo completo autorizado. Con filtros pagina hasta 24 títulos por solicitud; las facetas incluyen todos los géneros visibles para el perfil, independientemente de la página y de q.
       parameters:
         - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/CatalogSearch'
+        - $ref: '#/components/parameters/CatalogGenre'
+        - $ref: '#/components/parameters/CatalogLimit'
+        - $ref: '#/components/parameters/CatalogCursor'
       responses:
         '200':
           description: Series autorizadas para el perfil.
@@ -241,6 +261,16 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/CatalogSeries'
+                  next_cursor:
+                    type: string
+                    description: Cursor vacío cuando no quedan resultados; presente en respuestas filtradas.
+                  available_genres:
+                    type: array
+                    description: Géneros de todos los títulos autorizados, sin aplicar q, genre ni la página; presente en respuestas filtradas.
+                    items:
+                      type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /series/{series_id}:
     get:
       operationId: getSeries
@@ -441,8 +471,9 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       operationId: createProfile
+      description: El primer ADULT puede crearse sin prueba de gestión si no existen perfiles; los demás requieren X-Profile-Management.
       parameters:
-        - $ref: '#/components/parameters/ParentalGrant'
+        - $ref: '#/components/parameters/ProfileManagement'
       requestBody:
         required: true
         content:
@@ -470,12 +501,58 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /profiles/management-grants:
+    post:
+      operationId: createProfileManagementGrant
+      description: Reautentica al titular por CustomerProvider y compara customer_ref con el bearer. Requiere un principal ADULT. La prueba se liga al jti del JWT, dura hasta cinco minutos y vence antes si vence el JWT. Cada emisión reemplaza la prueba anterior de esa sesión. No almacenar DNI ni clave.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [dni, password]
+              properties:
+                dni:
+                  type: string
+                  pattern: '^[0-9]{8,12}$'
+                  writeOnly: true
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  writeOnly: true
+      responses:
+        '200':
+          description: Prueba de gestión emitida.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagementGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      operationId: revokeProfileManagementGrant
+      description: Revoca la prueba de gestión de la sesión JWT actual. No afecta otras sesiones ni las pruebas de entrada o grants 18+.
+      responses:
+        '204':
+          description: Prueba revocada, incluso si ya no existía.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /profiles/{profile_id}:
     patch:
       operationId: updateProfile
+      description: Requiere X-Profile-Management; puede editar un perfil con PIN de entrada sin X-Profile-Unlock del objetivo. La propiedad del perfil sigue siendo obligatoria.
       parameters:
         - $ref: '#/components/parameters/ProfilePathID'
-        - $ref: '#/components/parameters/ParentalGrant'
+        - $ref: '#/components/parameters/ProfileManagement'
       requestBody:
         required: true
         content:
@@ -499,9 +576,160 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /profiles/{profile_id}/pin:
+    put:
+      operationId: setProfileEntryPin
+      description: Requiere gestión reautenticada. Si existe PIN, current_pin cambia normalmente; omitirlo recupera un PIN olvidado. El perfil objetivo puede estar bloqueado; no requiere su X-Profile-Unlock. Revoca las pruebas de entrada vigentes.
+      parameters:
+        - $ref: '#/components/parameters/ProfilePathID'
+        - $ref: '#/components/parameters/ProfileManagement'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetProfileEntryPinRequest'
+      responses:
+        '204':
+          description: PIN de entrada actualizado.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      operationId: deleteProfileEntryPin
+      description: Requiere gestión reautenticada. current_pin válido quita el PIN; omitirlo recupera un PIN olvidado y desactiva el bloqueo. Revoca pruebas de entrada. No requiere X-Profile-Unlock del objetivo.
+      parameters:
+        - $ref: '#/components/parameters/ProfilePathID'
+        - $ref: '#/components/parameters/ProfileManagement'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeleteProfileEntryPinRequest'
+      responses:
+        '204':
+          description: PIN de entrada eliminado.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /profiles/{profile_id}/unlock:
+    post:
+      operationId: verifyProfileEntryPin
+      description: Verifica el PIN de entrada y entrega prueba temporal ligada al perfil y al jti para X-Profile-Unlock.
+      parameters:
+        - $ref: '#/components/parameters/ProfilePathID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [pin]
+              properties:
+                pin:
+                  type: string
+                  pattern: '^[0-9]{4}$'
+                  writeOnly: true
+      responses:
+        '200':
+          description: Prueba temporal de entrada al perfil, ligada a la sesión actual.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [token, expires_at]
+                properties:
+                  token:
+                    type: string
+                    writeOnly: true
+                    x-sensitive: true
+                  expires_at:
+                    type: string
+                    format: date-time
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /parental/settings:
+    get:
+      operationId: getParentalSettings
+      description: Lee la política parental vigente de la cuenta autenticada.
+      responses:
+        '200':
+          description: Política parental del hogar.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pin_configured, adult_content_enabled, lock_adult_profile]
+                properties:
+                  pin_configured:
+                    type: boolean
+                  adult_content_enabled:
+                    type: boolean
+                  lock_adult_profile:
+                    type: boolean
+                    description: Preferencia persistida; la protección efectiva de entrada requiere un PIN de perfil configurado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      operationId: updateParentalSettings
+      description: Cambia la política del hogar con un grant válido del perfil adulto principal. No permite habilitar contenido 18+ antes de configurar el PIN 18+.
+      parameters:
+        - $ref: '#/components/parameters/ParentalGrant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [adult_content_enabled, lock_adult_profile]
+              properties:
+                adult_content_enabled:
+                  type: boolean
+                lock_adult_profile:
+                  type: boolean
+                  description: Preferencia persistida; no sustituye el PIN de entrada del perfil.
+      responses:
+        '204':
+          description: Política actualizada.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /parental/pin:
     put:
       operationId: setParentalPin
+      description: Configura o cambia el PIN 18+ del ADULT seleccionado. Si ya existe, current_pin es obligatorio. Un cambio revoca únicamente los grants de ese perfil.
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/ProfileUnlock'
       requestBody:
         required: true
         content:
@@ -519,9 +747,47 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /parental/pin/generate:
+    post:
+      operationId: generateAdultPin
+      description: Genera el PIN 18+ inicial del ADULT seleccionado. Si ya existe, exige current_pin o reautenticación DNI/clave del principal en Dev/Staging; PHP simulado no habilita recuperación productiva. DEV_ONLY_NOT_SENT no representa un envío real.
+      parameters:
+        - $ref: '#/components/parameters/ProfileID'
+        - $ref: '#/components/parameters/ProfileUnlock'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateAdultPinRequest'
+      responses:
+        '200':
+          description: Resultado de generación; dev_only_pin solo se permite en Dev/Staging.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery:
+                    type: string
+                    enum: [DELIVERY_ACCEPTED, DEV_ONLY_NOT_SENT]
+                  dev_only_pin:
+                    type: string
+                    pattern: '^[0-9]{4}$'
+                    description: Solo en Dev/Staging; nunca en producción.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          description: No hay proveedor ni destinatario validado.
   /parental/grants:
     post:
       operationId: createParentalGrant
+      description: Valida el PIN 18+ del ADULT seleccionado en profile_id. Un PIN de otro ADULT o el PIN de entrada no concede el grant.
+      parameters:
+        - $ref: '#/components/parameters/ProfileUnlock'
       requestBody:
         required: true
         content:
@@ -543,6 +809,205 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /parental/grants/{profile_id}:
+    delete:
+      operationId: revokeAdultGrant
+      parameters:
+        - name: profile_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Parental-Grant
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Permiso adulto revocado. }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /admin/ads/schedule/compile:
+    post:
+      operationId: compileAdSaleSchedule
+      summary: Calcular las horas de una venta a partir de fechas y franjas
+      description: Solo lectura. Las fechas de inicio de franja son inclusivas; una franja nocturna puede terminar al día siguiente. Las exclusiones se aplican a la fecha peruana de cada hora. Las horas solapadas se deduplican.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdScheduleDraftV2'}
+      responses:
+        '200':
+          description: Horas ordenadas y límites derivados; no crea reservas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [starts_at, ends_at, allowed_hours, schedule_rule]
+                properties:
+                  starts_at: {type: string, format: date-time}
+                  ends_at: {type: string, format: date-time, description: Fin exclusivo}
+                  allowed_hours: {type: array, maxItems: 8784, items: {type: string, format: date-time}}
+                  schedule_rule: {$ref: '#/components/schemas/AdScheduleDraftV2'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /admin/ads/orders/check:
+    post:
+      operationId: reviewAdOrder
+      summary: Revisar las condiciones vigentes antes de activar o reprogramar
+      description: Recibe el pedido candidato. En reprogramaciones activas, schedule_allocation describe las participaciones finales solicitadas. Devuelve review_signature, risk_codes, promise, can_activate, blockers y warnings. La firma vincula el contrato, material, destino, política e inventario actual. Una revisión no reserva capacidad.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {description: Revisión y firma de las condiciones actuales}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /admin/ads/simulate:
+    post:
+      operationId: simulateAdPlaybackWindow
+      summary: Simular consumo y horario de una venta sin crear oportunidades
+      description: Calcula solo viabilidad temporal. No pronostica audiencia, selección ni confirmación. Las horas vendidas son intervalos [inicio, fin) y la política real permanece sin cambios.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order, prior_cycle_seconds, segments]
+              properties:
+                order:
+                  type: object
+                  required: [campaign_id, starts_at, ends_at]
+                  properties:
+                    campaign_id: {type: string, format: uuid}
+                    starts_at: {type: string, format: date-time}
+                    ends_at: {type: string, format: date-time}
+                    allowed_hours:
+                      type: array
+                      items: {type: string, format: date-time}
+                prior_cycle_seconds: {type: integer, minimum: 0}
+                cycle_interval_seconds: {type: integer, minimum: 300, maximum: 14400, multipleOf: 300, description: Opcional; supuesto de un ciclo iniciado con una política anterior.}
+                policy_interval_seconds: {type: integer, minimum: 300, maximum: 14400, multipleOf: 300, description: Hipótesis de frecuencia global; nunca modifica la política. Un ciclo sin anuncio pendiente adopta el menor de su intervalo y esta regla.}
+                segments:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [playback_key, starts_at, ends_at, state, foreground]
+                    properties:
+                      playback_key: {type: string}
+                      starts_at: {type: string, format: date-time}
+                      ends_at: {type: string, format: date-time}
+                      state: {type: string, enum: [PLAYING, PAUSED, BUFFERING, STOPPED]}
+                      foreground: {type: boolean}
+      responses:
+        '200':
+          description: Primera oportunidad temporal posible dentro del horario vendido.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  policy_version: {type: integer}
+                  interval_seconds: {type: integer}
+                  entry_grace_seconds: {type: integer}
+                  frequency_due_at: {type: [string, 'null'], format: date-time}
+                  earliest_presentation_at: {type: [string, 'null'], format: date-time}
+                  within_sold_window: {type: boolean}
+                  reason: {type: string}
+                  poll_budget_seconds: {type: integer}
+                  guaranteed_per_profile: {type: boolean, const: false}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /admin/ads/orders/{order_id}/schedule:
+    put:
+      operationId: reprogramAdOrder
+      summary: Actualizar horario y participaciones de una publicación de forma atómica
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order, parts, exclusive, request_id]
+              properties:
+                order: {type: object, description: 'Pedido con allowed_hours, schedule_rule y expected_version. Si está activo, enviar review_signature y acknowledged_risks de la revisión del mismo schedule_allocation. Una firma caducada devuelve 409 REVIEW_CHANGED.'}
+                parts: {type: integer, minimum: 0, maximum: 8, description: 'Total final por hora; cero con exclusive o preserve'}
+                exclusive: {type: boolean}
+                preserve: {type: boolean, description: 'Conservar participaciones propias sin reservar horas nuevas'}
+                new_hour_parts: {type: integer, minimum: 0, maximum: 8, description: 'Partes para horas sin reserva propia al usar preserve'}
+                request_id: {type: string, format: uuid}
+      responses:
+        '200': {description: 'Pedido actualizado y reservas confirmadas'}
+        '409': {description: 'Conflicto de versión o capacidad, sin cambios parciales'}
+  /admin/ads/orders/{order_id}/schedule/preview:
+    post:
+      operationId: previewAdOrderSchedule
+      summary: Comprobar reservas propias y capacidad antes de editar
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {description: 'Horas, partes propias, capacidad y conflictos del momento'}
+  /admin/ads/orders/{order_id}/withdraw-preview:
+    get:
+      operationId: previewAdOrderWithdrawal
+      summary: Consultar horas y participaciones que se liberarán al retirar
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Impacto actual del retiro
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hours: {type: integer}
+                  parts: {type: integer}
+                  confirmed: {type: integer}
+  /admin/ads/orders/{order_id}/withdraw:
+    post:
+      operationId: withdrawAdOrder
+      summary: Retirar una publicación conservando sus resultados
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer, minimum: 1}
+      responses:
+        '200': {description: 'Publicación retirada'}
+        '409': {description: 'Otro administrador modificó la publicación'}
 components:
   securitySchemes:
     bearerAuth:
@@ -550,6 +1015,40 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
+    CatalogSearch:
+      name: q
+      in: query
+      required: false
+      description: Título (y original cuando existe); se recortan espacios. Vacío conserva el listado sin filtros.
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 80
+    CatalogGenre:
+      name: genre
+      in: query
+      required: false
+      description: Coincidencia exacta de género sin distinguir mayúsculas y tras recortar espacios.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 80
+    CatalogLimit:
+      name: limit
+      in: query
+      required: false
+      description: Activa paginación; por defecto 24 cuando hay q, genre o cursor.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 24
+    CatalogCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Valor opaco next_cursor de la página anterior, ligado a q y genre.
+      schema:
+        type: string
     ProfileID:
       name: X-Profile-ID
       in: header
@@ -569,6 +1068,22 @@ components:
       in: header
       required: true
       description: Grant opaco y efímero. No se persiste en el cliente.
+      schema:
+        type: string
+        writeOnly: true
+    ProfileManagement:
+      name: X-Profile-Management
+      in: header
+      required: false
+      description: Prueba opaca emitida por POST /profiles/management-grants para esta sesión JWT. Para POST /profiles se omite solo al crear el primer ADULT.
+      schema:
+        type: string
+        writeOnly: true
+    ProfileUnlock:
+      name: X-Profile-Unlock
+      in: header
+      required: false
+      description: Prueba temporal ligada a la sesión y al perfil seleccionado; obligatoria si el perfil tiene PIN de entrada.
       schema:
         type: string
         writeOnly: true
@@ -632,6 +1147,38 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
   schemas:
+    AdScheduleDraftV2:
+      type: object
+      required: [version, timezone, first_date, last_date, days, windows, exceptions]
+      properties:
+        version: {type: integer, const: 2}
+        timezone: {type: string, const: America/Lima}
+        first_date: {type: string, format: date}
+        last_date: {type: string, format: date}
+        days: {type: array, minItems: 1, maxItems: 7, uniqueItems: true, items: {type: integer, minimum: 0, maximum: 6}}
+        windows:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            type: object
+            required: [start, end]
+            properties:
+              start: {type: integer, minimum: 0, maximum: 23}
+              end: {type: integer, minimum: 1, maximum: 24}
+        exceptions: {type: array, items: {type: string, format: date}}
+    ManagementGrant:
+      type: object
+      additionalProperties: false
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+          writeOnly: true
+          description: Prueba opaca para X-Profile-Management.
+        expires_at:
+          type: string
+          format: date-time
     LoginRequest:
       type: object
       additionalProperties: false
@@ -655,7 +1202,7 @@ components:
           maxLength: 64
         platform:
           type: string
-          enum: [ANDROID_TV]
+          enum: [ANDROID_TV, WEBOS_TV, TIZEN_TV]
     DeviceAuthorization:
       type: object
       required: [device_code, user_code, verification_uri, verification_uri_complete, expires_in_seconds, interval_seconds]
@@ -718,7 +1265,7 @@ components:
               minimum: 1
     Profile:
       type: object
-      required: [id, name, type, avatar_url, principal, maturity_level]
+      required: [id, name, type, avatar_key, principal, has_profile_pin]
       properties:
         id:
           type: string
@@ -727,12 +1274,18 @@ components:
           type: string
         type:
           type: string
-          enum: [ADULT, KIDS]
+          enum: [ADULT, TEEN, KIDS]
         avatar_url:
           type: [string, 'null']
           format: uri
         principal:
           type: boolean
+        has_profile_pin:
+          type: boolean
+          description: Indica si el perfil tiene PIN de entrada; no revela el PIN ni su hash.
+        adult_pin_configured:
+          type: boolean
+          description: Solo en perfiles ADULT. Indica si ese perfil tiene su propio PIN 18+; no revela PIN ni hash.
         maturity_level:
           type: integer
           enum: [0, 7, 13, 16, 18]
@@ -747,7 +1300,7 @@ components:
           maxLength: 40
         type:
           type: string
-          enum: [ADULT, KIDS]
+          enum: [ADULT, TEEN, KIDS]
         avatar_key:
           type: string
           enum: [cyan, blue, violet, orange, green]
@@ -783,15 +1336,59 @@ components:
           type: string
           pattern: '^[0-9]{4}$'
           writeOnly: true
+    GenerateAdultPinRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        current_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+          description: PIN 18+ vigente del ADULT seleccionado, si ya existe.
+        reauth_dni:
+          type: string
+          pattern: '^[0-9]{8,12}$'
+          writeOnly: true
+          description: DNI del titular principal; usar junto con reauth_password solo para recuperación en Dev/Staging con proveedor simulado.
+        reauth_password:
+          type: string
+          writeOnly: true
+          description: Clave del titular principal; nunca registrar ni devolver.
+    SetProfileEntryPinRequest:
+      type: object
+      additionalProperties: false
+      required: [new_pin]
+      properties:
+        current_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+          description: Si se omite, el management grant reautenticado autoriza la recuperación del PIN olvidado.
+        new_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+    DeleteProfileEntryPinRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        current_pin:
+          type: string
+          pattern: '^[0-9]{4}$'
+          writeOnly: true
+          description: Si se omite, el management grant reautenticado autoriza quitar un PIN olvidado.
     CreateParentalGrantRequest:
       type: object
       additionalProperties: false
-      required: [pin]
+      required: [pin, profile_id]
       properties:
         pin:
           type: string
           pattern: '^[0-9]{4}$'
           writeOnly: true
+        profile_id:
+          type: string
+          format: uuid
     ParentalGrantResponse:
       type: object
       required: [token, expires_at]
@@ -849,6 +1446,14 @@ components:
         logo_url:
           type: [string, 'null']
           format: uri
+        artwork_url:
+          type: [string, 'null']
+          format: uri
+          description: Para un canal adulto bloqueado apunta solo al derivado borroso; nunca al original.
+        is_locked:
+          type: boolean
+        requires_adult_pin:
+          type: boolean
         age_rating:
           type: string
         adult:

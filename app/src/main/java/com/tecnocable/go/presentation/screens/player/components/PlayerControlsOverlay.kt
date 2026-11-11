@@ -1,5 +1,9 @@
 package com.tecnocable.go.presentation.screens.player.components
 
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,6 +69,7 @@ import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.player.PlayerContent
 import com.tecnocable.go.presentation.screens.player.PlayerSecondaryAction
+import com.tecnocable.go.presentation.screens.player.canOfferPlaybackSpeed
 import com.tecnocable.go.presentation.screens.player.chromeCapabilities
 import com.tecnocable.go.presentation.screens.player.secondaryActionsFor
 import com.tecnocable.go.presentation.screens.player.shouldPollPlayerChrome
@@ -90,14 +95,26 @@ fun PlayerControlsOverlay(
     onDismiss: () -> Unit,
     scrubPositionMs: Long? = null,
     autoHideDelayMs: Long = 5_000,
+    onScrubRequested: ((Long) -> Unit)? = null,
 ) {
     var positionMs by remember(player) { mutableLongStateOf(0L) }
     var durationMs by remember(player) { mutableLongStateOf(0L) }
     var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var isSeekable by remember(player) { mutableStateOf(player.isCurrentMediaItemSeekable) }
     val playFocusRequester = remember(player) { FocusRequester() }
-    val firstSecondaryFocusRequester = remember(player) { FocusRequester() }
     val capabilities = content.chromeCapabilities()
+    val availableActions = secondaryActionsFor(capabilities).filter {
+        it != PlayerSecondaryAction.Speed || canOfferPlaybackSpeed(
+            content.isLive,
+            player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH),
+        )
+    }
+    val secondaryFocusRequesters = remember(player) {
+        PlayerSecondaryAction.entries.associateWith { FocusRequester() }
+    }
+    val firstSecondaryFocusRequester = availableActions.firstOrNull()
+        ?.let(secondaryFocusRequesters::getValue) ?: playFocusRequester
+    var returnToAction by remember(player) { mutableStateOf<PlayerSecondaryAction?>(null) }
 
     LaunchedEffect(player, showControls) {
         if (!shouldPollPlayerChrome(showControls)) return@LaunchedEffect
@@ -109,16 +126,21 @@ fun PlayerControlsOverlay(
             delay(500)
         }
     }
-    LaunchedEffect(showControls, controlsLocked) {
-        if (showControls && !controlsLocked) runCatching { playFocusRequester.requestFocus() }
+    LaunchedEffect(showControls, controlsLocked, scrubPositionMs == null) {
+        if (showControls && !controlsLocked && scrubPositionMs == null) {
+            val target = returnToAction?.takeIf(availableActions::contains)
+                ?.let(secondaryFocusRequesters::getValue) ?: playFocusRequester
+            runCatching { target.requestFocus() }
+            returnToAction = null
+        }
     }
-    LaunchedEffect(showControls, interactionKey, controlsLocked) {
-        if (!showControls || controlsLocked) return@LaunchedEffect
+    LaunchedEffect(player, showControls, interactionKey, controlsLocked, isPlaying, scrubPositionMs) {
+        if (!showControls || controlsLocked || !isPlaying || scrubPositionMs != null) return@LaunchedEffect
         delay(autoHideDelayMs)
         if (player.isPlaying) onDismiss()
     }
 
-    AnimatedVisibility(
+    if (!controlsLocked) AnimatedVisibility(
         visible = showControls,
         enter = fadeIn(tween(160)),
         exit = fadeOut(tween(160)),
@@ -127,8 +149,8 @@ fun PlayerControlsOverlay(
             modifier = Modifier.fillMaxSize().background(playerChromeGradient()),
             contentAlignment = Alignment.Center,
         ) {
-            PlayerTopChrome(content = content, onBack = onBack)
-            CenterTransport(
+            PlayerTopChrome(content = content, onBack = onBack, backEnabled = scrubPositionMs == null)
+            if (scrubPositionMs == null) CenterTransport(
                 isPlaying = isPlaying,
                 enabled = capabilities.showProgress && isSeekable,
                 onPlayPause = {
@@ -136,29 +158,35 @@ fun PlayerControlsOverlay(
                         player.pause()
                         onPaused()
                     } else {
+                        if (player.playbackState == Player.STATE_ENDED) player.seekTo(0L)
                         player.play()
                     }
                 },
-                onReplay = { player.seekTo(max(0L, player.currentPosition - 10_000L)) },
+                onReplay = {
+                    if (onScrubRequested != null) onScrubRequested(-10_000L)
+                    else player.seekTo(max(0L, player.currentPosition - 10_000L))
+                },
                 onForward = {
                     val end = player.duration.takeUnless { it == C.TIME_UNSET }?.coerceAtLeast(0L) ?: Long.MAX_VALUE
-                    player.seekTo(min(end, player.currentPosition + 10_000L))
+                    if (onScrubRequested != null) onScrubRequested(10_000L)
+                    else player.seekTo(min(end, player.currentPosition + 10_000L))
                 },
                 playFocusRequester = playFocusRequester,
                 firstSecondaryFocusRequester = firstSecondaryFocusRequester,
             )
             PlayerBottomChrome(
                 content = content,
+                actions = availableActions,
                 positionMs = scrubPositionMs ?: positionMs,
                 durationMs = durationMs,
                 isScrubbing = scrubPositionMs != null,
-                onOpenSpeed = onOpenSpeed,
-                onOpenAudioAndSubtitles = onOpenAudioAndSubtitles,
-                onOpenMoreOptions = onOpenMoreOptions,
+                onOpenSpeed = { returnToAction = PlayerSecondaryAction.Speed; onOpenSpeed() },
+                onOpenAudioAndSubtitles = { returnToAction = PlayerSecondaryAction.AudioAndSubtitles; onOpenAudioAndSubtitles() },
+                onOpenMoreOptions = { returnToAction = PlayerSecondaryAction.MoreOptions; onOpenMoreOptions() },
                 onOpenEpisodes = onOpenEpisodes,
                 onPlayNextEpisode = onPlayNextEpisode,
                 playFocusRequester = playFocusRequester,
-                firstSecondaryFocusRequester = firstSecondaryFocusRequester,
+                secondaryFocusRequesters = secondaryFocusRequesters,
             )
         }
     }
@@ -173,14 +201,15 @@ private fun playerChromeGradient() = Brush.verticalGradient(
 )
 
 @Composable
-private fun PlayerTopChrome(content: PlayerContent, onBack: () -> Unit) {
+private fun PlayerTopChrome(content: PlayerContent, onBack: () -> Unit, backEnabled: Boolean) {
     Box(
-        modifier = Modifier.fillMaxWidth().padding(start = 48.dp, end = 48.dp, top = 32.dp).testTag("player-top-chrome"),
+        modifier = Modifier.fillMaxWidth().padding(start = LocalClientLayout.current.horizontalPadding, end = LocalClientLayout.current.horizontalPadding, top = LocalClientLayout.current.verticalPadding).testTag("player-top-chrome"),
     ) {
         PlayerIconButton(
             label = stringResource(R.string.player_control_back),
             icon = Icons.AutoMirrored.Filled.ArrowBack,
             tag = "player-back",
+            enabled = backEnabled,
             modifier = Modifier.align(Alignment.CenterStart),
             onClick = onBack,
         )
@@ -219,7 +248,7 @@ private fun CenterTransport(
     firstSecondaryFocusRequester: FocusRequester,
 ) {
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 48.dp).testTag("player-center-transport"),
+        modifier = Modifier.fillMaxSize().padding(horizontal = LocalClientLayout.current.horizontalPadding).testTag("player-center-transport"),
     ) {
         val controlOffset = 32.dp
         PlayerIconButton(
@@ -257,6 +286,7 @@ private fun CenterTransport(
 @Composable
 private fun BoxScope.PlayerBottomChrome(
     content: PlayerContent,
+    actions: List<PlayerSecondaryAction>,
     positionMs: Long,
     durationMs: Long,
     isScrubbing: Boolean,
@@ -266,11 +296,11 @@ private fun BoxScope.PlayerBottomChrome(
     onOpenEpisodes: () -> Unit,
     onPlayNextEpisode: () -> Unit,
     playFocusRequester: FocusRequester,
-    firstSecondaryFocusRequester: FocusRequester,
+    secondaryFocusRequesters: Map<PlayerSecondaryAction, FocusRequester>,
 ) {
     val capabilities = content.chromeCapabilities()
     Column(
-        modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 1_200.dp).fillMaxWidth(.88f).padding(bottom = 28.dp),
+        modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 1_200.dp).fillMaxWidth().padding(start = LocalClientLayout.current.horizontalPadding, end = LocalClientLayout.current.horizontalPadding, bottom = LocalClientLayout.current.verticalPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -284,15 +314,15 @@ private fun BoxScope.PlayerBottomChrome(
                 modifier = Modifier.testTag("player-live-status"),
             )
         }
-        SecondaryActionsRow(
-            actions = secondaryActionsFor(capabilities),
+        if (!isScrubbing) SecondaryActionsRow(
+            actions = actions,
             onOpenSpeed = onOpenSpeed,
             onOpenAudioAndSubtitles = onOpenAudioAndSubtitles,
             onOpenMoreOptions = onOpenMoreOptions,
             onOpenEpisodes = onOpenEpisodes,
             onPlayNextEpisode = onPlayNextEpisode,
             playFocusRequester = playFocusRequester,
-            firstSecondaryFocusRequester = firstSecondaryFocusRequester,
+            secondaryFocusRequesters = secondaryFocusRequesters,
         )
     }
 }
@@ -324,14 +354,14 @@ private fun SecondaryActionsRow(
     onOpenEpisodes: () -> Unit,
     onPlayNextEpisode: () -> Unit,
     playFocusRequester: FocusRequester,
-    firstSecondaryFocusRequester: FocusRequester,
+    secondaryFocusRequesters: Map<PlayerSecondaryAction, FocusRequester>,
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.testTag("player-secondary-actions"),
+        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp).testTag("player-secondary-actions"),
     ) {
-        actions.forEachIndexed { index, action ->
+        actions.forEach { action ->
             val label = when (action) {
                 PlayerSecondaryAction.Speed -> stringResource(R.string.player_control_speed)
                 PlayerSecondaryAction.Episodes -> stringResource(R.string.player_control_episodes)
@@ -351,7 +381,7 @@ private fun SecondaryActionsRow(
                 icon = icon,
                 tag = "player-secondary-${action.name}",
                 modifier = Modifier
-                    .then(if (index == 0) Modifier.focusRequester(firstSecondaryFocusRequester) else Modifier)
+                    .focusRequester(secondaryFocusRequesters.getValue(action))
                     .focusProperties { up = playFocusRequester },
                 onClick = when (action) {
                     PlayerSecondaryAction.Speed -> onOpenSpeed
@@ -386,8 +416,8 @@ private fun PlayerIconButton(
             .then(
                 if (focused) {
                     Modifier
-                        .background(Color.White.copy(alpha = .14f), CircleShape)
-                        .border(2.dp, Color.White.copy(alpha = .86f), CircleShape)
+                        .background(TecnocableColors.Cyan400.copy(alpha = .18f), CircleShape)
+                        .border(2.dp, TecnocableColors.Cyan400, CircleShape)
                 } else {
                     Modifier
                 },
@@ -421,8 +451,8 @@ private fun PlayerSecondaryButton(
             .then(
                 if (focused) {
                     Modifier
-                        .background(Color.White.copy(alpha = .14f), MaterialTheme.shapes.small)
-                        .border(2.dp, Color.White.copy(alpha = .86f), MaterialTheme.shapes.small)
+                        .background(TecnocableColors.Cyan400.copy(alpha = .18f), MaterialTheme.shapes.small)
+                        .border(2.dp, TecnocableColors.Cyan400, MaterialTheme.shapes.small)
                 } else {
                     Modifier
                 },

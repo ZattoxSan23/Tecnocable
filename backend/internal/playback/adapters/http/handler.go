@@ -14,7 +14,7 @@ import (
 
 type playbackUseCase interface {
 	Create(context.Context, application.CreateCommand) (domain.Info, error)
-	Heartbeat(context.Context, string, string) error
+	Heartbeat(context.Context, string, string, ...string) error
 	Release(context.Context, string, string) error
 }
 
@@ -89,7 +89,7 @@ func (handler Handler) Heartbeat(response nethttp.ResponseWriter, request *netht
 		writeError(response, nethttp.StatusBadRequest, "INVALID_PLAYBACK", "Playback inválido")
 		return
 	}
-	if err := handler.playback.Heartbeat(request.Context(), authhttp.CustomerRef(request.Context()), playbackID); err != nil {
+	if err := handler.playback.Heartbeat(request.Context(), authhttp.CustomerRef(request.Context()), playbackID, request.Header.Get("X-Parental-Grant")); err != nil {
 		writePlaybackError(response, err)
 		return
 	}

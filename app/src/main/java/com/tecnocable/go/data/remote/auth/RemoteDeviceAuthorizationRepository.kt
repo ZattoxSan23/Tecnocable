@@ -32,7 +32,7 @@ class RemoteDeviceAuthorizationRepository @Inject constructor(
     override suspend fun exchange(deviceCode: String): DeviceAuthorizationStatus = try {
         val response = remote.exchangeDeviceAuthorization(deviceCode)
         val session = response.toSession() ?: return DeviceAuthorizationStatus.Failed
-        tokens.save(response.accessToken, response.refreshToken)
+        tokens.save(response.accessToken, response.refreshToken, response.sessionId)
         sessions.saveSession(session)
         DeviceAuthorizationStatus.Authorized(session)
     } catch (error: CancellationException) {
@@ -49,13 +49,13 @@ class RemoteDeviceAuthorizationRepository @Inject constructor(
 }
 
 internal fun AuthSessionDto.toSession(): Session? {
-    val profile = profiles.firstOrNull { it.principal } ?: profiles.firstOrNull() ?: return null
+    val profile = profiles.firstOrNull { it.principal } ?: profiles.firstOrNull()
     return Session(
         user = User(
             id = customer.customerRef,
             displayName = customer.displayName,
             plan = Plan(customer.plan.code, customer.plan.name, customer.plan.maxConcurrentStreams),
         ),
-        activeProfileId = profile.id,
+        activeProfileId = profile?.id.orEmpty(),
     )
 }

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,12 +26,13 @@ type mutationUseCase interface {
 	Create(context.Context, string, application.Command) (authdomain.Profile, error)
 	Update(context.Context, string, string, application.UpdateCommand) (authdomain.Profile, error)
 	ResolveCreateCommand(context.Context, application.Command) (application.Command, error)
-	AuthorizeMutation(context.Context, string, string) error
+	AuthorizeCreate(context.Context, string, string, string, application.Command) (bool, error)
+	AuthorizeManagement(context.Context, string, string, string) error
 	GetSettings(context.Context, string) (profiledomain.ParentalSettings, error)
 	UpdateSettings(context.Context, profiledomain.ParentalSettings, string) error
 	ListTemplates(context.Context) ([]profiledomain.ProfileTemplate, error)
-	SetPIN(context.Context, string, string, string) error
 	CreateGrant(context.Context, string, string) (application.Grant, error)
+	CreateAdultGrant(context.Context, string, string, string) (application.Grant, error)
 }
 
 type grantChecker interface {
@@ -40,6 +42,75 @@ type grantChecker interface {
 type Handler struct {
 	profiles  profileUseCase
 	mutations mutationUseCase
+}
+
+type profilePINUseCase interface {
+	SetProfilePIN(context.Context, string, string, string, string) error
+	RecoverProfilePIN(context.Context, string, string, string) error
+	DeleteProfilePIN(context.Context, string, string, string) error
+	RecoverDeleteProfilePIN(context.Context, string, string) error
+	VerifyProfilePIN(context.Context, string, string, string) error
+}
+type managementGrantUseCase interface {
+	CreateManagementGrant(context.Context, string, string, time.Time, string, string) (application.Grant, error)
+	RevokeManagementGrant(context.Context, string, string) error
+}
+
+func (handler Handler) ManagementGrant(response nethttp.ResponseWriter, request *nethttp.Request) {
+	var input *struct {
+		DNI      string `json:"dni"`
+		Password string `json:"password"`
+	}
+	if !decodeJSON(response, request, &input) || input == nil || !validReauthDNI(input.DNI) || input.Password == "" || len(input.Password) > 128 {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Credenciales inválidas")
+		return
+	}
+	useCase, ok := handler.profiles.(managementGrantUseCase)
+	if !ok {
+		writeMutationError(response, application.ErrParentalUnavailable)
+		return
+	}
+	session := authhttp.Session(request.Context())
+	grant, err := useCase.CreateManagementGrant(request.Context(), authhttp.CustomerRef(request.Context()), session.JTI, session.ExpiresAt, input.DNI, input.Password)
+	if err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusOK, map[string]string{"token": grant.Token, "expires_at": grant.ExpiresAt.UTC().Format(time.RFC3339)})
+}
+
+func (handler Handler) RevokeManagementGrant(response nethttp.ResponseWriter, request *nethttp.Request) {
+	useCase, ok := handler.profiles.(managementGrantUseCase)
+	if !ok {
+		writeMutationError(response, application.ErrParentalUnavailable)
+		return
+	}
+	if err := useCase.RevokeManagementGrant(request.Context(), authhttp.CustomerRef(request.Context()), authhttp.Session(request.Context()).JTI); err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (handler Handler) authorizeManagement(request *nethttp.Request) error {
+	if handler.mutations == nil {
+		return application.ErrParentalUnavailable
+	}
+	return handler.mutations.AuthorizeManagement(request.Context(), authhttp.CustomerRef(request.Context()), authhttp.Session(request.Context()).JTI, request.Header.Get("X-Profile-Management"))
+}
+
+type adultPINGenerator interface {
+	GenerateAdultPINWithAuthorization(context.Context, string, string, string, string, string) (application.AdultPINGeneration, error)
+}
+type adultPINSetter interface {
+	SetPIN(context.Context, string, string, string, string) error
+}
+type adultGrantRevoker interface {
+	RevokeAdultGrant(context.Context, string, string, string) error
+}
+type entryUseCase interface {
+	UnlockEntry(context.Context, string, string, string, string, time.Time) (application.Grant, error)
+	RevokeEntry(context.Context, string, string, string) error
 }
 
 // NewHandler keeps List independently constructible while making the mutation
@@ -73,7 +144,8 @@ type setPINRequest struct {
 }
 
 type createGrantRequest struct {
-	PIN string `json:"pin"`
+	PIN       string `json:"pin"`
+	ProfileID string `json:"profile_id"`
 }
 
 type parentalSettingsRequest struct {
@@ -114,13 +186,15 @@ func (handler Handler) Create(response nethttp.ResponseWriter, request *nethttp.
 		err = application.ErrValidation
 	}
 	customer := authhttp.CustomerRef(request.Context())
+	var bootstrap bool
 	if err == nil {
-		err = handler.mutations.AuthorizeMutation(request.Context(), customer, request.Header.Get("X-Parental-Grant"))
+		bootstrap, err = handler.mutations.AuthorizeCreate(request.Context(), customer, authhttp.Session(request.Context()).JTI, request.Header.Get("X-Profile-Management"), command)
 	}
 	if err != nil {
 		writeMutationError(response, err)
 		return
 	}
+	command.BootstrapOnly = bootstrap
 	profile, err := handler.mutations.Create(request.Context(), customer, command)
 	if err != nil {
 		writeMutationError(response, err)
@@ -150,7 +224,7 @@ func (handler Handler) Update(response nethttp.ResponseWriter, request *nethttp.
 		return
 	}
 	customer := authhttp.CustomerRef(request.Context())
-	if err := handler.mutations.AuthorizeMutation(request.Context(), customer, request.Header.Get("X-Parental-Grant")); err != nil {
+	if err := handler.authorizeManagement(request); err != nil {
 		writeMutationError(response, err)
 		return
 	}
@@ -221,16 +295,190 @@ func (handler Handler) ListTemplates(response nethttp.ResponseWriter, request *n
 }
 
 func (handler Handler) SetPIN(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.Header.Get("X-Profile-ID")
+	if _, err := uuid.Parse(profileID); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
+		return
+	}
 	var input *setPINRequest
 	if !decodeJSON(response, request, &input) || input == nil || input.NewPIN == "" {
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
 		return
 	}
-	if handler.mutations == nil {
+	useCase, ok := handler.profiles.(adultPINSetter)
+	if !ok {
 		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
 		return
 	}
-	if err := handler.mutations.SetPIN(request.Context(), authhttp.CustomerRef(request.Context()), input.CurrentPIN, input.NewPIN); err != nil {
+	if err := useCase.SetPIN(request.Context(), authhttp.CustomerRef(request.Context()), profileID, input.CurrentPIN, input.NewPIN); err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (handler Handler) GenerateAdultPIN(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.Header.Get("X-Profile-ID")
+	if _, err := uuid.Parse(profileID); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
+		return
+	}
+	useCase, ok := handler.profiles.(adultPINGenerator)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	var input struct {
+		CurrentPIN     string `json:"current_pin"`
+		ReauthDNI      string `json:"reauth_dni"`
+		ReauthPassword string `json:"reauth_password"`
+	}
+	body, err := io.ReadAll(nethttp.MaxBytesReader(response, request.Body, maxRequestBytes))
+	if err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+		return
+	}
+	if len(body) > 0 {
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		if !decodeJSON(response, request, &input) {
+			writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+			return
+		}
+	}
+	if (input.ReauthDNI == "") != (input.ReauthPassword == "") ||
+		(input.ReauthDNI != "" && (!validReauthDNI(input.ReauthDNI) || len(input.ReauthPassword) > 128 || input.CurrentPIN != "")) {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+		return
+	}
+	result, err := useCase.GenerateAdultPINWithAuthorization(request.Context(), authhttp.CustomerRef(request.Context()), profileID, input.CurrentPIN, input.ReauthDNI, input.ReauthPassword)
+	if err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusOK, result)
+}
+func validReauthDNI(value string) bool {
+	if len(value) < 8 || len(value) > 12 {
+		return false
+	}
+	for _, ch := range value {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+func (handler Handler) RevokeAdultGrant(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.PathValue("profile_id")
+	if _, err := uuid.Parse(profileID); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Perfil inválido")
+		return
+	}
+	useCase, ok := handler.profiles.(adultGrantRevoker)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	if err := useCase.RevokeAdultGrant(request.Context(), authhttp.CustomerRef(request.Context()), profileID, request.Header.Get("X-Parental-Grant")); err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (handler Handler) SetProfilePIN(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.PathValue("profile_id")
+	var input *setPINRequest
+	if _, err := uuid.Parse(profileID); err != nil || !decodeJSON(response, request, &input) || input == nil || input.NewPIN == "" {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+		return
+	}
+	useCase, ok := handler.profiles.(profilePINUseCase)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	if err := handler.authorizeManagement(request); err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	var err error
+	if input.CurrentPIN == "" {
+		err = useCase.RecoverProfilePIN(request.Context(), authhttp.CustomerRef(request.Context()), profileID, input.NewPIN)
+	} else {
+		err = useCase.SetProfilePIN(request.Context(), authhttp.CustomerRef(request.Context()), profileID, input.CurrentPIN, input.NewPIN)
+	}
+	if err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (handler Handler) DeleteProfilePIN(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.PathValue("profile_id")
+	var input *struct {
+		CurrentPIN string `json:"current_pin"`
+	}
+	if _, err := uuid.Parse(profileID); err != nil || !decodeJSON(response, request, &input) || input == nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+		return
+	}
+	useCase, ok := handler.profiles.(profilePINUseCase)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	if err := handler.authorizeManagement(request); err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	var err error
+	if input.CurrentPIN == "" {
+		err = useCase.RecoverDeleteProfilePIN(request.Context(), authhttp.CustomerRef(request.Context()), profileID)
+	} else {
+		err = useCase.DeleteProfilePIN(request.Context(), authhttp.CustomerRef(request.Context()), profileID, input.CurrentPIN)
+	}
+	if err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func (handler Handler) VerifyProfilePIN(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.PathValue("profile_id")
+	var input *createGrantRequest
+	if _, err := uuid.Parse(profileID); err != nil || !decodeJSON(response, request, &input) || input == nil || input.PIN == "" {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
+		return
+	}
+	useCase, ok := handler.profiles.(entryUseCase)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	session := authhttp.Session(request.Context())
+	grant, err := useCase.UnlockEntry(request.Context(), authhttp.CustomerRef(request.Context()), profileID, session.SessionID, input.PIN, session.ExpiresAt)
+	if err != nil {
+		writeMutationError(response, err)
+		return
+	}
+	writeJSON(response, nethttp.StatusOK, map[string]string{"token": grant.Token, "expires_at": grant.ExpiresAt.UTC().Format(time.RFC3339), "session_id": session.SessionID})
+}
+
+func (handler Handler) RevokeProfileUnlock(response nethttp.ResponseWriter, request *nethttp.Request) {
+	profileID := request.PathValue("profile_id")
+	if _, err := uuid.Parse(profileID); err != nil {
+		writeError(response, nethttp.StatusBadRequest, "INVALID_PROFILE", "Perfil inválido")
+		return
+	}
+	useCase, ok := handler.profiles.(entryUseCase)
+	if !ok {
+		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
+		return
+	}
+	if err := useCase.RevokeEntry(request.Context(), authhttp.CustomerRef(request.Context()), profileID, authhttp.Session(request.Context()).SessionID); err != nil {
 		writeMutationError(response, err)
 		return
 	}
@@ -239,7 +487,7 @@ func (handler Handler) SetPIN(response nethttp.ResponseWriter, request *nethttp.
 
 func (handler Handler) CreateGrant(response nethttp.ResponseWriter, request *nethttp.Request) {
 	var input *createGrantRequest
-	if !decodeJSON(response, request, &input) || input == nil || input.PIN == "" {
+	if !decodeJSON(response, request, &input) || input == nil || input.PIN == "" || input.ProfileID == "" {
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de PIN inválidos")
 		return
 	}
@@ -247,7 +495,7 @@ func (handler Handler) CreateGrant(response nethttp.ResponseWriter, request *net
 		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")
 		return
 	}
-	grant, err := handler.mutations.CreateGrant(request.Context(), authhttp.CustomerRef(request.Context()), input.PIN)
+	grant, err := handler.mutations.CreateAdultGrant(request.Context(), authhttp.CustomerRef(request.Context()), input.ProfileID, input.PIN)
 	if err != nil {
 		writeMutationError(response, err)
 		return
@@ -303,11 +551,15 @@ func parentalSettingsResponse(settings profiledomain.ParentalSettings) map[strin
 }
 
 func profileResponse(profile authdomain.Profile) map[string]any {
-	return map[string]any{
+	response := map[string]any{
 		"id": profile.ID, "name": profile.Name, "type": profile.Type,
-		"avatar_url": nil, "principal": profile.Principal,
+		"avatar_key": profile.AvatarKey, "principal": profile.Principal, "has_profile_pin": profile.HasProfilePIN,
 		"maturity_level": profile.MaturityLevel,
 	}
+	if profile.Type == authdomain.ProfileAdult {
+		response["adult_pin_configured"] = profile.AdultPINConfigured
+	}
+	return response
 }
 
 func writeMutationError(response nethttp.ResponseWriter, err error) {
@@ -316,11 +568,17 @@ func writeMutationError(response nethttp.ResponseWriter, err error) {
 		writeError(response, nethttp.StatusConflict, "PROFILE_LIMIT", "Se alcanzó el límite de perfiles")
 	case errors.Is(err, application.ErrProfileNotFound):
 		writeError(response, nethttp.StatusNotFound, "PROFILE_NOT_FOUND", "Perfil no encontrado")
+	case errors.Is(err, application.ErrProfileUnlockRequired):
+		writeError(response, nethttp.StatusForbidden, "PROFILE_UNLOCK_REQUIRED", "Se requiere desbloquear el perfil")
+	case errors.Is(err, application.ErrManagementAuthorizationRequired):
+		writeError(response, nethttp.StatusForbidden, "PROFILE_MANAGEMENT_REQUIRED", "Se requiere reautenticación para gestionar perfiles")
 	case errors.Is(err, application.ErrValidation):
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos enviados inválidos")
 	case errors.Is(err, application.ErrParentalSetupRequired):
 		writeError(response, nethttp.StatusForbidden, "PARENTAL_SETUP_REQUIRED", "Se requiere configurar un PIN parental")
-	case errors.Is(err, application.ErrParentalAuthorizationRequired), errors.Is(err, application.ErrCurrentPINRequired), errors.Is(err, application.ErrInvalidPIN):
+	case errors.Is(err, application.ErrInvalidPIN):
+		writeError(response, nethttp.StatusForbidden, "PARENTAL_PIN_INVALID", "PIN incorrecto")
+	case errors.Is(err, application.ErrParentalAuthorizationRequired), errors.Is(err, application.ErrCurrentPINRequired):
 		writeError(response, nethttp.StatusForbidden, "PARENTAL_AUTHORIZATION_REQUIRED", "Se requiere autorización parental")
 	case errors.Is(err, application.ErrParentalUnavailable):
 		writeError(response, nethttp.StatusServiceUnavailable, "PARENTAL_UNAVAILABLE", "El control parental no está disponible")

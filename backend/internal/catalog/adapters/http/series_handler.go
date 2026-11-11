@@ -31,7 +31,7 @@ func (handler SeriesHandler) GetNextEpisode(w http.ResponseWriter, r *http.Reque
 		writeError(w, 404, "CONTENT_UNAVAILABLE", "No hay siguiente episodio")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": item.ID, "title": item.Title, "episode_number": item.EpisodeNumber, "season_number": item.SeasonNumber})
+	writeJSON(w, 200, map[string]any{"id": item.ID, "title": item.Title, "episode_number": item.EpisodeNumber, "season_number": item.SeasonNumber, "adult": item.Adult})
 }
 
 type SeriesHandler struct {
@@ -76,16 +76,40 @@ func (handler SeriesHandler) List(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	query, filtered, err := parseCatalogListQuery(r, query)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_FILTER", "Filtro inválido")
+		return
+	}
 	items, err := handler.service.ListSeries(r.Context(), query)
 	if err != nil {
 		writeError(w, 500, "INTERNAL_ERROR", "No pudimos cargar las series")
 		return
 	}
+	var genres []string
+	if filtered {
+		all, err := handler.service.ListSeries(r.Context(), application.Query{CustomerRef: query.CustomerRef, ProfileID: query.ProfileID, AdultVisible: query.AdultVisible, AdultAccess: query.AdultAccess})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos cargar los géneros")
+			return
+		}
+		genres = authorizedGenres(all, func(item domain.Series) []string { return item.Genres })
+	}
+	next := ""
+	if filtered && len(items) > query.Limit {
+		items = items[:query.Limit]
+		next = catalogCursor(query)
+	}
 	payload := make([]map[string]any, 0, len(items))
 	for _, x := range items {
 		payload = append(payload, seriesPayload(r, x))
 	}
-	writeJSON(w, 200, map[string]any{"items": payload})
+	result := map[string]any{"items": payload}
+	if filtered {
+		result["next_cursor"] = next
+		result["available_genres"] = genres
+	}
+	writeJSON(w, 200, result)
 }
 
 func (handler SeriesHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -134,10 +158,11 @@ func (handler SeriesHandler) GetEpisode(w http.ResponseWriter, r *http.Request) 
 }
 
 func seriesPayload(request *http.Request, item domain.Series) map[string]any {
+	typed, legacy := requestTrailerPayload(request, item.TrailerURL)
 	payload := map[string]any{
-		"id": item.ID, "title": item.Title, "description": item.Description, "year": item.Year, "age_rating": item.AgeRating,
+		"id": item.ID, "title": item.Title, "description": item.Description, "year": item.Year, "age_rating": item.AgeRating, "adult": item.Adult,
 		"genres": item.Genres, "cast": item.Cast, "poster_url": absoluteAssetURL(request, item.PosterURL), "backdrop_url": absoluteAssetURL(request, item.BackdropURL),
-		"trailer_url": item.TrailerURL, "featured": item.Featured, "first_episode_id": item.FirstEpisodeID, "content_advisories": contentAdvisoriesJSON(item.ContentAdvisories),
+		"trailer_url": legacy, "trailer": typed, "trailer_preview_url": item.TrailerPreviewURL, "featured": item.Featured, "first_episode_id": item.FirstEpisodeID, "content_advisories": contentAdvisoriesJSON(item.ContentAdvisories),
 	}
 	if presentation := videoPresentationJSON(item.VideoPresentation); presentation != nil {
 		payload["video_presentation"] = presentation
@@ -156,7 +181,7 @@ func episodePayload(request *http.Request, item domain.Episode) map[string]any {
 	}
 	payload := map[string]any{
 		"id": item.ID, "season_id": item.SeasonID, "series_id": item.SeriesID, "series_title": item.SeriesTitle,
-		"season_number": item.SeasonNumber, "episode_number": item.EpisodeNumber, "title": item.Title, "description": item.Description,
+		"season_number": item.SeasonNumber, "episode_number": item.EpisodeNumber, "title": item.Title, "description": item.Description, "adult": item.Adult, "age_rating": item.AgeRating,
 		"runtime_minutes": item.RuntimeMinutes, "thumbnail_url": absoluteAssetURL(request, item.ThumbnailURL), "artwork_url": absoluteAssetURL(request, item.ArtworkURL),
 		"intro_start_seconds": introStartSeconds, "intro_end_seconds": introEndSeconds, "credits_start_seconds": creditsStartSeconds, "playable": item.Playable, "content_advisories": contentAdvisoriesJSON(item.ContentAdvisories),
 	}

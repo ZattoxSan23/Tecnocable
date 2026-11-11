@@ -49,7 +49,7 @@ internal fun playerAudioPolicy(role: PlayerAudioRole): PlayerAudioPolicy = when 
 }
 
 // ===== PREVIEW SLOT MANAGER (Control de previews concurrentes) =====
-private const val DEFAULT_MAX_CONCURRENT_PREVIEWS = 2
+private const val DEFAULT_MAX_CONCURRENT_PREVIEWS = 1
 
 internal object PreviewSlotManager {
     private var activeCount = 0
@@ -117,6 +117,15 @@ internal fun playerRecoveryAction(errorCode: Int, isLive: Boolean, attempt: Int)
 @OptIn(UnstableApi::class)
 internal object TvPlayerConfig {
     private const val USER_AGENT = "TecnocableGO-AndroidTV/1.0"
+    private const val LIVE_INITIAL_BITRATE_ESTIMATE_BPS = 5_000_000L
+
+    fun initialBitrateEstimate(streamType: StreamType): Long? = when (streamType) {
+        StreamType.HLS -> LIVE_INITIAL_BITRATE_ESTIMATE_BPS
+        StreamType.DASH,
+        StreamType.PROGRESSIVE,
+        StreamType.UNKNOWN,
+        -> null
+    }
 
     fun bufferProfile(streamType: StreamType): PlayerBufferProfile = when (streamType) {
         StreamType.HLS -> PlayerBufferProfile(
@@ -125,6 +134,7 @@ internal object TvPlayerConfig {
             bufferForPlaybackMs = 2_500,
             bufferForPlaybackAfterRebufferMs = 5_000,
         )
+        StreamType.DASH,
         StreamType.PROGRESSIVE,
         StreamType.UNKNOWN,
         -> PlayerBufferProfile(
@@ -141,7 +151,11 @@ internal object TvPlayerConfig {
         audioRole: PlayerAudioRole = PlayerAudioRole.PRIMARY,
     ): ExoPlayer {
         val applicationContext = context.applicationContext
-        val bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(applicationContext)
+        val bandwidthMeter = initialBitrateEstimate(streamType)?.let { estimate ->
+            DefaultBandwidthMeter.Builder(applicationContext)
+                .setInitialBitrateEstimate(estimate)
+                .build()
+        } ?: DefaultBandwidthMeter.getSingletonInstance(applicationContext)
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(USER_AGENT)
             .setConnectTimeoutMs(10_000)
@@ -208,4 +222,12 @@ internal class TvLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
             return ((errorCount - 1).coerceAtLeast(0) * 1_000L).coerceAtMost(5_000L)
         }
     }
+}
+
+/** Protocol is authoritative for opaque private URLs; UNKNOWN preserves Media3 inference. */
+internal fun playbackMimeType(streamType: StreamType): String? = when (streamType) {
+    StreamType.HLS -> androidx.media3.common.MimeTypes.APPLICATION_M3U8
+    StreamType.DASH -> androidx.media3.common.MimeTypes.APPLICATION_MPD
+    StreamType.PROGRESSIVE -> androidx.media3.common.MimeTypes.VIDEO_MP4
+    StreamType.UNKNOWN -> null
 }

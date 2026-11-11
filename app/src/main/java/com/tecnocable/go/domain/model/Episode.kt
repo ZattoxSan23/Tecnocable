@@ -15,6 +15,7 @@ data class Episode(
     val creditsStartSeconds: Long? = null,
     val playable: Boolean = true,
     val seriesId: String? = null,
+    val isAdult: Boolean = false,
     val year: Int? = null,
     val genres: List<String> = emptyList(),
     val ageRating: String? = null,

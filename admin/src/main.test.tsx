@@ -10,12 +10,44 @@ describe("device activation copy", () => {
     expect(source).toContain("El código vence y se usa una sola vez; no es tu PIN parental.");
   });
 });
+describe("expired admin session", () => {
+  it("passes an expiration reason to Login and explains persisted sales", () => {
+    const app = declaration("App");
+    const login = declaration("Login");
+    expect(app).toContain('setExitReason("expired")');
+    expect(app).toContain('reason={exitReason}');
+    expect(login).toContain("La sesión expiró. Vuelve a identificarte.");
+    expect(login).toContain("Las ventas ya guardadas o programadas continúan disponibles.");
+  });
+});
+
+describe("channel source validation feedback", () => {
+  it("explains redirects, unreachable sources and invalid HLS manifests", () => {
+    const feedback = declaration("sourceValidationFailureMessage");
+    expect(feedback).toContain('result.code === "SOURCE_HTTP_ERROR"');
+    expect(feedback).toContain("La señal redirige");
+    expect(feedback).toContain('result.code === "SOURCE_UNREACHABLE"');
+    expect(feedback).toContain("no pudo conectarse a la señal");
+    expect(feedback).toContain('result.code === "INVALID_HLS_MANIFEST"');
+    expect(feedback).toContain("#EXTM3U");
+  });
+});
 
 function declaration(name: string) {
   const start = source.search(new RegExp(`^(?:function|type) ${name}\\b`, "m"));
   if (start < 0) return "";
   return source.slice(start).split(/\n(?=function |type |const Root)/)[0];
 }
+
+describe("manual age review form contracts", () => {
+	for (const name of ["MovieForm", "SeriesAdmin", "MovieEditDialog", "SeriesEditDialog"]) {
+		it(`${name} requires and submits a reason for a changed manual age`, () => {
+			const form = declaration(name);
+			expect(form).toContain("Motivo de clasificación editorial");
+			expect(form).toContain("rating_review_reason:");
+		});
+	}
+});
 
 describe("adult catalog admin contracts", () => {
   it.each(["AdminMovie", "AdminSeries"])("includes adult classification in %s", (name) => {
@@ -51,11 +83,13 @@ describe("adult catalog admin contracts", () => {
 
   it.each(["Channels", "ChannelEditDialog"])("%s inherits by category ID, including renamed categories", (name) => {
     const form = declaration(name);
-    expect(form).toMatch(/categories\.find\(\([^)]*\) => [^.]+\.id === category\)\?\.adult/);
+    expect(form).toContain("const inheritedAdult = categoryAdult");
+    expect(form).toContain("setCategoryAdult(!!");
     expect(form).toContain("inherited={inheritedAdult}");
     expect(form).toContain("adult: adult || inheritedAdult");
     expect(form).not.toMatch(/\.name\s*===\s*["']Adultos/);
-    expect(form).toContain('disabled={session.role !== "SUPER_ADMIN" && x.adult}'.replace("session.role", name === "Channels" ? "session.role" : "role"));
+    expect(form).toContain("disabledReason=");
+    expect(form).toContain("Solo Super Admin");
   });
 
   it.each(["Movies", "Categories", "Channels", "SeriesAdmin"])("%s shows an adult status pill", (name) => {
@@ -101,6 +135,30 @@ describe("adult catalog admin contracts", () => {
   });
 });
 
+describe("catalog age classification import", () => {
+  it("keeps an unknown TMDB age pending instead of assuming ATP", () => {
+    const movie = declaration("MovieForm");
+    const series = declaration("SeriesAdmin");
+    expect(movie).toContain('[ageRating, setAgeRating] = useState("UNRATED")');
+    expect(series).toContain('[seriesAgeRating, setSeriesAgeRating] = useState("UNRATED")');
+    expect(series).toContain('setSeriesAgeRating(detail.age_rating || "UNRATED")');
+    expect(series).toContain('age_rating: seriesAgeRating');
+    expect(series).toContain('seriesAgeRating !== (selectedSeriesMetadata.age_rating || "UNRATED")');
+    expect(movie).toContain('ageRating !== (selected.age_rating || "UNRATED")');
+    expect(series).toContain('label="Clasificación por edades"');
+  });
+
+  it("routes an unverified movie to classification review before publishing", () => {
+    const movieType = declaration("AdminMovie");
+    const movies = declaration("Movies");
+    expect(movieType).toContain("age_rating_source: string;");
+    expect(movies).toContain('item.age_rating_source === "UNVERIFIED"');
+    expect(movies).toContain('setMessage("Revisa y guarda la clasificación por edades antes de publicar.")');
+    expect(movies).toContain("setEditing(item)");
+    expect(movies).toContain('label="Clasificación pendiente"');
+  });
+});
+
 describe("global profile template admin contracts", () => {
   it("restricts both navigation and page rendering to SUPER_ADMIN", () => {
     expect(declaration("Nav")).toMatch(/role === "SUPER_ADMIN"\s*\?\s*\[\["Perfiles predefinidos", "profile-templates"\]\]/);
@@ -120,16 +178,17 @@ describe("global profile template admin contracts", () => {
     expect(page).toContain("setEditing(item)");
   });
 
-  it("removes level 18 and resets the value when switching to KIDS", () => {
+  it("reserves level 18 for adult templates and resets non-adult templates to 16", () => {
     const page = declaration("ProfileTemplates");
-    expect(page).toContain('draft.profile_type === "KIDS" ? [0, 7, 13, 16] : [0, 7, 13, 16, 18]');
-    expect(page).toContain('profile_type === "KIDS" && draft.maturity_level === 18 ? 7 : draft.maturity_level');
+    expect(page).toContain('draft.profile_type === "ADULT" ? [0, 7, 13, 16, 18] : [0, 7, 13, 16]');
+    expect(page).toContain('profile_type !== "ADULT" && draft.maturity_level === 18 ? 16 : draft.maturity_level');
   });
 
-  it("keeps template management free of customer assignment, profile controls and PINs", () => {
+  it("keeps template management free of customer assignment and PIN controls", () => {
     const page = declaration("ProfileTemplates");
     expect(page).not.toBe("");
-    expect(page).not.toMatch(/\bPIN\b|pin_hash|pin_configured|customer_ref|customer_id|\/customers|\/profiles|Asignar|Restablecer/);
+    expect(page).toContain("No administra perfiles ni PIN de clientes.");
+    expect(page).not.toMatch(/pin_hash|pin_configured|customer_ref|customer_id|\/customers|\/profiles|Asignar|Restablecer/);
   });
 
   it("uses labeled native inputs, busy guards, visible errors and no new motion", () => {
@@ -181,18 +240,14 @@ describe("series selection ownership contracts", () => {
     expect(page).not.toContain("setSeasonId((current)");
   });
 
-  it.each([
-    ["Seasons", "seriesId", "seasonsRequest", "setSeasons(x.items)", "const loadEpisodes ="],
-    ["Episodes", "seasonId", "episodesRequest", "setEpisodes(x.items)", "useEffect(() =>"],
-  ])("ignores obsolete and out-of-order %s responses and handles current load errors", (kind, owner, counter, write, end) => {
-    const load = block(`const load${kind} =`, end);
-    expect(load).toContain(`if (!id || id !== selection.current.${owner}) return;`);
-    expect(load).toContain(`const requestId = ++selection.current.${counter}`);
-    const guard = `if (id !== selection.current.${owner} || requestId !== selection.current.${counter}) return;`;
-    expect(load).toContain(guard);
-    expect(load.indexOf(guard)).toBeLessThan(load.indexOf(write));
-    expect(load).toContain("catch (error)");
-    expect(load.match(new RegExp(`requestId !== selection\\.current\\.${counter}`, "g"))).toHaveLength(2);
+  it("uses cancellable paged requests scoped to the selected parent", () => {
+    const search = readFileSync(new URL("./search.ts", import.meta.url), "utf8");
+    expect(page).toContain('"seasons",session,{series_id:seriesId||');
+    expect(page).toContain('"episodes",session,{season_id:seasonId||');
+    expect(search).toContain("controller?.abort()");
+    expect(search).toContain("id===generation&&!activeController.signal.aborted");
+    expect(search).toContain("setRequestError(error instanceof Error?error.message");
+    expect(page).toContain("if(!episodesSearch.loading)setEpisodes(orderEpisodes(episodesSearch.data.items))");
   });
 
   it("keeps current ordinary data editable without resetting an unchanged selection", () => {
@@ -200,12 +255,12 @@ describe("series selection ownership contracts", () => {
     expect(block("const selectSeason =", "const selectSeries =")).toContain("if (selection.current.seasonId === id) return;");
     expect(page).toContain('const readOnly = session.role !== "SUPER_ADMIN" && !!series.find((item) => item.id === seriesId)?.adult');
     expect(page).toContain("disabled={readOnly || !seriesId}");
-    expect(page).toContain("x.items.some((season) => season.id === selection.current.seasonId)");
+    expect(page).toContain("previous.find(v=>v.id===selection.current.seasonId)");
   });
 
   it("does not install a season created for the previously selected series", () => {
     const create = block("const createSeason =", "const updateSeason =");
     expect(create).toContain("if (selection.current.seriesId !== seriesId) return;");
-    expect(create.indexOf("if (selection.current.seriesId !== seriesId) return;")).toBeLessThan(create.indexOf("selectSeason(result.id)"));
+    expect(create.indexOf("if (selection.current.seriesId !== seriesId) return;")).toBeLessThan(create.indexOf("selectSeason(result.id,result)"));
   });
 });

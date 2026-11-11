@@ -3,8 +3,18 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+func TestRouterWithMetricsCountsHealthRoute(t *testing.T) {
+	metrics := NewMetrics()
+	router := NewRouterWithMetrics(NewCompositeReadiness(), metrics)
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/health/live", nil))
+	if !strings.Contains(metrics.String(), `tcgo_http_requests_total{route="GET /health/live",status="200"} 1`) {
+		t.Fatal("health route not measured")
+	}
+}
 
 func TestRouterExposesVersionedHealthEndpoints(t *testing.T) {
 	router := NewRouter(NewCompositeReadiness())

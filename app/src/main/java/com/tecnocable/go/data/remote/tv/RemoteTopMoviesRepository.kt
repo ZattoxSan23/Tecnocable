@@ -4,6 +4,7 @@ import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.remote.RemoteApiException
 import com.tecnocable.go.domain.model.ContentAdvisory
+import com.tecnocable.go.domain.model.Trailer
 import com.tecnocable.go.domain.model.Movie
 import com.tecnocable.go.domain.model.RankedMovie
 import com.tecnocable.go.domain.model.VideoPresentation
@@ -41,10 +42,12 @@ class RemoteTopMoviesRepository @Inject constructor(
         genres = genres,
         cast = cast,
         director = director,
-        isAdult = ageRating.contains("18"),
+        isAdult = adult,
         rating = imdbRating,
         featured = featured,
-        trailerUrl = trailerUrl,
+        trailerUrl = trailerUrl?.takeIf { url -> url.startsWith("https://") && !url.contains("youtube.com") && !url.contains("youtu.be") },
+        trailerPreviewUrl = trailerPreviewUrl?.takeIf { Trailer.fromApi("DIRECT", null, it, "UNCHECKED") != null },
+        trailer = trailer?.let { Trailer.fromApi(it.provider, it.videoId, it.url, it.status) },
         advisories = contentAdvisories.filter(String::isNotBlank).map { label -> ContentAdvisory(label, label) },
         videoPresentation = videoPresentation.toDomain(),
     )

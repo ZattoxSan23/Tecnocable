@@ -1,0 +1,133 @@
+package delivery
+
+import (
+ "context"
+ "errors"
+ "testing"
+ "time"
+ "github.com/google/uuid"
+)
+
+// Characterization only: this file is attached through go -overlay for the plan audit.
+func planAuditSetup(t *testing.T, buyers int) (*Store, []Order, *time.Time, string, string) {
+ t.Helper()
+ s := testStore(t)
+ orders := make([]Order, buyers)
+ for i := range orders { orders[i] = seedOrder(t, s, "SHARE", 0) }
+ lima, _ := time.LoadLocation("America/Lima")
+ hour := time.Date(2026, 10, 16, 19, 0, 0, 0, lima).UTC()
+ now := hour.Add(40 * time.Minute)
+ s.now = func() time.Time { return now }
+ profile, playback := prepareEngine(t, s)
+ ctx := context.Background()
+ for i := range orders {
+  orders[i].StartsAt, orders[i].EndsAt = hour, hour.Add(time.Hour)
+  _, err := s.db.Exec(ctx, `UPDATE ad_orders SET starts_at=$2,ends_at=$3,allowed_hours=$4 WHERE id=$1`, orders[i].ID, hour, hour.Add(time.Hour), []time.Time{hour})
+  if err != nil { t.Fatal(err) }
+  slots := 1
+  if buyers == 1 { slots = 4 }
+  if err := s.Book(ctx, Booking{OrderID:orders[i].ID, Hours:[]time.Time{hour}, Slots:slots}, "plan-audit"); err != nil { t.Fatal(err) }
+ }
+ return s, orders, &now, profile, playback
+}
+
+func planAuditSetPlayback(t *testing.T, s *Store, profile, playback string, total, continuous float64) {
+ t.Helper()
+ ctx := context.Background()
+ if _, err := s.db.Exec(ctx, `UPDATE audience_profile_clock SET watched_seconds=$2 WHERE profile_id=$1`, profile, total); err != nil { t.Fatal(err) }
+ if _, err := s.db.Exec(ctx, `UPDATE audience_sessions SET state='PLAYING',foreground=true,continuous_playing_seconds=$2,updated_at=$3,lease_expires_at=$3::timestamptz+interval '90 seconds' WHERE session_id=$1`, playback, continuous, s.now()); err != nil { t.Fatal(err) }
+}
+
+func TestPlanAuditLateViewerAgainstOneSoldHour(t *testing.T) {
+ for _, prior := range []int{0,20,40,50,60} {
+  t.Run((time.Duration(prior)*time.Minute).String(), func(t *testing.T) {
+   s, orders, now, profile, playback := planAuditSetup(t, 4)
+   resume := orders[0].StartsAt.Add(40*time.Minute)
+   *now = resume
+   planAuditSetPlayback(t,s,profile,playback,float64(prior*60),0)
+   initial, err := s.Select(context.Background(),"customer",profile,playback)
+   if err != nil || initial != nil { t.Fatalf("entry grace not respected: %+v %v",initial,err) }
+   seconds := max(3600-prior*60,120)
+   *now = resume.Add(time.Duration(seconds)*time.Second)
+   planAuditSetPlayback(t,s,profile,playback,float64(prior*60+seconds),float64(seconds))
+   ad, err := s.Select(context.Background(),"customer",profile,playback)
+   if err != nil { t.Fatal(err) }
+   inside := now.Before(orders[0].EndsAt)
+   if (ad != nil) != inside { t.Fatalf("prior=%d due=%v ad=%+v",prior,*now,ad) }
+   lima,_:=time.LoadLocation("America/Lima")
+   t.Logf("prior=%dmin resume=19:40 first_due=%s sold_hour_ad=%v",prior,now.In(lima).Format("15:04:05"),ad!=nil)
+   if ad == nil {
+    var baseline float64
+    if err := s.db.QueryRow(context.Background(),`SELECT baseline FROM ad_profile_cycles WHERE profile_id=$1`,profile).Scan(&baseline); err != nil || baseline != 0 { t.Fatalf("watch credit discarded: %v %v",baseline,err) }
+   }
+  })
+ }
+}
+
+func planAuditAddViewer(t *testing.T,s *Store) (string,string) {
+ t.Helper()
+ profile,playback := uuid.NewString(),uuid.NewString()
+ ctx:=context.Background()
+ if _,err:=s.db.Exec(ctx,`INSERT INTO profiles(id) VALUES($1)`,profile);err!=nil {t.Fatal(err)}
+ if _,err:=s.db.Exec(ctx,`INSERT INTO audience_profile_clock(profile_id,customer_ref,watched_seconds) VALUES($1,'customer',3600)`,profile);err!=nil {t.Fatal(err)}
+ if _,err:=s.db.Exec(ctx,`INSERT INTO audience_sessions(session_id,customer_ref,profile_id,content_type,content_id,state,foreground,continuous_playing_seconds,updated_at,lease_expires_at) VALUES($1,'customer',$2,'MOVIE',$3,'PLAYING',true,120,$4,$4::timestamptz+interval '90 seconds')`,playback,profile,uuid.NewString(),s.now());err!=nil {t.Fatal(err)}
+ return profile,playback
+}
+
+func TestPlanAuditFourSellersAcrossFortyEligibleProfiles(t *testing.T) {
+ s,orders,_,_,_:=planAuditSetup(t,4)
+ counts:=map[string]int{}
+ for i:=0;i<40;i++ {
+  profile,playback:=planAuditAddViewer(t,s)
+  ad,err:=s.Select(context.Background(),"customer",profile,playback)
+  if err!=nil || ad==nil {t.Fatalf("selection=%+v error=%v",ad,err)}
+  counts[ad.OrderID]++
+ }
+ for i,o:=range orders {if counts[o.ID]!=10 {t.Fatalf("buyer %d got %d",i+1,counts[o.ID])}}
+ t.Log("40 homogeneous eligible opportunities -> buyers A/B/C/D = 10/10/10/10; this measures assignments, not visible confirmations")
+}
+
+func TestPlanAuditTargetMismatchLeavesReservedShareUnused(t *testing.T) {
+ s,orders,_,_,_:=planAuditSetup(t,4)
+ if _,err:=s.db.Exec(context.Background(),`UPDATE ad_campaign_targets SET target_type='MOVIE',target_id=$2 WHERE campaign_id=$1`,orders[0].CampaignID,uuid.NewString());err!=nil {t.Fatal(err)}
+ counts:=map[string]int{}
+ empty:=0
+ for i:=0;i<40;i++ {
+  profile,playback:=planAuditAddViewer(t,s)
+  ad,err:=s.Select(context.Background(),"customer",profile,playback)
+  if err!=nil {t.Fatal(err)}
+  if ad==nil {empty++} else {counts[ad.OrderID]++}
+ }
+ if empty!=10 || counts[orders[0].ID]!=0 {t.Fatalf("empty=%d counts=%v",empty,counts)}
+ t.Logf("40 opportunities with A targeting another movie -> A=0 B=%d C=%d D=%d empty=%d",counts[orders[1].ID],counts[orders[2].ID],counts[orders[3].ID],empty)
+}
+
+func TestPlanAuditOneViewerDoesNotSeeAllFourSellers(t *testing.T) {
+ s,_,now,profile,playback:=planAuditSetup(t,4)
+ planAuditSetPlayback(t,s,profile,playback,3600,120)
+ ad,err:=s.Select(context.Background(),"customer",profile,playback)
+ if err!=nil || ad==nil {t.Fatalf("select=%+v %v",ad,err)}
+ if _,err=s.Authorize(context.Background(),"customer",profile,ad.ID);err!=nil {t.Fatal(err)}
+ *now=now.Add(2*time.Second)
+ if err=s.Confirm(context.Background(),"customer",profile,ad.ID,2000,*now);err!=nil {t.Fatal(err)}
+ if err=s.Finish(context.Background(),"customer",profile,ad.ID);err!=nil {t.Fatal(err)}
+ *now=now.Add(time.Minute)
+ planAuditSetPlayback(t,s,profile,playback,3662,182)
+ next,err:=s.Select(context.Background(),"customer",profile,playback)
+ if err!=nil || next!=nil {t.Fatalf("unexpected second ad=%+v %v",next,err)}
+ t.Log("one eligible viewer sees one buyer; next buyer must wait another playback interval, not a four-ad block")
+}
+
+func TestPlanAuditReadyLabelCanDisagreeWithHourCutoff(t *testing.T) {
+ s,orders,now,profile,playback:=planAuditSetup(t,1)
+ *now=orders[0].EndsAt.Add(-15*time.Second)
+ planAuditSetPlayback(t,s,profile,playback,3600,120)
+ ad,err:=s.Select(context.Background(),"customer",profile,playback)
+ if err!=nil || ad==nil {t.Fatalf("selection=%+v %v",ad,err)}
+ _,err=s.Authorize(context.Background(),"customer",profile,ad.ID)
+ if !errors.Is(err,ErrConflict) {t.Fatalf("expected cutoff rejection, got %v",err)}
+ d,err:=s.Diagnostics(context.Background(),orders[0].ID)
+ if err!=nil {t.Fatal(err)}
+ if d.DeliveryStatus!="READY" {t.Fatalf("observed behavior changed: %+v",d)}
+ t.Log("19:59:45 with a 10s banner: selected, authorization rejected, diagnostics incorrectly still says READY")
+}

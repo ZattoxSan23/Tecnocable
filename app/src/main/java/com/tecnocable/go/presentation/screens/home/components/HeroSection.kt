@@ -1,13 +1,18 @@
 package com.tecnocable.go.presentation.screens.home.components
 
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+
 import android.provider.Settings
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -21,13 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -46,10 +51,10 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.home.HomeContentItem
-import com.tecnocable.go.presentation.screens.player.PreviewSlotManager
+import com.tecnocable.go.presentation.screens.home.previewTrailer
+import com.tecnocable.go.presentation.screens.home.previewFallbackTrailer
 import com.tecnocable.go.presentation.theme.TecnocableColors
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 import com.tecnocable.go.presentation.theme.TvDimensions
@@ -64,34 +69,28 @@ fun HeroSection(
     previewUrl: String? = null,
     onMoreInfo: (() -> Unit)? = null,
     playFocusRequester: FocusRequester? = null,
+    playLabel: String? = null,
+    playEnabled: Boolean = true,
 ) {
     val animationsEnabled = animationsEnabled()
-    val layoutHeight = availableHeight ?: LocalConfiguration.current.screenHeightDp.dp
-    val heroHeight = (layoutHeight * .58f).coerceIn(360.dp, 640.dp)
+    val layoutHeight = availableHeight ?: LocalClientLayout.current.height
+    val minimumHeight = if (LocalClientLayout.current.compact) 280.dp else 180.dp
+    val heroHeight = (layoutHeight * .42f).coerceIn(minimumHeight, 360.dp)
+    val hasHeroFocus = remember { mutableStateOf(false) }
 
     val renderPreview = previewEnabled && shouldRenderPreview(
         surface = PreviewSurface.HERO,
-        isFocused = true,
+        isFocused = hasHeroFocus.value,
     )
 
-    Box(modifier.fillMaxWidth().height(heroHeight).testTag("home-hero")) {
+    BoxWithConstraints(modifier.fillMaxWidth().height(heroHeight).testTag("home-hero")
+        .onFocusChanged { hasHeroFocus.value = it.hasFocus }
+        .focusGroup()) {
         ContentArtwork(content, Modifier.fillMaxSize())
         if (renderPreview) {
-            // Keep the slot polling inside the optional preview branch. With the
-            // policy disabled, Home remains artwork-only and never touches video.
-            val availableSlots = remember { mutableStateOf(PreviewSlotManager.getAvailableSlots()) }
-            LaunchedEffect(Unit) {
-                while (true) {
-                    delay(500)
-                    availableSlots.value = PreviewSlotManager.getAvailableSlots()
-                }
-            }
-            if (availableSlots.value > 0) {
-                HeroPreviewPlayer(
-                    previewUrl = previewUrl ?: content.previewUrl,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            val previewModifier = Modifier.fillMaxSize().testTag("home-hero-preview")
+            if (previewUrl != null) HeroPreviewPlayer(previewUrl = previewUrl, modifier = previewModifier)
+            else content.previewTrailer?.let { TrailerThumbnailPreview(it, previewModifier, dwellTimeMs = 700L, fallback = content.previewFallbackTrailer) }
         }
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(TecnocableColors.StreamingBlack.copy(alpha = .96f), TecnocableColors.StreamingBlack.copy(alpha = .48f), Color.Transparent))))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, TecnocableColors.StreamingBlack.copy(alpha = .72f)))))
@@ -101,7 +100,8 @@ fun HeroSection(
             label = "hero-metadata",
             modifier = Modifier.align(Alignment.BottomStart),
         ) { focused ->
-            HeroMetadata(focused, onPlay, onMoreInfo, playFocusRequester)
+            HeroMetadata(focused, onPlay, onMoreInfo, playFocusRequester, playLabel, playEnabled,
+                compact = maxWidth < 760.dp, short = heroHeight < 280.dp || LocalClientLayout.current.compact)
         }
     }
 }
@@ -112,14 +112,18 @@ private fun HeroMetadata(
     onPlay: () -> Unit,
     onMoreInfo: (() -> Unit)?,
     playFocusRequester: FocusRequester?,
+    playLabel: String?,
+    playEnabled: Boolean,
+    compact: Boolean,
+    short: Boolean,
 ) {
-    val compact = LocalConfiguration.current.screenWidthDp < 760
     Column(
         modifier = Modifier
-            .fillMaxWidth(if (compact) .8f else .58f)
+            .fillMaxWidth(if (compact) 1f else .72f)
             .widthIn(max = 560.dp)
             .padding(
-                start = if (compact) 32.dp else 48.dp,
+                start = LocalClientLayout.current.horizontalPadding,
+                end = LocalClientLayout.current.horizontalPadding,
                 bottom = if (compact) TecnocableSpacing.compact else TecnocableSpacing.md,
             )
             .semantics { liveRegion = LiveRegionMode.Polite },
@@ -133,23 +137,24 @@ private fun HeroMetadata(
         Text(
             content.title,
             color = TecnocableColors.TextPrimary,
-            style = MaterialTheme.typography.displayLarge.copy(
+            style = (if (short) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.displayLarge).copy(
                 fontWeight = FontWeight.Black,
                 letterSpacing = (-1.2).sp,
-                lineHeight = 58.sp,
+                lineHeight = if (short) 40.sp else 58.sp,
             ),
-            maxLines = 2,
+            maxLines = if (short) 1 else 2,
             overflow = TextOverflow.Ellipsis,
         )
-        content.description?.takeIf(String::isNotBlank)?.let {
-            Text(it, color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        content.description?.takeIf { !short && it.isNotBlank() }?.let {
+            Text(it, color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodySmall,
+                maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (playEnabled) Button(
             onClick = onPlay,
             modifier = Modifier
                 .then(playFocusRequester?.let(Modifier::focusRequester) ?: Modifier)
-                .sizeIn(minWidth = 116.dp, minHeight = 40.dp)
+                .sizeIn(minWidth = 116.dp, minHeight = 48.dp)
                 .testTag("home-hero-play"),
             colors = ButtonDefaults.colors(
                 containerColor = TecnocableColors.TextPrimary,
@@ -159,10 +164,10 @@ private fun HeroMetadata(
             ),
         ) {
             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-            Text(stringResource(R.string.home_play_now), style = MaterialTheme.typography.labelLarge)
+            Text(playLabel ?: stringResource(R.string.home_play_now), style = MaterialTheme.typography.labelLarge)
         }
         onMoreInfo?.let { action ->
-            Button(onClick = action, colors = ButtonDefaults.colors(
+            Button(onClick = action, modifier = Modifier.sizeIn(minHeight = 48.dp).testTag("home-hero-details"), colors = ButtonDefaults.colors(
                 containerColor = TecnocableColors.StreamingRaised,
                 contentColor = TecnocableColors.TextPrimary,
                 focusedContainerColor = TecnocableColors.Cyan300,

@@ -33,6 +33,7 @@ data class PreviewThumbnailCue(
 
 enum class StreamType {
     HLS,
+    DASH,
     PROGRESSIVE,
     UNKNOWN,
 }

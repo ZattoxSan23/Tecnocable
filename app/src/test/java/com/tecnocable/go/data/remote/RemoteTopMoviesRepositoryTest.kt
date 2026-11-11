@@ -10,6 +10,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RemoteTopMoviesRepositoryTest {
+    @Test fun top18RatedMovieUsesExplicitAdultFlag() = runTest {
+        val repository = RemoteTopMoviesRepository(object : TvRemoteDataSource {
+            override suspend fun topMovies(profileId: String, limit: Int) = listOf(RankedMovieDto(1, 5, "m", "Drama", ageRating = "+18"))
+            override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+            override suspend fun heartbeat(playbackId: String) = Unit
+            override suspend fun release(playbackId: String) = Unit
+        })
+        val movie = (repository.getTopMovies("profile-1") as AppResult.Success).value.single().movie
+        assertEquals(false, movie.isAdult)
+    }
     @Test fun mapsServerRankAndAggregateViewCountWithoutProfileHistory() = runTest {
         val repository = RemoteTopMoviesRepository(
             object : TvRemoteDataSource {

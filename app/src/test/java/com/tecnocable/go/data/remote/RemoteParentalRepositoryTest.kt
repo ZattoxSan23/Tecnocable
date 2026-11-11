@@ -20,13 +20,40 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RemoteParentalRepositoryTest {
+    @Test fun profileSwitchRevokesServerGrantAndAlwaysClearsLocalToken() = runTest {
+        val remote = object : TvRemoteDataSource {
+            var revoked: Pair<String, String>? = null
+            var offline = false
+            override suspend fun revokeParentalGrant(profileId: String, token: String) {
+                revoked = profileId to token
+                if (offline) throw java.io.IOException("offline")
+            }
+            override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+            override suspend fun heartbeat(playbackId: String) = Unit
+            override suspend fun release(playbackId: String) = Unit
+        }
+        val store = InMemoryParentalGrantStore()
+        val repository = RemoteParentalRepository(remote, store)
+        store.save(ParentalGrant("token-1", Instant.now().plusSeconds(60), "adult"))
+        repository.revokeGrant("adult")
+        assertEquals("adult" to "token-1", remote.revoked)
+        assertNull(repository.currentGrantTokenForPlayback())
+        store.save(ParentalGrant("token-2", Instant.now().plusSeconds(60), "adult"))
+        remote.offline = true
+        repository.revokeGrant("adult")
+        assertNull(repository.currentGrantTokenForPlayback())
+    }
+
     @Test fun settingsMapsWithoutAPinValue() = runTest {
         val repository = RemoteParentalRepository(SettingsRemote(), InMemoryParentalGrantStore())
 
         assertEquals(AppResult.Success(ParentalSettings(true, true, true)), repository.getSettings())
         assertEquals(
             setOf("pinConfigured", "adultContentEnabled", "lockAdultProfile"),
-            ParentalSettings::class.java.declaredFields.filterNot { it.isSynthetic }.map { it.name }.toSet(),
+            ParentalSettings::class.java.declaredFields
+                .filterNot { it.isSynthetic || it.name.startsWith("$") }
+                .map { it.name }
+                .toSet(),
         )
     }
 
@@ -109,6 +136,25 @@ class RemoteParentalRepositoryTest {
         assertNull(repository.currentGrantTokenForPlayback())
     }
 
+    @Test fun authorizationSendsAndRetainsTheOwningProfileId() = runTest {
+        val remote = object : TvRemoteDataSource {
+            var profileId: String? = null
+            override suspend fun createParentalGrant(profileId: String, pin: String): ParentalGrantDto {
+                this.profileId = profileId
+                return ParentalGrantDto("opaque-grant", Instant.now().plusSeconds(60).toString())
+            }
+            override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+            override suspend fun heartbeat(playbackId: String) = Unit
+            override suspend fun release(playbackId: String) = Unit
+        }
+        val repository = RemoteParentalRepository(remote, InMemoryParentalGrantStore())
+
+        val result = repository.authorize("adult-profile", "1234")
+
+        assertEquals("adult-profile", remote.profileId)
+        assertEquals("adult-profile", (result as AppResult.Success).value.profileId)
+    }
+
     @Test fun rejectsBlankOrExpiredServerGrantsWithoutStoringThem() = runTest {
         var now = Instant.parse("2026-09-16T18:00:00Z")
         val store = InMemoryParentalGrantStore { now }
@@ -143,6 +189,22 @@ class RemoteParentalRepositoryTest {
         )
 
         assertEquals(AppResult.Failure(AppError.ParentalSetupRequired), repository.authorize("1234"))
+    }
+
+    @Test fun parentalAuthorizationErrorIsNotReportedAsAnInvalidPin() = runTest {
+        val repository = RemoteParentalRepository(
+            remote = object : TvRemoteDataSource {
+                override suspend fun createParentalGrant(profileId: String, pin: String): ParentalGrantDto {
+                    throw RemoteApiException(403, "PARENTAL_AUTHORIZATION_REQUIRED")
+                }
+                override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+                override suspend fun heartbeat(playbackId: String) = Unit
+                override suspend fun release(playbackId: String) = Unit
+            },
+            grants = InMemoryParentalGrantStore(),
+        )
+
+        assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.authorize("adult", "1234"))
     }
 
     private class SettingsRemote : TvRemoteDataSource {

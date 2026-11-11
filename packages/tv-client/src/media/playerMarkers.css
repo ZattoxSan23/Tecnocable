@@ -1,0 +1,28 @@
+.player-marker-actions {
+  display: flex;
+  gap: 18px;
+  align-self: flex-end;
+  margin-top: auto;
+  margin-bottom: 22px;
+}
+
+.player-marker-actions:empty { display: none; }
+
+.player-buffering {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #03070fdf;
+  color: #f8fafc;
+  font-size: 20px;
+}
+
+.player-options-header, .player-track-list { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.player-options-header { justify-content: space-between; }
+.player-options h2, .player-options h3 { margin: 10px 0; }
+.player-options p { color: #cbd5e1; }
+.player-track-list button[aria-pressed="true"] { outline: 3px solid #67e8f9; outline-offset: 3px; }

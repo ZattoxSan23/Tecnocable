@@ -20,6 +20,11 @@ const (
 )
 
 type Config struct {
+	VODPreparationEnabled              bool
+	VODPublicBaseURL                   string
+	VODMaxBytes                        int64
+	VODTimeout, VODMaxDuration         time.Duration
+	VODConcurrency                     int
 	Environment                        string
 	HTTPAddress                        string
 	DatabaseURL                        string
@@ -33,12 +38,15 @@ type Config struct {
 	TokenSigningSecret                 string
 	CustomerProvider                   string
 	PHPCustomerBaseURL                 string
+	WhatsAppTestRecipient              string
 	AccessTokenTTL                     time.Duration
 	RefreshTokenTTL                    time.Duration
+	AdultGrantTTL                      time.Duration
 	PlaybackHeartbeatInterval          time.Duration
 	PlaybackLeaseTTL                   time.Duration
 	PlaybackSourceSecret               string
 	SeedDemoCatalog                    bool
+	AdvertisingDemoEnabled             bool
 	IMDbAPIEnabled                     bool
 	IMDbAPIEndpoint                    string
 	IMDbAPIKey                         string
@@ -88,6 +96,8 @@ type Config struct {
 
 func Load() (Config, error) {
 	cfg := Config{
+		VODPreparationEnabled:          boolFromEnv("VOD_PREPARATION_ENABLED", false),
+		VODPublicBaseURL:               strings.TrimRight(strings.TrimSpace(os.Getenv("VOD_PUBLIC_BASE_URL")), "/"),
 		Environment:                    envOrDefault("APP_ENV", EnvironmentDevelopment),
 		HTTPAddress:                    envOrDefaultPreserveCase("HTTP_ADDR", ":8080"),
 		DatabaseURL:                    envOrDefaultPreserveCase("DATABASE_URL", "postgres://tecnocable:tecnocable@postgres:5432/tecnocable_go?sslmode=disable"),
@@ -101,8 +111,10 @@ func Load() (Config, error) {
 		TokenSigningSecret:             envOrDefaultPreserveCase("TOKEN_SIGNING_SECRET", "development-token-signing-secret"),
 		CustomerProvider:               envOrDefault("CUSTOMER_PROVIDER", CustomerProviderSimulated),
 		PHPCustomerBaseURL:             strings.TrimSpace(os.Getenv("PHP_CUSTOMER_BASE_URL")),
+		WhatsAppTestRecipient:          strings.TrimSpace(os.Getenv("TECNOCABLE_WA_TEST_RECIPIENT")),
 		PlaybackSourceSecret:           envOrDefaultPreserveCase("PLAYBACK_SOURCE_ENCRYPTION_SECRET", "development-playback-source-secret"),
 		SeedDemoCatalog:                boolFromEnv("SEED_DEMO_CATALOG", false),
+		AdvertisingDemoEnabled:         boolFromEnv("TECNOCABLE_ADVERTISING_DEMO_ENABLED", false),
 		IMDbAPIEnabled:                 boolFromEnv("IMDB_API_ENABLED", false),
 		IMDbAPIEndpoint:                strings.TrimSpace(os.Getenv("IMDB_API_ENDPOINT")),
 		IMDbAPIKey:                     strings.TrimSpace(os.Getenv("IMDB_API_KEY")),
@@ -129,6 +141,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RefreshTokenTTL, err = durationFromEnv("REFRESH_TOKEN_TTL", 720*time.Hour); err != nil {
+		return Config{}, err
+	}
+	if cfg.AdultGrantTTL, err = durationFromEnv("ADULT_GRANT_TTL", 15*time.Minute); err != nil {
 		return Config{}, err
 	}
 	if cfg.PlaybackHeartbeatInterval, err = durationFromEnv("PLAYBACK_HEARTBEAT_INTERVAL", 30*time.Second); err != nil {
@@ -232,6 +247,10 @@ func Load() (Config, error) {
 		return Config{}, errors.New("PLAYBACK_LEASE_TTL must be longer than PLAYBACK_HEARTBEAT_INTERVAL")
 	}
 	if cfg.Environment == EnvironmentProduction {
+		cfg.AdvertisingDemoEnabled = false
+		if cfg.WhatsAppTestRecipient != "" {
+			return Config{}, errors.New("production forbids TECNOCABLE_WA_TEST_RECIPIENT")
+		}
 		if cfg.AllowPrivatePlaybackSources {
 			return Config{}, errors.New("production forbids ALLOW_PRIVATE_PLAYBACK_SOURCES")
 		}
@@ -261,6 +280,29 @@ func Load() (Config, error) {
 		}
 	}
 
+	if cfg.VODPreparationEnabled {
+		base, parseErr := url.Parse(cfg.VODPublicBaseURL)
+		if parseErr != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && !(cfg.Environment != EnvironmentProduction && base.Scheme == "http")) {
+			return Config{}, errors.New("VOD_PUBLIC_BASE_URL must be a reachable HTTPS API origin")
+		}
+		if cfg.VODConcurrency, err = positiveIntFromEnv("VOD_CONCURRENCY", 1); err != nil {
+			return Config{}, err
+		}
+		size, sizeErr := positiveIntFromEnv("VOD_MAX_BYTES", 8<<30)
+		if sizeErr != nil {
+			return Config{}, sizeErr
+		}
+		cfg.VODMaxBytes = int64(size)
+		if cfg.VODTimeout, err = durationFromEnv("VOD_TIMEOUT", 6*time.Hour); err != nil {
+			return Config{}, err
+		}
+		if cfg.VODMaxDuration, err = durationFromEnv("VOD_MAX_DURATION", 6*time.Hour); err != nil {
+			return Config{}, err
+		}
+		if cfg.VODMaxBytes < 1024 || cfg.VODMaxBytes > 1<<50 || cfg.VODConcurrency > 8 || cfg.VODTimeout <= 0 || cfg.VODMaxDuration <= 0 || cfg.VODMaxDuration > 10*time.Hour {
+			return Config{}, errors.New("invalid VOD limits")
+		}
+	}
 	return cfg, nil
 }
 

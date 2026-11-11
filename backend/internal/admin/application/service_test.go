@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"tecnocable-go/backend/internal/admin/domain"
@@ -103,7 +104,7 @@ func TestCreateMovieWithPublishRequestedStaysDraftUntilSourceValidation(t *testi
 func TestCreateManualMoviePersistsEditorialFields(t *testing.T) {
 	repository := &repositorySpy{}
 	service := NewService(repository, metadataStub{})
-	movie, err := service.CreateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateMovieCommand{Title: "Reflexión", Description: "Un joven renuncia a su trabajo", Year: 2026, RuntimeMinutes: 12, AgeRating: "+13", PosterURL: "https://img.example/poster.jpg", BackdropURL: "https://img.example/backdrop.jpg", TrailerURL: "https://video.example/trailer.mp4", PlaybackURL: "https://vod.example/reflexion.mp4", SourceType: "MP4"})
+	movie, err := service.CreateMovie(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, CreateMovieCommand{Title: "Reflexión", Description: "Un joven renuncia a su trabajo", Year: 2026, RuntimeMinutes: 12, AgeRating: "+13", RatingReviewReason: "Revisión editorial", PosterURL: "https://img.example/poster.jpg", BackdropURL: "https://img.example/backdrop.jpg", TrailerURL: "https://video.example/trailer.mp4", PlaybackURL: "https://vod.example/reflexion.mp4", SourceType: "MP4"})
 	if err != nil || movie.Description == "" || movie.Year != 2026 || movie.PosterURL == "" || movie.TrailerURL == "" {
 		t.Fatalf("CreateMovie() = %#v, %v", movie, err)
 	}
@@ -342,6 +343,7 @@ func TestPublishingSeriesRequiresPlayableEpisode(t *testing.T) {
 		t.Fatalf("UpdateSeries(no playable episode)=%v, want series not playable", err)
 	}
 	repository.seriesPlayable = true
+	repository.series = []Series{{ID: "series-1", AgeRating: "ATP"}}
 	if _, err := service.UpdateSeries(context.Background(), Actor{Role: domain.RoleContentManager}, "series-1", UpdateSeriesCommand{Published: &publish}); err != nil {
 		t.Fatalf("UpdateSeries(playable episode)=%v", err)
 	}
@@ -492,6 +494,8 @@ func TestContentManagerQueuesSeasonIntroDetection(t *testing.T) {
 }
 
 type repositorySpy struct {
+	movieUpdate          *UpdateMovieCommand
+	seriesUpdate         *UpdateSeriesCommand
 	movies               []Movie
 	categories           []Category
 	channels             []Channel
@@ -650,6 +654,7 @@ func (spy *repositorySpy) SaveMovie(_ context.Context, movie Movie, _ PlaybackSo
 }
 func (spy *repositorySpy) ListMovies(context.Context) ([]Movie, error) { return spy.movies, nil }
 func (spy *repositorySpy) UpdateMovie(_ context.Context, id string, command UpdateMovieCommand) (Movie, error) {
+	spy.movieUpdate = &command
 	item := Movie{ID: id, Title: "Movie", Published: true}
 	if command.Published != nil {
 		item.Published = *command.Published
@@ -689,7 +694,8 @@ func (spy *repositorySpy) SaveSeries(_ context.Context, item Series) (Series, er
 	return item, nil
 }
 func (spy *repositorySpy) ListSeries(context.Context) ([]Series, error) { return spy.series, nil }
-func (spy *repositorySpy) UpdateSeries(_ context.Context, id string, _ UpdateSeriesCommand) (Series, error) {
+func (spy *repositorySpy) UpdateSeries(_ context.Context, id string, command UpdateSeriesCommand) (Series, error) {
+	spy.seriesUpdate = &command
 	return Series{ID: id, Title: "Series"}, nil
 }
 func (spy *repositorySpy) SaveSeason(_ context.Context, item Season) (Season, error) {
@@ -734,6 +740,156 @@ type metadataStub struct {
 	series MetadataSeries
 }
 
+func TestCreateSeriesUsesVerifiedMetadataAgeWhenNotOverridden(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{series: MetadataSeries{Provider: "TMDB", ProviderID: "42", Title: "Serie", AgeRating: "13+"}})
+	series, err := service.CreateSeries(context.Background(), Actor{Role: domain.RoleSuperAdmin}, CreateSeriesCommand{MetadataID: "42"})
+	if err != nil || series.AgeRating != "13+" {
+		t.Fatalf("series age = %q, err = %v", series.AgeRating, err)
+	}
+}
+
+func TestCreateMoviePersistsForeignRatingReviewWithoutClaimingPeru(t *testing.T) {
+	candidate := MapRatingCandidate(RatingCandidate{Provider: "TMDB", Country: "MX", System: "FILM-MX", RawRating: "12", MediaType: "movie", Reference: "https://www.themoviedb.org/movie/42/releases"})
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{movie: MetadataMovie{Provider: "TMDB", ProviderID: "42", Title: "Film", AgeRating: "UNRATED", RatingCandidates: []RatingCandidate{candidate}}})
+	movie, err := service.CreateMovie(context.Background(), Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}, CreateMovieCommand{MetadataID: "42", AgeRating: "13+", RatingCandidate: &candidate, RatingReviewReason: "Estreno MX confirmado", PlaybackURL: "https://vod.example/film.mp4", SourceType: "MP4"})
+	if err != nil || movie.AgeRatingSource != "EDITORIAL_VERIFIED" || movie.AgeRatingCountry != "MX" || movie.RatingReview == nil || movie.RatingReview.RawRating != "12" || movie.RatingReview.ReviewedBy != "editor-1" {
+		t.Fatalf("movie=%#v err=%v", movie, err)
+	}
+}
+
+func TestCreateSeriesRejectsStaleRatingCandidate(t *testing.T) {
+	candidate := MapRatingCandidate(RatingCandidate{Provider: "TMDB", Country: "US", RawRating: "TV-MA", MediaType: "series", Reference: "https://www.themoviedb.org/tv/42/content-ratings"})
+	service := NewService(&repositorySpy{}, metadataStub{series: MetadataSeries{Provider: "TMDB", ProviderID: "42", Title: "Series", AgeRating: "UNRATED"}})
+	_, err := service.CreateSeries(context.Background(), Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}, CreateSeriesCommand{MetadataID: "42", AgeRating: "18+", RatingCandidate: &candidate, RatingReviewReason: "Reviewed"})
+	if !errors.Is(err, ErrRatingCandidateStale) {
+		t.Fatalf("stale candidate error=%v", err)
+	}
+}
+
+func TestPublishingConfirmedForeignRatingPreservesDecision(t *testing.T) {
+	repository := &repositorySpy{movies: []Movie{{ID: "movie-1", MetadataProvider: "TMDB", AgeRating: "13+", AgeRatingSource: "EDITORIAL_VERIFIED", AgeRatingCountry: "MX", RatingReview: &RatingDecision{Country: "MX", RawRating: "12"}}}, sourceStatus: "VALID"}
+	service := NewService(repository, metadataStub{})
+	publish := true
+	if _, err := service.UpdateMovie(context.Background(), Actor{Role: domain.RoleSuperAdmin}, "movie-1", UpdateMovieCommand{Published: &publish}); err != nil {
+		t.Fatalf("publish confirmed foreign rating: %v", err)
+	}
+}
+
+func TestDirectManualRatingUpdateCannotPublishWithoutReviewReason(t *testing.T) {
+	repository := &repositorySpy{movies: []Movie{{ID: "movie-1", MetadataProvider: "TMDB", AgeRating: "UNRATED", AgeRatingSource: "UNVERIFIED"}}, series: []Series{{ID: "series-1", MetadataProvider: "TMDB", AgeRating: "UNRATED", AgeRatingSource: "UNVERIFIED"}}, sourceStatus: "VALID", seriesPlayable: true}
+	service := NewService(repository, metadataStub{})
+	publish, age := true, "13+"
+	actor := Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}
+	if _, err := service.UpdateMovie(context.Background(), actor, "movie-1", UpdateMovieCommand{Published: &publish, AgeRating: &age}); err == nil {
+		t.Fatal("movie published without manual review reason")
+	}
+	if _, err := service.UpdateSeries(context.Background(), actor, "series-1", UpdateSeriesCommand{Published: &publish, AgeRating: &age}); err == nil {
+		t.Fatal("series published without manual review reason")
+	}
+}
+
+func TestDirectManualRatingUpdateRecordsReviewerBeforePublishing(t *testing.T) {
+	repository := &repositorySpy{movies: []Movie{{ID: "movie-1", MetadataProvider: "TMDB", AgeRating: "UNRATED", AgeRatingSource: "UNVERIFIED"}}, series: []Series{{ID: "series-1", MetadataProvider: "TMDB", AgeRating: "UNRATED", AgeRatingSource: "UNVERIFIED"}}, sourceStatus: "VALID", seriesPlayable: true}
+	service := NewService(repository, metadataStub{})
+	publish, age := true, "13+"
+	actor := Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}
+	if _, err := service.UpdateMovie(context.Background(), actor, "movie-1", UpdateMovieCommand{Published: &publish, AgeRating: &age, RatingReviewReason: "Revisión manual de la edición"}); err != nil {
+		t.Fatalf("movie review: %v", err)
+	}
+	if repository.movieUpdate == nil || repository.movieUpdate.RatingDecision == nil || repository.movieUpdate.RatingDecision.ReviewedBy != "editor-1" {
+		t.Fatalf("movie decision=%#v", repository.movieUpdate)
+	}
+	if _, err := service.UpdateSeries(context.Background(), actor, "series-1", UpdateSeriesCommand{Published: &publish, AgeRating: &age, RatingReviewReason: "Revisión manual de la edición"}); err != nil {
+		t.Fatalf("series review: %v", err)
+	}
+	if repository.seriesUpdate == nil || repository.seriesUpdate.RatingDecision == nil || repository.seriesUpdate.RatingDecision.ReviewedBy != "editor-1" {
+		t.Fatalf("series decision=%#v", repository.seriesUpdate)
+	}
+}
+
+func TestCreateManualRatingRequiresReviewReason(t *testing.T) {
+	service := NewService(&repositorySpy{}, metadataStub{})
+	actor := Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}
+	if _, err := service.CreateMovie(context.Background(), actor, CreateMovieCommand{Title: "Movie", AgeRating: "13+", PlaybackURL: "https://vod.example/film.mp4", SourceType: "MP4"}); err == nil {
+		t.Fatal("manual movie age without reason accepted")
+	}
+	if _, err := service.CreateSeries(context.Background(), actor, CreateSeriesCommand{Title: "Series", AgeRating: "13+"}); err == nil {
+		t.Fatal("manual series age without reason accepted")
+	}
+}
+
+func TestCreationWithoutAgeStartsUnrated(t *testing.T) {
+	repository := &repositorySpy{}
+	service := NewService(repository, metadataStub{})
+	actor := Actor{Role: domain.RoleSuperAdmin}
+	movie, err := service.CreateMovie(context.Background(), actor, CreateMovieCommand{Title: "Manual", PlaybackURL: "https://cdn.test/movie.mp4", SourceType: "MP4"})
+	if err != nil || movie.AgeRating != "UNRATED" {
+		t.Fatalf("movie age = %q, err = %v", movie.AgeRating, err)
+	}
+	series, err := service.CreateSeries(context.Background(), actor, CreateSeriesCommand{Title: "Manual"})
+	if err != nil || series.AgeRating != "UNRATED" {
+		t.Fatalf("series age = %q, err = %v", series.AgeRating, err)
+	}
+}
+
+func TestAgeRatingProvenanceDistinguishesPeruCertificationFromEditorialReview(t *testing.T) {
+	peru := []RatingCandidate{{Provider: "TMDB", Country: "PE", System: "TMDB_RELEASE_DATES", MediaType: "movie", RawRating: "13+", SuggestedLevel: "13+"}}
+	providerSource, country, verifiedAt := ratingProvenance("", "TMDB", "13+", peru)
+	if providerSource != "TMDB_PE" || country != "PE" || verifiedAt == nil {
+		t.Fatalf("TMDB PE provenance = %q, %q, %v", providerSource, country, verifiedAt)
+	}
+	foreign := []RatingCandidate{{Provider: "TMDB", Country: "US", System: "TMDB_RELEASE_DATES", MediaType: "movie", RawRating: "R", SuggestedLevel: "18+"}}
+	foreignSource, foreignCountry, foreignVerifiedAt := ratingProvenance("", "TMDB", "18+", foreign)
+	if foreignSource != "TMDB_FOREIGN" || foreignCountry != "US" || foreignVerifiedAt == nil {
+		t.Fatalf("TMDB foreign provenance = %q, %q, %v", foreignSource, foreignCountry, foreignVerifiedAt)
+	}
+	manualSource, country, verifiedAt := ratingProvenance("18+", "TMDB", "18+", foreign)
+	if manualSource != "EDITORIAL" || country != "" || verifiedAt == nil {
+		t.Fatalf("editorial provenance = %q, %q, %v", manualSource, country, verifiedAt)
+	}
+	unknownSource, country, verifiedAt := ratingProvenance("", "TMDB", "UNRATED", nil)
+	if unknownSource != "UNVERIFIED" || country != "" || verifiedAt != nil {
+		t.Fatalf("unverified provenance = %q, %q, %v", unknownSource, country, verifiedAt)
+	}
+}
+
+func TestPublishingLegacyImportedATPRequiresEditorialReview(t *testing.T) {
+	repository := &repositorySpy{
+		movies:       []Movie{{ID: "movie-1", MetadataProvider: "TMDB", AgeRating: "ATP", AgeRatingSource: "UNVERIFIED"}},
+		series:       []Series{{ID: "series-1", MetadataProvider: "TMDB", AgeRating: "ATP", AgeRatingSource: "UNVERIFIED"}},
+		sourceStatus: "VALID", seriesPlayable: true,
+	}
+	service := NewService(repository, metadataStub{})
+	actor := Actor{Role: domain.RoleSuperAdmin}
+	publish := true
+	if _, err := service.UpdateMovie(context.Background(), actor, "movie-1", UpdateMovieCommand{Published: &publish}); err != ErrAgeRatingUnverified {
+		t.Fatalf("movie publish err = %v", err)
+	}
+	if _, err := service.UpdateSeries(context.Background(), actor, "series-1", UpdateSeriesCommand{Published: &publish}); err != ErrAgeRatingUnverified {
+		t.Fatalf("series publish err = %v", err)
+	}
+}
+
+func TestPublishingRejectsUnratedImportedTitles(t *testing.T) {
+	repository := &repositorySpy{
+		movies:         []Movie{{ID: "movie-1", AgeRating: "UNRATED"}},
+		series:         []Series{{ID: "series-1", AgeRating: "UNRATED"}},
+		sourceStatus:   "VALID",
+		seriesPlayable: true,
+	}
+	service := NewService(repository, metadataStub{})
+	actor := Actor{Role: domain.RoleSuperAdmin}
+	publish := true
+	if _, err := service.UpdateMovie(context.Background(), actor, "movie-1", UpdateMovieCommand{Published: &publish}); err == nil || !strings.Contains(err.Error(), "age rating") {
+		t.Fatalf("movie publish err = %v", err)
+	}
+	if _, err := service.UpdateSeries(context.Background(), actor, "series-1", UpdateSeriesCommand{Published: &publish}); err == nil || !strings.Contains(err.Error(), "age rating") {
+		t.Fatalf("series publish err = %v", err)
+	}
+}
+
 func (stub metadataStub) SearchMovie(context.Context, string) ([]MetadataMovie, error) {
 	return []MetadataMovie{stub.movie}, nil
 }
@@ -751,19 +907,32 @@ func TestReviewMarkerCertificationKeepsExactMillis(t *testing.T) {
 	repository := &repositorySpy{}
 	service := NewService(repository, metadataStub{})
 	cases := []struct {
-		kind domain.DetectionKind
+		kind       domain.DetectionKind
 		start, end int64
 	}{
 		{domain.DetectionCredits, 2_843_438, 0},
 		{domain.DetectionIntro, 312_438, 324_763},
 	}
 	for _, tc := range cases {
-		err := service.ReviewMarkerCertification(context.Background(), Actor{ID:"admin-1", Role:domain.RoleContentManager}, "EPISODE", "episode-1", MarkerCertificationReviewCommand{
+		err := service.ReviewMarkerCertification(context.Background(), Actor{ID: "admin-1", Role: domain.RoleContentManager}, "EPISODE", "episode-1", MarkerCertificationReviewCommand{
 			Kind: tc.kind, Action: MarkerReviewCorrect, StartMillis: tc.start, EndMillis: tc.end,
 		})
 		got := repository.markerReview.Command
 		if err != nil || got.StartMillis != tc.start || got.EndMillis != tc.end {
 			t.Fatalf("review=%+v err=%v", got, err)
 		}
+	}
+}
+
+func TestManualLegacyUnverifiedRatingCannotPublish(t *testing.T) {
+	repository := &repositorySpy{movies: []Movie{{ID: "movie-1", AgeRating: "ATP", AgeRatingSource: "UNVERIFIED"}}, series: []Series{{ID: "series-1", AgeRating: "ATP", AgeRatingSource: "UNVERIFIED"}}, sourceStatus: "VALID", seriesPlayable: true}
+	service := NewService(repository, metadataStub{})
+	publish := true
+	actor := Actor{ID: "editor-1", Role: domain.RoleSuperAdmin}
+	if _, err := service.UpdateMovie(context.Background(), actor, "movie-1", UpdateMovieCommand{Published: &publish}); err != ErrAgeRatingUnverified {
+		t.Fatalf("movie err=%v", err)
+	}
+	if _, err := service.UpdateSeries(context.Background(), actor, "series-1", UpdateSeriesCommand{Published: &publish}); err != ErrAgeRatingUnverified {
+		t.Fatalf("series err=%v", err)
 	}
 }

@@ -60,3 +60,13 @@ Este milestone no implementa backend, VOD, EPG completo, DRM, perfiles parentale
 Pendiente de especificación de Tecnocable: versión mínima definitiva, muestras reales de streaming/codecs/bitrate, contrato API PHP, EPG, límites comerciales, DRM y validación AVI en hardware objetivo.
 
 Consulta [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md) y [el registro de verificación](docs/verification/milestone-1.md) para decisiones y estado comprobado.
+
+## Guía para estudiar y mantener el proyecto
+
+La [guía técnica de arquitectura y mantenimiento](docs/guia-tecnica-arquitectura-y-mantenimiento.md) explica el sistema actual de extremo a extremo: backend por dominio/aplicación/adaptadores, REST y SSE, PostgreSQL/Redis/MinIO, autenticación, reproductor Media3, límite de pantallas, audiencia, publicidad, panel web, Docker y el cambio entre emulador y TV física. Incluye un mapa para saber qué archivo modificar según cada tarea y una ruta de estudio progresiva.
+
+El [mapa completo del proyecto](docs/mapa-completo-del-proyecto.md) enumera las carpetas del backend, panel web y los tres clientes TV, y sigue la comunicación HTTP, SSE y video entre ellos.
+
+El [recorrido completo de un episodio](docs/recorrido-completo-de-un-episodio.md) explica el sistema con un único ejemplo: cargarlo en el panel, verlo en los tres clientes, autorizar la reproducción y guardar el progreso. También aclara el orden de construcción y los casos de uso.
+
+La [evaluación inicial de capacidad](docs/estimacion-capacidad-10000-usuarios.md) y el [plan de escalado a 10 000 espectadores](tasks/plan.md) recogen las mediciones, los riesgos y las fases de trabajo.

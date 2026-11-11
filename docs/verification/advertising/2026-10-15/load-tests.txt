@@ -1,0 +1,8 @@
+=== RUN   TestMixed4000ProfilesNeverOverbillsGoal400
+    mixed_load_test.go:171: mixed burst: os=linux arch=amd64 cpus=16 profiles=4000 eligible=600 goal=400 elapsed=5.020575126s first-phase-p95=94.623666ms pool-waits=27984 pool-acquire-time=1m59.788961723s in-use=0
+--- PASS: TestMixed4000ProfilesNeverOverbillsGoal400 (5.26s)
+=== RUN   TestReprogramAnnualScheduleCompletes
+    schedule_store_test.go:40: 8784 hours saved in 1.229366181s
+--- PASS: TestReprogramAnnualScheduleCompletes (1.30s)
+PASS
+ok  	tecnocable-go/backend/internal/advertising/delivery	6.564s

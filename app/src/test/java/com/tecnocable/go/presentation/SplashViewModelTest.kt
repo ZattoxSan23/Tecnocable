@@ -38,13 +38,20 @@ class SplashViewModelTest {
     }
 
     @Test
-    fun activeSessionNavigatesToHome() = runTest {
+    fun activeSessionReturnsToSelectorSoProfileLockCannotBeSkipped() = runTest {
         val repository = FakeAuthRepository(session())
         val viewModel = viewModel(repository)
 
         advanceUntilIdle()
 
-        assertEquals(SplashDestination.Home, viewModel.destination.value)
+        assertEquals(SplashDestination.Profiles, viewModel.destination.value)
+    }
+
+    @Test fun authenticatedAccountWithoutProfileReturnsToTvSetup() = runTest {
+        val repository = FakeAuthRepository(session().copy(activeProfileId = ""))
+        val viewModel = viewModel(repository, AppResult.Success(emptyList()))
+        advanceUntilIdle()
+        assertEquals(SplashDestination.Profiles, viewModel.destination.value)
     }
 
     @Test
@@ -77,7 +84,7 @@ class SplashViewModelTest {
     private fun viewModel(
         repository: FakeAuthRepository,
         profiles: AppResult<List<Profile>> = AppResult.Success(listOf(Profile("adult", "user", "Principal", ProfileType.ADULT, ""))),
-    ) = SplashViewModel(RestoreSessionUseCase(repository, FakeProfileRepository(profiles)))
+    ) = SplashViewModel(RestoreSessionUseCase(repository, FakeProfileRepository(profiles)), repository)
 
     private fun session() = Session(
         user = User("user", "Cliente", Plan("plan", "Familiar", 2)),

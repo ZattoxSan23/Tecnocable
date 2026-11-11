@@ -4,6 +4,8 @@ import (
 	"context"
 	nethttp "net/http"
 	"strings"
+	authtoken "tecnocable-go/backend/internal/auth/adapters/token"
+	"time"
 )
 
 type AccessTokenVerifier interface {
@@ -11,6 +13,14 @@ type AccessTokenVerifier interface {
 }
 
 type customerRefContextKey struct{}
+type accessSessionContextKey struct{}
+type AccessSession struct {
+	CustomerRef, JTI, SessionID string
+	ExpiresAt                   time.Time
+}
+type sessionVerifier interface {
+	VerifySession(string) (authtoken.AccessIdentity, error)
+}
 
 func RequireAccessToken(verifier AccessTokenVerifier) func(nethttp.Handler) nethttp.Handler {
 	return func(next nethttp.Handler) nethttp.Handler {
@@ -20,15 +30,37 @@ func RequireAccessToken(verifier AccessTokenVerifier) func(nethttp.Handler) neth
 				writeError(response, nethttp.StatusUnauthorized, "UNAUTHORIZED", "Token de acceso inválido")
 				return
 			}
-			customerRef, err := verifier.Verify(strings.TrimSpace(token))
-			if err != nil {
-				writeError(response, nethttp.StatusUnauthorized, "UNAUTHORIZED", "Token de acceso inválido")
-				return
+			var customerRef string
+			ctx := request.Context()
+			if sessions, ok := verifier.(sessionVerifier); ok {
+				identity, sessionErr := sessions.VerifySession(strings.TrimSpace(token))
+				if sessionErr != nil || identity.ID == "" || identity.JTI == "" {
+					writeError(response, nethttp.StatusUnauthorized, "UNAUTHORIZED", "Token de acceso inválido")
+					return
+				}
+				customerRef = identity.ID
+				sessionID := identity.SessionID
+				if sessionID == "" {
+					sessionID = identity.JTI
+				}
+				ctx = context.WithValue(ctx, accessSessionContextKey{}, AccessSession{CustomerRef: identity.ID, JTI: identity.JTI, SessionID: sessionID, ExpiresAt: identity.ExpiresAt})
+			} else {
+				var err error
+				customerRef, err = verifier.Verify(strings.TrimSpace(token))
+				if err != nil {
+					writeError(response, nethttp.StatusUnauthorized, "UNAUTHORIZED", "Token de acceso inválido")
+					return
+				}
 			}
-			ctx := context.WithValue(request.Context(), customerRefContextKey{}, customerRef)
+			ctx = context.WithValue(ctx, customerRefContextKey{}, customerRef)
 			next.ServeHTTP(response, request.WithContext(ctx))
 		})
 	}
+}
+
+func Session(ctx context.Context) AccessSession {
+	value, _ := ctx.Value(accessSessionContextKey{}).(AccessSession)
+	return value
 }
 
 func CustomerRef(ctx context.Context) string {

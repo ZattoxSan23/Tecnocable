@@ -4,5 +4,14 @@
 *.iml
 local.properties
 build/
+/node_modules/
+**/node_modules/
+**/dist/
+**/artifacts/
+**/.env.local
+**/.env
+!.env.example
+*.wgt
 **/build/
 .superpowers/
+.tools/

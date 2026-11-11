@@ -61,7 +61,7 @@ func (handler Handler) List(response nethttp.ResponseWriter, request *nethttp.Re
 	}
 	items := make([]map[string]any, 0, len(channels))
 	for _, channel := range channels {
-		items = append(items, channelJSON(request, channel))
+		items = append(items, channelJSON(request, channel, query))
 	}
 	writeJSON(response, nethttp.StatusOK, map[string]any{"items": items})
 }
@@ -85,15 +85,26 @@ func (handler Handler) Get(response nethttp.ResponseWriter, request *nethttp.Req
 		writeError(response, nethttp.StatusNotFound, "CONTENT_UNAVAILABLE", "Canal no disponible")
 		return
 	}
-	writeJSON(response, nethttp.StatusOK, channelJSON(request, channel))
+	writeJSON(response, nethttp.StatusOK, channelJSON(request, channel, query))
 }
 
-func channelJSON(request *nethttp.Request, channel domain.Channel) map[string]any {
+func channelJSON(request *nethttp.Request, channel domain.Channel, query application.Query) map[string]any {
+	if channel.Adult && !query.AdultAccess.Allowed {
+		return map[string]any{"id": channel.ID, "name": "Contenido protegido 18+", "slug": channel.Slug, "category": map[string]string{"id": channel.Category.ID, "name": channel.Category.Name}, "logo_url": nil, "artwork_url": absoluteAssetURL(request, channel.LockedArtworkURL), "age_rating": "18+", "adult": true, "is_locked": true, "requires_adult_pin": true, "featured": false}
+	}
+	artworkURL := channel.ArtworkURL
+	logoURL := channel.LogoURL
+	if channel.Adult {
+		// /assets is public: even an authorized catalog response must not
+		// point Coil at an original that the public asset route denies.
+		artworkURL = channel.LockedArtworkURL
+		logoURL = nil
+	}
 	return map[string]any{
 		"id": channel.ID, "name": channel.Name, "slug": channel.Slug,
 		"category": map[string]string{"id": channel.Category.ID, "name": channel.Category.Name},
-		"logo_url": absoluteAssetURL(request, channel.LogoURL), "artwork_url": absoluteAssetURL(request, channel.ArtworkURL), "age_rating": channel.AgeRating,
-		"adult": channel.Adult, "featured": channel.Featured,
+		"logo_url": absoluteAssetURL(request, logoURL), "artwork_url": absoluteAssetURL(request, artworkURL), "age_rating": channel.AgeRating,
+		"adult": channel.Adult, "is_locked": false, "requires_adult_pin": false, "featured": channel.Featured,
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,11 +20,22 @@ type Validator struct {
 }
 
 func NewValidator(timeout time.Duration, aliases ...map[string]string) Validator {
-	validator := Validator{client: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	validator := Validator{client: &http.Client{Timeout: timeout, CheckRedirect: allowSameOriginRedirect}}
 	if len(aliases) > 0 {
 		validator.aliases = aliases[0]
 	}
 	return validator
+}
+
+func allowSameOriginRedirect(next *http.Request, previous []*http.Request) error {
+	if len(previous) == 0 || len(previous) >= 3 {
+		return http.ErrUseLastResponse
+	}
+	origin := previous[0].URL
+	if !strings.EqualFold(next.URL.Scheme, origin.Scheme) || !strings.EqualFold(next.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 func (validator Validator) Validate(ctx context.Context, source application.PlaybackSource) application.SourceValidation {
@@ -73,7 +85,11 @@ func (validator Validator) probe(ctx context.Context, sourceType, requestURL str
 			result.Code = "RANGE_UNSUPPORTED"
 			return result
 		}
-		_, _ = io.CopyN(io.Discard, response.Body, 1024)
+		header, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		if len(header) < 12 || string(header[4:8]) != "ftyp" {
+			result.Code = "INVALID_MP4_CONTAINER"
+			return result
+		}
 	} else {
 		result.Code = "UNSUPPORTED_SOURCE_TYPE"
 		return result
@@ -91,7 +107,12 @@ func validInitialRange(value string) bool {
 	if len(parts) != 2 || parts[1] == "" || parts[1] == "*" {
 		return false
 	}
-	return strings.Contains(parts[0], "-")
+	end, err := strconv.ParseInt(strings.TrimPrefix(parts[0], "0-"), 10, 64)
+	if err != nil || end < 0 {
+		return false
+	}
+	total, err := strconv.ParseInt(parts[1], 10, 64)
+	return err == nil && total > end
 }
 
 func validationURLs(raw string, aliases map[string]string) []string {

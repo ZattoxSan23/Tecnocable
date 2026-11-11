@@ -32,7 +32,7 @@ export function SourceVideo(props: SourceVideoProps): React.ReactElement | null 
 
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
-          onError("No se pudo cargar esta señal. Verifica la fuente y vuelve a intentar.");
+          onError("El navegador no pudo reproducir la vista previa. Esto no determina si la fuente está preparada para TV.");
         }
       });
 
@@ -42,8 +42,11 @@ export function SourceVideo(props: SourceVideoProps): React.ReactElement | null 
       };
     }
 
+    const previewError = () => onError("El navegador no pudo reproducir la vista previa. Esto no determina si la fuente está preparada para TV.");
+    player.addEventListener("error", previewError);
     player.src = url;
     return () => {
+      player.removeEventListener("error", previewError);
       player.removeAttribute("src");
       player.load();
     };

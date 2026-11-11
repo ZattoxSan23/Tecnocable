@@ -22,7 +22,7 @@ fun PlayerContent.chromeCapabilities(): PlayerChromeCapabilities = when {
         showSpeed = false,
         showEpisodes = false,
         showNextEpisode = false,
-        showMoreOptions = false,
+        showMoreOptions = true,
         showLiveStatus = true,
         showExitDetails = false,
     )

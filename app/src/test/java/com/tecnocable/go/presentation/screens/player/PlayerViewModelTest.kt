@@ -40,6 +40,7 @@ import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.flowOf
@@ -54,6 +55,61 @@ import org.junit.Test
 class PlayerViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @Test fun expiredProfileEntryDuringPlaybackCanBeUnlockedAndResumed() = runTest {
+        val playback = FakePlaybackRepository(AppResult.Success(playbackInfo(playbackId = "lease-one")))
+        val viewModel = playerViewModel(playback = playback, channelId = "movie-one", contentType = "movie", movieRepository = MovieResultRepository(movie()), progressRepository = FakeProgressRepository(null, failFirstSaves = 100))
+        advanceUntilIdle()
+        viewModel.onPlaybackTick(45_000L, 120_000L, false)
+        playback.heartbeatResult = AppResult.Failure(AppError.ProfileUnlockRequired)
+        viewModel.heartbeat()
+        advanceUntilIdle()
+        val unlock = viewModel.uiState.value as PlayerUiState.ParentalUnlock
+        assertTrue(unlock.profileEntry)
+        viewModel.submitParentalPin("1234")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value is PlayerUiState.Ready)
+        assertEquals(45_000L, (viewModel.uiState.value as PlayerUiState.Ready).playbackInfo.initialPositionMs)
+        assertEquals(2, playback.requests.size)
+        assertTrue("release:lease-one" in playback.leaseCalls)
+    }
+
+    @Test fun adultPolicyHeartbeatFailuresStopReadyPlayback() = runTest {
+        for ((error, expected) in listOf(
+            AppError.ParentalAuthorizationRequired to "adult-pin",
+            AppError.ParentalSetupRequired to "setup",
+            AppError.ContentUnavailable to "unavailable",
+            AppError.PlaybackNotFound to "lease-expired",
+        )) {
+            val playback = FakePlaybackRepository(AppResult.Success(playbackInfo(playbackId = "lease-one")))
+            val viewModel = playerViewModel(playback = playback)
+            advanceUntilIdle()
+            playback.heartbeatResult = AppResult.Failure(error)
+            viewModel.heartbeat()
+            advanceUntilIdle()
+            when (expected) {
+                "adult-pin" -> assertFalse((viewModel.uiState.value as PlayerUiState.ParentalUnlock).profileEntry)
+                "setup" -> assertTrue(viewModel.uiState.value is PlayerUiState.ParentalSetup)
+                "unavailable" -> assertEquals(PlayerUiMessage.ContentUnavailable, (viewModel.uiState.value as PlayerUiState.Denied).message)
+                "lease-expired" -> assertEquals(PlayerUiMessage.PlaybackFailed, (viewModel.uiState.value as PlayerUiState.Error).message)
+            }
+        }
+    }
+
+    @Test fun deniedProgressSaveStopsReadyPlaybackBeforeNextHeartbeat() = runTest {
+        val progress = FakeProgressRepository(null, saveError = AppError.ContentUnavailable)
+        val viewModel = playerViewModel(
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo(playbackId = "lease-one"))),
+            channelId = "movie-one", contentType = "movie", movieRepository = MovieResultRepository(movie()),
+            progressRepository = progress,
+        )
+        advanceUntilIdle()
+        viewModel.onPlaybackTick(45_000L, 120_000L, false)
+        viewModel.onPlaybackPaused()
+        advanceUntilIdle()
+        assertTrue(progress.attempted.isNotEmpty())
+        assertEquals(PlayerUiMessage.ContentUnavailable, (viewModel.uiState.value as PlayerUiState.Denied).message)
+    }
 
     @Test
     fun tvConfirmationKeysIncludeRemoteOkAndEnterVariants() {
@@ -81,6 +137,20 @@ class PlayerViewModelTest {
         assertTrue(playbackInfo(expiresAt = now.minusSeconds(1)).requiresReauthorization(now))
         assertFalse(playbackInfo(expiresAt = now.plusSeconds(1)).requiresReauthorization(now))
         assertFalse(playbackInfo(expiresAt = null).requiresReauthorization(now))
+    }
+
+    @Test
+    fun sameUrlWithANewLeaseIsANewPlayerSessionButPreviewFramesAreNot() {
+        val first = playbackInfo(playbackId = "lease-one")
+        val second = playbackInfo(playbackId = "lease-two")
+
+        assertFalse(playerSessionKey("movie-one", first) == playerSessionKey("movie-one", second))
+        assertEquals(
+            playerSessionKey("movie-one", first),
+            playerSessionKey("movie-one", first.copy(previewThumbnails = listOf(
+                PreviewThumbnailCue(0, 1_000, "https://mock.invalid/frame.jpg", 0, 0, 100, 100),
+            ))),
+        )
     }
 
     @Test
@@ -112,6 +182,7 @@ class PlayerViewModelTest {
 
         assertEquals(1200L, content.creditsStartSeconds)
         assertEquals(next, content.nextEpisode)
+        assertEquals("season-one", content.seasonId)
     }
 
     @Test
@@ -341,6 +412,39 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun latePreviewFramesFromOldLeaseDoNotReplaceTheNewPlayback() = runTest {
+        val movie = movie()
+        val oldFrames = CompletableDeferred<AppResult<List<PreviewThumbnailCue>>>()
+        val newCue = PreviewThumbnailCue(0, 10_000, "https://cdn/new.jpg", 0, 0, 320, 180)
+        val oldCue = PreviewThumbnailCue(0, 10_000, "https://cdn/old.jpg", 0, 0, 320, 180)
+        val next = CompletableDeferred<AppResult<PlaybackInfo>>()
+        val playback = FakePlaybackRepository(
+            AppResult.Success(playbackInfo(playbackId = "lease-one").copy(previewManifestUrl = "/first.vtt")),
+            nextResult = next,
+        )
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = playback,
+            movieRepository = MovieResultRepository(movie),
+            previewRepository = PreviewThumbnailRepository { manifest ->
+                if (manifest == "/first.vtt") oldFrames.await() else AppResult.Success(listOf(newCue))
+            },
+        )
+        runCurrent()
+        viewModel.retry()
+        next.complete(AppResult.Success(playbackInfo(playbackId = "lease-two").copy(previewManifestUrl = "/second.vtt")))
+        advanceUntilIdle()
+
+        oldFrames.complete(AppResult.Success(listOf(oldCue)))
+        advanceUntilIdle()
+
+        val ready = viewModel.uiState.value as PlayerUiState.Ready
+        assertEquals("lease-two", ready.playbackInfo.playbackId)
+        assertEquals(listOf(newCue), ready.playbackInfo.previewThumbnails)
+    }
+
+    @Test
     fun completedMovieRestartsFromBeginning() = runTest {
         val movie = movie()
         val progress = FakeProgressRepository(
@@ -385,6 +489,105 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun failedProgressSaveIsRetriedOnPauseForTheSameProfileAndMovie() = runTest {
+        val movie = movie()
+        val progress = FakeProgressRepository(null, failFirstSaves = 1)
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            movieRepository = MovieResultRepository(movie),
+            progressRepository = progress,
+        )
+        advanceUntilIdle()
+
+        viewModel.onPlaybackTick(10_000, 120_000, true)
+        advanceUntilIdle()
+        viewModel.onPlaybackPaused()
+        advanceUntilIdle()
+
+        assertEquals(listOf(10L, 10L), progress.attempted.map { it.positionSeconds })
+        assertEquals(listOf(10L), progress.saved.map { it.positionSeconds })
+        assertEquals("profile-one", progress.saved.single().profileId)
+        assertEquals(ContentType.MOVIE, progress.saved.single().contentType)
+    }
+
+    @Test
+    fun olderProgressResponseCannotOverwriteNewerPausedPosition() = runTest {
+        val movie = movie()
+        val gate = CompletableDeferred<Unit>()
+        val progress = FakeProgressRepository(null, firstSaveGate = gate)
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            movieRepository = MovieResultRepository(movie),
+            progressRepository = progress,
+        )
+        advanceUntilIdle()
+
+        viewModel.onPlaybackTick(10_000, 120_000, true)
+        runCurrent()
+        viewModel.onPlaybackTick(12_000, 120_000, false)
+        viewModel.onPlaybackPaused()
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf(10L, 12L), progress.saved.map { it.positionSeconds })
+    }
+
+    @Test
+    fun exitingVodDoesNotWaitForeverForAnUnresponsiveProgressServer() = runTest {
+        val movie = movie()
+        val progress = FakeProgressRepository(null, firstSaveGate = CompletableDeferred())
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            movieRepository = MovieResultRepository(movie),
+            progressRepository = progress,
+        )
+        advanceUntilIdle()
+        viewModel.onPlaybackTick(10_000, 120_000, false)
+        var exits = 0
+
+        viewModel.onExit { exits++ }
+        advanceTimeBy(3_500)
+        runCurrent()
+
+        assertEquals(1, exits)
+    }
+
+    @Test
+    fun exitUsesCapturedPositionAndIgnoresLatePlaybackTicks() = runTest {
+        val movie = movie()
+        val gate = CompletableDeferred<Unit>()
+        val progress = FakeProgressRepository(null, firstSaveGate = gate)
+        val viewModel = playerViewModel(
+            channelId = movie.id,
+            contentType = "movie",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            movieRepository = MovieResultRepository(movie),
+            progressRepository = progress,
+        )
+        advanceUntilIdle()
+        viewModel.onPlaybackTick(10_000, 120_000, false)
+        var savedAtExit: Long? = null
+        viewModel.onExit { savedAtExit = progress.saved.lastOrNull()?.positionSeconds }
+        runCurrent()
+
+        viewModel.onPlaybackTick(12_000, 120_000, false)
+        viewModel.onPlaybackStopped()
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(10L, savedAtExit)
+        assertTrue(progress.saved.all { it.positionSeconds == 10L })
+    }
+
+    @Test
     fun heartbeatAndReleaseAreDelegatedUsingBackendPlaybackId() = runTest {
         val playback = FakePlaybackRepository(AppResult.Success(playbackInfo(playbackId = "lease-one")))
         val viewModel = playerViewModel(playback = playback)
@@ -411,6 +614,41 @@ class PlayerViewModelTest {
     }
 
     @Test
+    fun retryStillReleasesThePreviousPlaybackLeaseAfterReadyStateIsGone() = runTest {
+        val next = CompletableDeferred<AppResult<PlaybackInfo>>()
+        val playback = FakePlaybackRepository(
+            AppResult.Success(playbackInfo(playbackId = "lease-one")),
+            nextResult = next,
+        )
+        val viewModel = playerViewModel(playback = playback)
+        runCurrent()
+
+        viewModel.retry()
+        assertEquals(PlayerUiState.Authorizing, viewModel.uiState.value)
+        viewModel.releasePlayback()
+        runCurrent()
+
+        assertEquals(listOf("release:lease-one"), playback.leaseCalls)
+    }
+
+    @Test
+    fun retryReleasesThePreviousLeaseBeforeRequestingAnotherPlayback() = runTest {
+        val playback = FakePlaybackRepository(
+            AppResult.Success(playbackInfo(playbackId = "lease-one")),
+            requireReleaseBeforeRetry = true,
+        )
+        val viewModel = playerViewModel(playback = playback)
+        advanceUntilIdle()
+
+        viewModel.retry()
+        advanceUntilIdle()
+
+        assertEquals(listOf("release:lease-one"), playback.leaseCalls)
+        assertTrue(viewModel.uiState.value is PlayerUiState.Ready)
+        assertEquals(2, playback.requests.size)
+    }
+
+    @Test
     fun liveChannelExitDoesNotWaitForVodProgress() = runTest {
         val viewModel = playerViewModel(
             playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
@@ -422,6 +660,42 @@ class PlayerViewModelTest {
         runCurrent()
 
         assertTrue(exited)
+    }
+
+    @Test
+    fun exitingReleasesTheCurrentLeaseBeforeNavigatingToAnotherEpisode() = runTest {
+        val playback = FakePlaybackRepository(AppResult.Success(playbackInfo(playbackId = "lease-one")))
+        val viewModel = playerViewModel(playback = playback)
+        advanceUntilIdle()
+        var leaseWasReleasedAtNavigation = false
+
+        viewModel.onExit {
+            leaseWasReleasedAtNavigation = "release:lease-one" in playback.leaseCalls
+        }
+        advanceUntilIdle()
+
+        assertTrue(leaseWasReleasedAtNavigation)
+        assertEquals(listOf("release:lease-one"), playback.leaseCalls)
+    }
+
+    @Test
+    fun simultaneousEndAndNextButtonRequestNavigateOnlyOnce() = runTest {
+        val viewModel = playerViewModel(
+            channelId = "episode-one",
+            contentType = "episode",
+            playback = FakePlaybackRepository(AppResult.Success(playbackInfo())),
+            seriesRepository = EpisodeSeriesRepository(NextEpisode("episode-two", "Segundo", 1, 2)),
+        )
+        advanceUntilIdle()
+        viewModel.onPlaybackTick(120_000, 120_000, false)
+        var navigations = 0
+
+        viewModel.onPlaybackCompleted()
+        viewModel.onExit { navigations++ }
+        viewModel.onExit { navigations++ }
+        advanceUntilIdle()
+
+        assertEquals(1, navigations)
     }
 
     @Test
@@ -441,6 +715,16 @@ class PlayerViewModelTest {
             assertFalse(denied.message.name.contains("http", ignoreCase = true))
             assertFalse(denied.message.name.contains("Throwable", ignoreCase = true))
         }
+    }
+
+    @Test
+    fun expiredSessionIsNotShownAsAServiceEntitlementFailure() = runTest {
+        val viewModel = playerViewModel(playback = FakePlaybackRepository(AppResult.Failure(AppError.Unauthorized)))
+
+        advanceUntilIdle()
+
+        val denied = viewModel.uiState.value as PlayerUiState.Denied
+        assertEquals("SessionExpired", denied.message.name)
     }
 
     @Test
@@ -756,6 +1040,7 @@ class PlayerViewModelTest {
     )
 
     private class FakeProfileRepository : ProfileRepository {
+        override suspend fun unlockProfile(profileId: String, pin: String) = AppResult.Success(Unit)
         override suspend fun getProfiles() = AppResult.Success(emptyList<Profile>())
         override suspend fun getActiveProfile() = AppResult.Success(
             Profile("profile-one", "user-one", "Principal", ProfileType.ADULT, "avatar"),
@@ -780,11 +1065,24 @@ class PlayerViewModelTest {
         override suspend fun getMovie(profileId: String, movieId: String) = AppResult.Success(movie)
     }
 
-    private class FakeProgressRepository(initial: PlaybackProgress?) : PlaybackProgressRepository {
+    private class FakeProgressRepository(
+        initial: PlaybackProgress?,
+        private var failFirstSaves: Int = 0,
+        private val firstSaveGate: CompletableDeferred<Unit>? = null,
+        private val saveError: AppError? = null,
+    ) : PlaybackProgressRepository {
         private var current = initial
         val saved = mutableListOf<PlaybackProgress>()
+        val attempted = mutableListOf<PlaybackProgress>()
         override suspend fun getProgress(profileId: String, contentType: ContentType, contentId: String) = AppResult.Success(current)
         override suspend fun saveProgress(progress: PlaybackProgress): AppResult<Unit> {
+            attempted += progress
+            if (attempted.size == 1) firstSaveGate?.await()
+            saveError?.let { return AppResult.Failure(it) }
+            if (failFirstSaves > 0) {
+                failFirstSaves--
+                return AppResult.Failure(AppError.NetworkUnavailable)
+            }
             current = progress
             saved += progress
             return AppResult.Success(Unit)
@@ -818,10 +1116,12 @@ class PlayerViewModelTest {
     private class FakePlaybackRepository(
         private val initialResult: AppResult<PlaybackInfo>,
         private val nextResult: CompletableDeferred<AppResult<PlaybackInfo>>? = null,
+        private val requireReleaseBeforeRetry: Boolean = false,
     ) : PlaybackRepository {
         val leaseCalls = mutableListOf<String>()
 
-        override suspend fun heartbeat(playbackId: String): AppResult<Unit> = AppResult.Success(Unit).also { leaseCalls += "heartbeat:$playbackId" }
+        var heartbeatResult: AppResult<Unit> = AppResult.Success(Unit)
+        override suspend fun heartbeat(playbackId: String): AppResult<Unit> = heartbeatResult.also { leaseCalls += "heartbeat:$playbackId" }
 
         override suspend fun release(playbackId: String): AppResult<Unit> = AppResult.Success(Unit).also { leaseCalls += "release:$playbackId" }
 
@@ -829,6 +1129,9 @@ class PlayerViewModelTest {
 
         override suspend fun requestPlayback(content: PlayableContent, profileId: String): AppResult<PlaybackInfo> {
             requests += content to profileId
+            if (requireReleaseBeforeRetry && requests.size > 1 && "release:lease-one" !in leaseCalls) {
+                return AppResult.Failure(AppError.ConcurrentStreamLimit)
+            }
             return if (requests.size == 1 || nextResult == null) initialResult else nextResult.await()
         }
     }

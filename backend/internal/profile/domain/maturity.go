@@ -12,6 +12,7 @@ type ProfileType string
 
 const (
 	ProfileAdult ProfileType = "ADULT"
+	ProfileTeen  ProfileType = "TEEN"
 	ProfileKids  ProfileType = "KIDS"
 )
 
@@ -35,6 +36,9 @@ func ParseMaturityLevel(value int) (MaturityLevel, error) {
 func DefaultMaturityFor[T ~string](profileType T) MaturityLevel {
 	if profileType == T("KIDS") {
 		return Maturity7
+	}
+	if profileType == T("TEEN") {
+		return Maturity16
 	}
 	return Maturity18
 }

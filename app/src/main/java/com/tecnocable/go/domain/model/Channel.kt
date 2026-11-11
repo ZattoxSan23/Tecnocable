@@ -12,6 +12,8 @@ data class Channel(
     val currentProgram: Program?,
     val artKey: String? = null,
     val featured: Boolean = false,
+    val isLocked: Boolean = false,
+    val requiresAdultPin: Boolean = false,
 ) {
     init {
         require(ageRating.isNotBlank()) { "ageRating must not be blank" }

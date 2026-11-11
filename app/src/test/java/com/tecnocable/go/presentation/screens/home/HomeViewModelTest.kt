@@ -7,11 +7,17 @@ import com.tecnocable.go.domain.model.Category
 import com.tecnocable.go.domain.model.Channel
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
+import com.tecnocable.go.domain.model.Session
+import com.tecnocable.go.domain.model.User
+import com.tecnocable.go.domain.model.Plan
 import com.tecnocable.go.domain.model.Movie
+import com.tecnocable.go.domain.model.Trailer
+import com.tecnocable.go.domain.model.TrailerProvider
 import com.tecnocable.go.domain.model.RankedMovie
 import com.tecnocable.go.domain.model.ContentType
 import com.tecnocable.go.domain.model.PlaybackProgress
 import com.tecnocable.go.domain.repository.ChannelRepository
+import com.tecnocable.go.domain.repository.AuthRepository
 import com.tecnocable.go.domain.repository.CatalogUpdatesRepository
 import com.tecnocable.go.domain.repository.FavoritesRepository
 import com.tecnocable.go.domain.repository.MovieRepository
@@ -19,10 +25,12 @@ import com.tecnocable.go.domain.repository.PlaybackProgressRepository
 import com.tecnocable.go.domain.repository.SeriesRepository
 import com.tecnocable.go.domain.repository.TopMoviesRepository
 import com.tecnocable.go.domain.model.Series
+import com.tecnocable.go.domain.model.SeriesDetail
 import com.tecnocable.go.domain.model.Episode
 import com.tecnocable.go.domain.repository.ProfileRepository
 import com.tecnocable.go.testing.MainDispatcherRule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,6 +40,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 
@@ -39,6 +48,27 @@ import org.junit.Test
 class HomeViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun trailerAddedInAdminRefreshesTheCurrentlySelectedMovie() = runTest {
+        val movies = FakeMovieRepository(listOf(movie("movie-one")))
+        val updates = FakeCatalogUpdatesRepository()
+        val viewModel = homeViewModel(categories = emptyList(), channels = emptyList(),
+            movieRepository = movies, catalogUpdatesRepository = updates)
+        advanceUntilIdle()
+        assertEquals(false, requireSuccess(viewModel.uiState.value).heroContent.hasPlayablePreview)
+
+        viewModel.startCatalogSync()
+        runCurrent()
+        movies.movies = listOf(movie("movie-one").copy(trailer = Trailer(
+            TrailerProvider.YOUTUBE, "M7lc1UVf-VE", "https://www.youtube.com/watch?v=M7lc1UVf-VE", "UNCHECKED")))
+        updates.changes.emit(Unit)
+        advanceUntilIdle()
+
+        val selected = requireSuccess(viewModel.uiState.value).heroContent
+        assertEquals("movie-one", selected.id)
+        assertEquals(TrailerProvider.YOUTUBE, selected.previewTrailer?.provider)
+    }
 
     @Test
     fun loadsOrderedDynamicSectionsFromRepositoryCatalog() = runTest {
@@ -164,6 +194,59 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun movieGenreFilterOnlyShowsMatchingTitlesAndCanBeCleared() = runTest {
+        val viewModel = homeViewModel(
+            categories = emptyList(),
+            channels = emptyList(),
+            movies = listOf(movie("action").copy(genres = listOf("Acción")), movie("comedy").copy(genres = listOf("Comedia"))),
+        )
+        advanceUntilIdle()
+        viewModel.onTabSelected(TopNavTab.MOVIES)
+        assertEquals(listOf("Acción", "Comedia"), requireSuccess(viewModel.uiState.value).availableGenres)
+
+        viewModel.onGenreSelected("Acción")
+        assertEquals(listOf("action"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
+        viewModel.onGenreSelected(null)
+        assertEquals(listOf("action", "comedy"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
+    }
+
+    @Test
+    fun detailLoadsMovieByIdAndDropsItWhenProfileChanges() = runTest {
+        val auth = FakeAuthRepository()
+        val repository = ProfileMoviesRepository(mapOf("adult" to listOf(movie("outside-home")), "kids" to emptyList()))
+        val detail = ContentDetailViewModel(
+            authRepository = auth,
+            movieRepository = repository,
+            savedStateHandle = SavedStateHandle(mapOf("contentId" to "outside-home")),
+        )
+        advanceUntilIdle()
+        assertEquals("outside-home", (detail.state.value as DetailLoadState.Ready).content.id)
+
+        auth.selectProfile("kids")
+        advanceUntilIdle()
+        assertEquals(DetailLoadState.Unavailable, detail.state.value)
+    }
+
+    @Test
+    fun homeAddsStableGenreRowsOnlyForGenresWithEnoughVisibleTitles() = runTest {
+        val viewModel = homeViewModel(
+            categories = emptyList(),
+            channels = emptyList(),
+            movies = listOf(
+                movie("first").copy(genres = listOf("Acción", "Drama")),
+                movie("second").copy(genres = listOf("accion")),
+                movie("third").copy(genres = listOf("Acción")),
+                movie("fourth").copy(genres = listOf("Comedia")),
+            ),
+        )
+        advanceUntilIdle()
+
+        val rows = requireSuccess(viewModel.uiState.value).sections.filter { it.id.startsWith("genre:") }
+        assertEquals(listOf("genre:accion"), rows.map { it.id })
+        assertEquals(listOf("first", "second", "third"), rows.single().items.map { it.id })
+    }
+
+    @Test
     fun homeTabPrefersFeaturedVodOverLiveFallback() {
         val result = selectHero(
             tab = TopNavTab.HOME,
@@ -223,10 +306,97 @@ class HomeViewModelTest {
 	}
 
 	@Test
+	fun returningToHomeAfterChangingProfilesDoesNotKeepPreviousProfileContinueWatching() = runTest {
+		val profiles = SwitchingProfileRepository()
+		val auth = FakeAuthRepository()
+		val progress = PlaybackProgress("adult", ContentType.MOVIE, "movie-one", 30, 60, Instant.EPOCH, false)
+		val viewModel = homeViewModel(
+			categories = emptyList(),
+			channels = emptyList(),
+			movies = listOf(movie("movie-one")),
+			authRepository = auth,
+			profileRepository = profiles,
+			progressRepository = FakeProgressRepository(listOf(progress)),
+		)
+
+		advanceUntilIdle()
+		assertEquals("Principal", requireSuccess(viewModel.uiState.value).profileName)
+		assertEquals("orange", requireSuccess(viewModel.uiState.value).profileAvatarKey)
+		assertEquals("continue-watching", requireSuccess(viewModel.uiState.value).sections.first().id)
+
+		profiles.activeProfileId = "kids"
+		auth.selectProfile("kids")
+		advanceUntilIdle()
+
+		val state = requireSuccess(viewModel.uiState.value)
+		assertEquals("Peques", state.profileName)
+		assertEquals("green", state.profileAvatarKey)
+		assertEquals(emptyList<String>(), state.sections.map { it.id }.filter { it == "continue-watching" })
+	}
+
+	@Test
+	fun changingProfilesClearsSavedHomeFocus() = runTest {
+		val profiles = SwitchingProfileRepository()
+		val auth = FakeAuthRepository()
+		val savedState = SavedStateHandle(mapOf(HomeViewModel.FOCUSED_CONTENT_ID_KEY to "movie-one"))
+		val viewModel = homeViewModel(
+			categories = emptyList(),
+			channels = emptyList(),
+			authRepository = auth,
+			profileRepository = profiles,
+			movieRepository = ProfileMoviesRepository(mapOf("adult" to listOf(movie("movie-one")), "kids" to emptyList())),
+			savedStateHandle = savedState,
+		)
+
+		advanceUntilIdle()
+		assertEquals("movie-one", savedState[HomeViewModel.FOCUSED_CONTENT_ID_KEY])
+
+		profiles.activeProfileId = "kids"
+		auth.selectProfile("kids")
+		advanceUntilIdle()
+
+		assertEquals(HomeUiState.Empty, viewModel.uiState.value)
+		assertNull(savedState.get<String>(HomeViewModel.FOCUSED_CONTENT_ID_KEY))
+	}
+
+	@Test
+	fun lateCatalogRefreshFromPreviousProfileDoesNotOverwriteActiveProfile() = runTest {
+		val profiles = SwitchingProfileRepository()
+		val auth = FakeAuthRepository()
+		val updates = FakeCatalogUpdatesRepository()
+		val movies = DelayedRefreshMovieRepository()
+		val viewModel = homeViewModel(
+			categories = emptyList(),
+			channels = emptyList(),
+			authRepository = auth,
+			profileRepository = profiles,
+			movieRepository = movies,
+			catalogUpdatesRepository = updates,
+		)
+
+		advanceUntilIdle()
+		viewModel.startCatalogSync()
+		runCurrent()
+		updates.changes.tryEmit(Unit)
+		runCurrent()
+		movies.adultRefreshStarted.await()
+
+		profiles.activeProfileId = "kids"
+		auth.selectProfile("kids")
+		runCurrent()
+		assertEquals("kids", requireSuccess(viewModel.uiState.value).heroContent.id)
+
+		movies.releaseAdultRefresh.complete(Unit)
+		advanceUntilIdle()
+		assertEquals("kids", requireSuccess(viewModel.uiState.value).heroContent.id)
+	}
+
+	@Test
 	fun unfinishedEpisodeAppearsInContinueWatchingAndPlaysThatEpisode() = runTest {
-		val episode = Episode("episode-one", "season-one", 2, "Segundo", "Sinopsis", 1200, null, "Serie", 1)
+		val episode = Episode("episode-one", "season-one", 2, "Segundo", "Sinopsis", 1200, null, "Serie", 1, ageRating = "+18", isAdult = true)
 		val progress = PlaybackProgress("adult", ContentType.EPISODE, episode.id, 300, 1200, Instant.EPOCH, false)
 		val viewModel = HomeViewModel(
+			authRepository = FakeAuthRepository(),
 			profileRepository = FakeProfileRepository(),
 			channelRepository = FakeChannelRepository(AppResult.Success(emptyList()), AppResult.Success(emptyList())),
 			movieRepository = FakeMovieRepository(),
@@ -241,7 +411,15 @@ class HomeViewModelTest {
 
 		val item = requireSuccess(viewModel.uiState.value).sections.first().items.single()
 		assertEquals("episode-one", item.id)
+		assertEquals("+18", item.ageRating)
+		assertEquals(true, item.isAdult)
 		assertEquals(com.tecnocable.go.domain.model.PlayableContent.Episode("episode-one"), item.playableContent())
+	}
+
+	@Test fun episodeWithoutRatingIsNeverPresentedAsAllAges() {
+		val item = HomeContentItem.VodEpisode(Episode("episode", "season", 1, "Piloto", null, 100, null))
+		assertEquals("Sin clasificar", item.ageRating)
+		assertEquals(false, item.isAdult)
 	}
 
 	@Test
@@ -253,6 +431,7 @@ class HomeViewModelTest {
 			PlaybackProgress("adult", ContentType.EPISODE, seasonOne.id, 300, 1200, Instant.parse("2026-09-07T01:00:00Z"), false),
 		)
 		val viewModel = HomeViewModel(
+			authRepository = FakeAuthRepository(),
 			profileRepository = FakeProfileRepository(),
 			channelRepository = FakeChannelRepository(AppResult.Success(emptyList()), AppResult.Success(emptyList())),
 			movieRepository = FakeMovieRepository(),
@@ -277,6 +456,7 @@ class HomeViewModelTest {
             channelsResult = AppResult.Failure(AppError.NetworkUnavailable),
         )
         val viewModel = HomeViewModel(
+            authRepository = FakeAuthRepository(),
             profileRepository = FakeProfileRepository(),
             channelRepository = repository,
             movieRepository = FakeMovieRepository(),
@@ -301,7 +481,7 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun keepsEveryChannelAuthorizedByRepositoryIncludingAdultCatalog() = runTest {
+    fun adultChannelsAppearOnlyInsideChannelsTab() = runTest {
         val adult = channel(id = "adult", categoryId = "adultos", isAdult = true)
         val viewModel = homeViewModel(
             categories = listOf(category("adultos", isAdult = true)),
@@ -309,7 +489,10 @@ class HomeViewModelTest {
         )
 
         advanceUntilIdle()
+        assertEquals(emptyList<HomeContentSection>(), requireSuccess(viewModel.uiState.value).sections)
 
+        viewModel.onTabSelected(TopNavTab.LIVE)
+        advanceUntilIdle()
         val state = requireSuccess(viewModel.uiState.value)
         assertEquals(listOf(adult), state.sections.single().items.map { (it as HomeContentItem.Live).channel })
     }
@@ -318,6 +501,7 @@ class HomeViewModelTest {
     fun favoritesTabFiltersCategoryRailsWithoutDuplicatingAFavoritesRail() = runTest {
         val favorites = FakeFavoritesRepository()
         val viewModel = HomeViewModel(
+            authRepository = FakeAuthRepository(),
             profileRepository = FakeProfileRepository(),
             channelRepository = FakeChannelRepository(
                 categoriesResult = AppResult.Success(listOf(category("news"))),
@@ -356,6 +540,7 @@ class HomeViewModelTest {
     fun longPressFavoriteTogglesAnyCatalogContentForActiveProfile() = runTest {
         val favorites = FakeFavoritesRepository()
         val viewModel = HomeViewModel(
+            authRepository = FakeAuthRepository(),
             profileRepository = FakeProfileRepository(),
             channelRepository = FakeChannelRepository(
                 AppResult.Success(emptyList()),
@@ -377,6 +562,51 @@ class HomeViewModelTest {
         assertEquals(Triple("adult", "movie-one", true), favorites.lastMutation)
         viewModel.onTabSelected(TopNavTab.MYLIST)
         assertEquals(listOf("movie-one"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
+    }
+
+    @Test
+    fun savedSeriesWithoutFirstEpisodeRemainsInMyList() = runTest {
+        val favorites = FakeFavoritesRepository()
+        favorites.ids.value = setOf("series-one")
+        val viewModel = homeViewModel(
+            categories = emptyList(), channels = emptyList(),
+            seriesRepository = FakeSeriesRepository(listOf(series("series-one").copy(firstEpisodeId = null))),
+            favoritesRepository = favorites,
+        )
+        advanceUntilIdle()
+        viewModel.onTabSelected(TopNavTab.MYLIST)
+        assertEquals(listOf("series-one"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
+    }
+
+    @Test
+    fun savingSeriesFromCatalogAppearsInMyList() = runTest {
+        val favorites = FakeFavoritesRepository()
+        val viewModel = homeViewModel(
+            categories = emptyList(), channels = emptyList(),
+            seriesRepository = FakeSeriesRepository(listOf(series("series-one"))),
+            favoritesRepository = favorites,
+        )
+        advanceUntilIdle()
+        viewModel.toggleFavorite("series-one")
+        advanceUntilIdle()
+        viewModel.onTabSelected(TopNavTab.MYLIST)
+        assertEquals(Triple("adult", "series-one", true), favorites.lastMutation)
+        assertEquals(listOf("series-one"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
+    }
+
+    @Test
+    fun savedSeriesFromSearchIsResolvedWhenMissingFromHomeCatalog() = runTest {
+        val favorites = FakeFavoritesRepository()
+        favorites.ids.value = setOf("series-one")
+        val viewModel = homeViewModel(
+            categories = emptyList(), channels = emptyList(), movies = listOf(movie("movie-one")),
+            seriesRepository = FakeSeriesRepository(details = mapOf("series-one" to SeriesDetail(series("series-one"), emptyList()))),
+            favoritesRepository = favorites,
+        )
+        advanceUntilIdle()
+        viewModel.onTabSelected(TopNavTab.MYLIST)
+        advanceUntilIdle()
+        assertEquals(listOf("series-one"), requireSuccess(viewModel.uiState.value).sections.single().items.map { it.id })
     }
 
     @Test
@@ -411,6 +641,7 @@ class HomeViewModelTest {
         )
         val updates = FakeCatalogUpdatesRepository()
         val viewModel = HomeViewModel(
+            authRepository = FakeAuthRepository(),
             profileRepository = FakeProfileRepository(),
             channelRepository = channels,
             movieRepository = FakeMovieRepository(),
@@ -438,17 +669,23 @@ class HomeViewModelTest {
         categories: List<Category>,
         channels: List<Channel>,
         movies: List<Movie> = emptyList(),
+        seriesRepository: SeriesRepository = FakeSeriesRepository(),
+        favoritesRepository: FavoritesRepository = FakeFavoritesRepository(),
         savedStateHandle: SavedStateHandle = SavedStateHandle(),
+		authRepository: AuthRepository = FakeAuthRepository(),
+		profileRepository: ProfileRepository = FakeProfileRepository(),
+		movieRepository: MovieRepository = FakeMovieRepository(movies),
 		progressRepository: PlaybackProgressRepository = FakeProgressRepository(),
 		topMoviesRepository: TopMoviesRepository = FakeTopMoviesRepository(),
 		catalogUpdatesRepository: CatalogUpdatesRepository = FakeCatalogUpdatesRepository(),
     ) = HomeViewModel(
-        profileRepository = FakeProfileRepository(),
+		authRepository = authRepository,
+		profileRepository = profileRepository,
         channelRepository = FakeChannelRepository(AppResult.Success(categories), AppResult.Success(channels)),
-        movieRepository = FakeMovieRepository(movies),
+		movieRepository = movieRepository,
         topMoviesRepository = topMoviesRepository,
-        seriesRepository = FakeSeriesRepository(),
-        favoritesRepository = FakeFavoritesRepository(),
+        seriesRepository = seriesRepository,
+        favoritesRepository = favoritesRepository,
         catalogUpdatesRepository = catalogUpdatesRepository,
         progressRepository = progressRepository,
         savedStateHandle = savedStateHandle,
@@ -503,10 +740,37 @@ class HomeViewModelTest {
         ?: error("Expected success but was $state")
 
     private class FakeProfileRepository : ProfileRepository {
-        override suspend fun getProfiles() = AppResult.Success(emptyList<Profile>())
-        override suspend fun getActiveProfile() = AppResult.Success(Profile("adult", "user", "Principal", ProfileType.ADULT, ""))
+        private val adult = Profile("adult", "user", "Principal", ProfileType.ADULT, "")
+        override suspend fun getProfiles() = AppResult.Success(listOf(adult))
+        override suspend fun getActiveProfile() = AppResult.Success(adult)
         override suspend fun setActiveProfile(profileId: String) = AppResult.Success(Unit)
     }
+
+	private class FakeAuthRepository : AuthRepository {
+		private val session = MutableStateFlow<Session?>(
+			Session(User("user", "Familia", Plan("family", "Familiar", 2)), "adult"),
+		)
+
+		override fun observeSession(): Flow<Session?> = session
+		override suspend fun login(dni: String, password: String) = AppResult.Failure(com.tecnocable.go.core.result.AppError.Unauthorized)
+		override suspend fun logout() = AppResult.Success(Unit)
+
+		fun selectProfile(profileId: String) {
+			session.value = session.value?.copy(activeProfileId = profileId)
+		}
+	}
+
+	private class SwitchingProfileRepository : ProfileRepository {
+		var activeProfileId = "adult"
+		private val profiles = mapOf(
+			"adult" to Profile("adult", "user", "Principal", ProfileType.ADULT, "orange"),
+			"kids" to Profile("kids", "user", "Peques", ProfileType.KIDS, "green"),
+		)
+
+		override suspend fun getProfiles() = AppResult.Success(profiles.values.toList())
+		override suspend fun getActiveProfile() = AppResult.Success(profiles.getValue(activeProfileId))
+		override suspend fun setActiveProfile(profileId: String) = AppResult.Success(Unit)
+	}
 
     private class FakeChannelRepository(
         var categoriesResult: AppResult<List<Category>>,
@@ -529,28 +793,61 @@ class HomeViewModelTest {
         val ids = MutableStateFlow(emptySet<String>())
         var lastMutation: Triple<String, String, Boolean>? = null
         override fun observeFavoriteIds(profileId: String): Flow<Set<String>> = ids
-        override suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean): AppResult<Unit> {
-            lastMutation = Triple(profileId, channelId, favorite)
-            ids.value = if (favorite) ids.value + channelId else ids.value - channelId
+        override suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean): AppResult<Unit> {
+            lastMutation = Triple(profileId, contentId, favorite)
+            ids.value = if (favorite) ids.value + contentId else ids.value - contentId
             return AppResult.Success(Unit)
         }
     }
 
-    private class FakeMovieRepository(private val movies: List<Movie> = emptyList()) : MovieRepository {
+    private class FakeMovieRepository(var movies: List<Movie> = emptyList()) : MovieRepository {
         override suspend fun getMovies(profileId: String) = AppResult.Success(movies)
         override suspend fun getMovie(profileId: String, movieId: String) = movies.firstOrNull { it.id == movieId }
             ?.let { AppResult.Success(it) }
             ?: AppResult.Failure(AppError.ContentUnavailable)
     }
 
+	private class ProfileMoviesRepository(private val movies: Map<String, List<Movie>>) : MovieRepository {
+		override suspend fun getMovies(profileId: String) = AppResult.Success(movies[profileId].orEmpty())
+		override suspend fun getMovie(profileId: String, movieId: String) = movies[profileId].orEmpty()
+			.firstOrNull { it.id == movieId }
+			?.let { AppResult.Success(it) }
+			?: AppResult.Failure(AppError.ContentUnavailable)
+	}
+
+	private inner class DelayedRefreshMovieRepository : MovieRepository {
+		val adultRefreshStarted = CompletableDeferred<Unit>()
+		val releaseAdultRefresh = CompletableDeferred<Unit>()
+		private var adultCalls = 0
+
+		override suspend fun getMovies(profileId: String): AppResult<List<Movie>> = when (profileId) {
+			"adult" -> {
+				adultCalls++
+				if (adultCalls > 1) {
+					adultRefreshStarted.complete(Unit)
+					releaseAdultRefresh.await()
+				}
+				AppResult.Success(listOf(movie("adult")))
+			}
+			"kids" -> AppResult.Success(listOf(movie("kids")))
+			else -> AppResult.Success(emptyList())
+		}
+
+		override suspend fun getMovie(profileId: String, movieId: String) = AppResult.Failure(AppError.ContentUnavailable)
+	}
+
     private class FakeTopMoviesRepository(
         var result: AppResult<List<RankedMovie>> = AppResult.Success(emptyList()),
     ) : TopMoviesRepository {
         override suspend fun getTopMovies(profileId: String) = result
     }
-    private class FakeSeriesRepository : SeriesRepository {
-        override suspend fun getSeries(profileId: String) = AppResult.Success(emptyList<Series>())
-        override suspend fun getSeriesDetail(profileId: String, seriesId: String) = AppResult.Failure(AppError.ContentUnavailable)
+    private class FakeSeriesRepository(
+        private val series: List<Series> = emptyList(),
+        private val details: Map<String, SeriesDetail> = emptyMap(),
+    ) : SeriesRepository {
+        override suspend fun getSeries(profileId: String) = AppResult.Success(series)
+        override suspend fun getSeriesDetail(profileId: String, seriesId: String) = details[seriesId]?.let { AppResult.Success(it) }
+            ?: AppResult.Failure(AppError.ContentUnavailable)
         override suspend fun getEpisode(profileId: String, episodeId: String) = AppResult.Failure(AppError.ContentUnavailable)
         override suspend fun getNextEpisode(profileId: String, episodeId: String) = AppResult.Failure(AppError.ContentUnavailable)
     }

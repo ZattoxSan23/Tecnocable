@@ -3,10 +3,12 @@ package com.tecnocable.go.data.remote.tv
 import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.remote.RemoteApiException
+import com.tecnocable.go.domain.model.Trailer
 import com.tecnocable.go.domain.model.Movie
 import com.tecnocable.go.domain.model.ContentAdvisory
 import com.tecnocable.go.domain.model.VideoPresentation
 import com.tecnocable.go.domain.repository.MovieRepository
+import com.tecnocable.go.domain.repository.CatalogPage
 import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -16,11 +18,14 @@ class RemoteMovieRepository @Inject constructor(private val remote: TvRemoteData
         remote.movies(profileId).map { it.toDomain() }
     }
 
-    override suspend fun getMovie(profileId: String, movieId: String): AppResult<Movie> = when (val movies = getMovies(profileId)) {
-        is AppResult.Failure -> movies
-        is AppResult.Success -> movies.value.firstOrNull { it.id == movieId }
-            ?.let { AppResult.Success(it) }
-            ?: AppResult.Failure(AppError.ContentUnavailable)
+    override suspend fun getMovie(profileId: String, movieId: String): AppResult<Movie> = result {
+        remote.movieDetail(profileId, movieId).toDomain()
+    }
+
+    override suspend fun searchMovies(profileId: String, query: String, genre: String?, cursor: String?, limit: Int): AppResult<CatalogPage<Movie>> = result {
+        remote.searchMovies(profileId, query, genre, cursor, limit).let { page ->
+            CatalogPage(page.items.map { it.toDomain() }, page.nextCursor?.takeIf(String::isNotBlank))
+        }
     }
 
     private fun MovieDto.toDomain() = Movie(
@@ -35,10 +40,12 @@ class RemoteMovieRepository @Inject constructor(private val remote: TvRemoteData
         genres = genres,
         cast = cast,
         director = director,
-        isAdult = ageRating.contains("18"),
+        isAdult = adult,
         rating = imdbRating,
         featured = featured,
-        trailerUrl = trailerUrl,
+        trailerUrl = trailerUrl?.takeIf { url -> url.startsWith("https://") && !url.contains("youtube.com") && !url.contains("youtu.be") },
+        trailerPreviewUrl = trailerPreviewUrl?.takeIf { Trailer.fromApi("DIRECT", null, it, "UNCHECKED") != null },
+        trailer = trailer?.let { Trailer.fromApi(it.provider, it.videoId, it.url, it.status) },
         advisories = contentAdvisories.filter(String::isNotBlank).map { label -> ContentAdvisory(label, label) },
         videoPresentation = videoPresentation.toDomain(),
     )

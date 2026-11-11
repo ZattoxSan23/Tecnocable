@@ -1,6 +1,7 @@
 package com.tecnocable.go.presentation.screens.player
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 
 enum class PlayerInteractionMode { PLAYBACK, SCRUBBING, OPTIONS, SETTINGS, EXIT_DETAILS }
 
@@ -45,11 +46,10 @@ fun reducePlayerKey(
         PlayerInteractionMode.SCRUBBING -> PlayerKeyDecision.CancelScrub
         PlayerInteractionMode.SETTINGS -> PlayerKeyDecision.CloseSettings
         PlayerInteractionMode.OPTIONS -> PlayerKeyDecision.ReturnToPlayback
-        PlayerInteractionMode.EXIT_DETAILS -> PlayerKeyDecision.Exit
+        PlayerInteractionMode.EXIT_DETAILS -> PlayerKeyDecision.ReturnToPlayback
         PlayerInteractionMode.PLAYBACK -> when {
             state.controlsVisible -> PlayerKeyDecision.HideControls
-            isLive -> PlayerKeyDecision.Exit
-            else -> PlayerKeyDecision.OpenExitDetails
+            else -> PlayerKeyDecision.Exit
         }
     }
     return when (state.mode) {
@@ -57,7 +57,8 @@ fun reducePlayerKey(
             key == Key.DirectionLeft || key == Key.MediaRewind -> PlayerKeyDecision.MoveScrub(-10_000L)
             key == Key.DirectionRight || key == Key.MediaFastForward -> PlayerKeyDecision.MoveScrub(10_000L)
             key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter -> PlayerKeyDecision.CommitScrub
-            key == Key.DirectionUp || key == Key.DirectionDown -> PlayerKeyDecision.Consumed
+            key == Key.DirectionDown -> PlayerKeyDecision.HideControls
+            key == Key.DirectionUp -> PlayerKeyDecision.Consumed
             else -> PlayerKeyDecision.PassThrough
         }
         PlayerInteractionMode.OPTIONS -> when (key) {
@@ -96,10 +97,16 @@ internal fun Key.isPlayerChromeNavigationKey(): Boolean = when (this) {
     Key.DirectionCenter,
     Key.Enter,
     Key.NumPadEnter,
-    Key.MediaPlayPause,
     -> true
     else -> false
 }
+
+internal fun shouldPassConfirmationToMarker(markerFocused: Boolean, key: Key): Boolean =
+    markerFocused && (key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter)
+
+internal fun shouldResetChromeAutoHide(state: PlayerInteractionState, key: Key, type: KeyEventType): Boolean =
+    state.mode == PlayerInteractionMode.PLAYBACK && state.controlsVisible &&
+        type == KeyEventType.KeyDown && key.isPlayerChromeNavigationKey()
 
 data class PlayerControlCapabilities(
     val showSeek: Boolean,
@@ -154,19 +161,21 @@ data class PlayerScrubState(
     val resumeAfterCommit: Boolean,
     val startedAtMs: Long,
     val lastInputAtMs: Long = startedAtMs,
+    val direction: Int = 0,
 ) {
     fun moveBy(deltaMs: Long): PlayerScrubState = copy(
         targetMs = (targetMs + deltaMs).coerceIn(0L, durationMs),
     )
 
     fun moveForInput(direction: Int, nowMs: Long): PlayerScrubState {
-        val continuous = nowMs - lastInputAtMs <= SEEK_REPEAT_GAP_MS
+        val continuous = direction == this.direction && nowMs - lastInputAtMs <= SEEK_REPEAT_GAP_MS
         val sequenceStartedAt = if (continuous) startedAtMs else nowMs
         val step = scrubStepForHold(if (continuous) nowMs - sequenceStartedAt else 0L)
         return copy(
             targetMs = (targetMs + if (direction < 0) -step else step).coerceIn(0L, durationMs),
             startedAtMs = sequenceStartedAt,
             lastInputAtMs = nowMs,
+            direction = direction,
         )
     }
 }
@@ -186,6 +195,7 @@ fun beginScrubbing(
         durationMs = safeDuration,
         resumeAfterCommit = wasPlaying,
         startedAtMs = startedAtMs,
+        direction = if (deltaMs < 0) -1 else 1,
     )
 }
 

@@ -25,6 +25,18 @@ func TestPlaybackQueriesLoadCanonicalMaturityForEveryPlayableType(t *testing.T) 
 	}
 }
 
+func TestPlaybackRejectsUnknownRatingBeforeAuthorization(t *testing.T) {
+	source, err := os.ReadFile("repository.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rating := range []string{"c.age_rating", "m.age_rating", "s.age_rating"} {
+		if !strings.Contains(string(source), "UPPER(BTRIM("+rating+")) IN ('ATP'") {
+			t.Errorf("missing recognized-rating guard for %s", rating)
+		}
+	}
+}
+
 func TestQualifiedMovieViewUsesOneTransactionAndAFirstViewCTE(t *testing.T) {
 	source, err := os.ReadFile("repository.go")
 	if err != nil {

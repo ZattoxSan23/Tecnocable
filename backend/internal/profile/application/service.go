@@ -16,14 +16,16 @@ import (
 )
 
 var (
-	ErrProfileLimit                  = errors.New("profile limit reached")
-	ErrProfileNotFound               = errors.New("profile not found")
-	ErrValidation                    = errors.New("invalid profile or PIN input")
-	ErrCurrentPINRequired            = errors.New("current PIN required")
-	ErrInvalidPIN                    = errors.New("invalid PIN")
-	ErrParentalSetupRequired         = errors.New("parental PIN setup required")
-	ErrParentalAuthorizationRequired = errors.New("parental authorization required")
-	ErrParentalUnavailable           = errors.New("parental authorization unavailable")
+	ErrProfileLimit                    = errors.New("profile limit reached")
+	ErrProfileNotFound                 = errors.New("profile not found")
+	ErrValidation                      = errors.New("invalid profile or PIN input")
+	ErrCurrentPINRequired              = errors.New("current PIN required")
+	ErrInvalidPIN                      = errors.New("invalid PIN")
+	ErrParentalSetupRequired           = errors.New("parental PIN setup required")
+	ErrParentalAuthorizationRequired   = errors.New("parental authorization required")
+	ErrParentalUnavailable             = errors.New("parental authorization unavailable")
+	ErrProfileUnlockRequired           = errors.New("profile unlock required")
+	ErrManagementAuthorizationRequired = errors.New("profile management authorization required")
 )
 
 const (
@@ -39,6 +41,7 @@ type Command struct {
 	AvatarKey        string
 	MaturityLevel    profiledomain.MaturityLevel
 	MaturityLevelSet bool
+	BootstrapOnly    bool
 }
 
 // UpdateCommand intentionally excludes profile type: a profile's audience
@@ -83,6 +86,29 @@ type PINRepository interface {
 	WithPINLock(context.Context, string, func(PINState) error) error
 }
 
+type AdultPINState interface {
+	GetAdultPINHash(context.Context, string) (string, error)
+	UpsertAdultPINHash(context.Context, string, string) error
+}
+type AdultPINRepository interface {
+	WithAdultPINLock(context.Context, string, func(AdultPINState) error) error
+}
+type AdultGrantProfileRevoker interface {
+	RevokeProfile(context.Context, string, string) error
+}
+type AdultPINReauthenticator interface {
+	Authenticate(context.Context, string, string) (authdomain.CustomerSnapshot, error)
+}
+
+type ProfilePINState interface {
+	GetProfilePINHash(context.Context, string) (string, error)
+	UpsertProfilePINHash(context.Context, string, string) error
+	DeleteProfilePINHash(context.Context, string) error
+}
+type ProfilePINRepository interface {
+	WithProfilePINLock(context.Context, string, func(ProfilePINState) error) error
+}
+
 type SettingsRepository interface {
 	GetSettings(context.Context, string) (profiledomain.ParentalSettings, error)
 	UpdateSettings(context.Context, profiledomain.ParentalSettings) error
@@ -104,22 +130,247 @@ type GrantStore interface {
 	RevokeCustomer(context.Context, string) error
 }
 
+type ProfileGrantStore interface {
+	PutForProfile(context.Context, string, string, string, time.Time) error
+	ValidForProfile(context.Context, string, string, string) (bool, error)
+}
+type ProfileGrantRevoker interface {
+	RevokeProfileToken(context.Context, string, string, string) error
+}
+
+type EntryStore interface {
+	Put(context.Context, string, string, string, string, time.Time) error
+	Valid(context.Context, string, string, string, string) (bool, error)
+	Revoke(context.Context, string, string, string) error
+}
+type ManagementStore interface {
+	Put(context.Context, string, string, string, time.Time) error
+	Valid(context.Context, string, string, string) (bool, error)
+	Revoke(context.Context, string, string) error
+}
+type entryProfileRevoker interface {
+	RevokeProfile(context.Context, string, string) error
+}
+
 type Service struct {
-	profiles  Repository
-	settings  SettingsRepository
-	templates TemplateRepository
-	pins      PINRepository
-	hasher    PINHasher
-	grants    GrantStore
-	now       func() time.Time
-	random    io.Reader
+	profiles         Repository
+	settings         SettingsRepository
+	templates        TemplateRepository
+	pins             PINRepository
+	adultPins        AdultPINRepository
+	adultReauth      AdultPINReauthenticator
+	hasher           PINHasher
+	grants           GrantStore
+	entries          EntryStore
+	management       ManagementStore
+	managementReauth AdultPINReauthenticator
+	notifier         AdultPinNotifier
+	recipient        string
+	adultGrantTTL    time.Duration
+	entryTTL         time.Duration
+	now              func() time.Time
+	random           io.Reader
+}
+
+func (service Service) WithEntryStore(store EntryStore) Service {
+	service.entries = store
+	return service
+}
+
+func (service Service) WithEntryTTL(ttl time.Duration) Service {
+	if ttl > 0 {
+		service.entryTTL = ttl
+	}
+	return service
+}
+
+func (service Service) WithManagement(provider AdultPINReauthenticator, store ManagementStore) Service {
+	service.managementReauth, service.management = provider, store
+	return service
+}
+
+func (service Service) CreateManagementGrant(ctx context.Context, customerRef, jti string, accessExpiry time.Time, dni, password string) (Grant, error) {
+	if customerRef == "" || jti == "" || !accessExpiry.After(service.now()) || dni == "" || password == "" {
+		return Grant{}, ErrManagementAuthorizationRequired
+	}
+	if service.managementReauth == nil || service.management == nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	profiles, err := service.profiles.ListOwned(ctx, customerRef)
+	if err != nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	if !hasPrincipalAdult(profiles, customerRef) {
+		return Grant{}, ErrManagementAuthorizationRequired
+	}
+	customer, err := service.managementReauth.Authenticate(ctx, dni, password)
+	if err != nil || customer.CustomerRef != customerRef || !customer.IsActive() {
+		return Grant{}, ErrManagementAuthorizationRequired
+	}
+	bytes := make([]byte, grantTokenLength)
+	if _, err := io.ReadFull(service.random, bytes); err != nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	expiresAt := service.now().Add(5 * time.Minute)
+	if accessExpiry.Before(expiresAt) {
+		expiresAt = accessExpiry
+	}
+	grant := Grant{Token: base64.RawURLEncoding.EncodeToString(bytes), ExpiresAt: expiresAt}
+	if err := service.management.Put(ctx, customerRef, jti, grant.Token, expiresAt); err != nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	return grant, nil
+}
+
+func hasPrincipalAdult(profiles []authdomain.Profile, customerRef string) bool {
+	for _, p := range profiles {
+		if p.CustomerRef == customerRef && p.Principal && p.Type == authdomain.ProfileAdult {
+			return true
+		}
+	}
+	return false
+}
+
+func (service Service) AuthorizeManagement(ctx context.Context, customerRef, jti, proof string) error {
+	if customerRef == "" || jti == "" || proof == "" {
+		return ErrManagementAuthorizationRequired
+	}
+	if service.management == nil {
+		return ErrParentalUnavailable
+	}
+	profiles, err := service.profiles.ListOwned(ctx, customerRef)
+	if err != nil {
+		return ErrParentalUnavailable
+	}
+	if !hasPrincipalAdult(profiles, customerRef) {
+		return ErrManagementAuthorizationRequired
+	}
+	valid, err := service.management.Valid(ctx, customerRef, jti, proof)
+	if err != nil {
+		return ErrParentalUnavailable
+	}
+	if !valid {
+		return ErrManagementAuthorizationRequired
+	}
+	return nil
+}
+
+func (service Service) RevokeManagementGrant(ctx context.Context, customerRef, jti string) error {
+	if customerRef == "" || jti == "" {
+		return ErrManagementAuthorizationRequired
+	}
+	if service.management == nil {
+		return ErrParentalUnavailable
+	}
+	if err := service.management.Revoke(ctx, customerRef, jti); err != nil {
+		return ErrParentalUnavailable
+	}
+	return nil
+}
+
+func (service Service) AuthorizeCreate(ctx context.Context, customerRef, jti, proof string, command Command) (bool, error) {
+	profiles, err := service.profiles.ListOwned(ctx, customerRef)
+	if err != nil {
+		return false, ErrParentalUnavailable
+	}
+	if len(profiles) == 0 && command.Type == authdomain.ProfileAdult {
+		return true, nil
+	}
+	return false, service.AuthorizeManagement(ctx, customerRef, jti, proof)
+}
+
+func (service Service) AuthorizeEntry(ctx context.Context, customerRef, profileID, jti, proof string) error {
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	profile, err := owner.GetOwned(ctx, customerRef, profileID)
+	if err != nil || profile.CustomerRef != customerRef || profile.ID != profileID {
+		return ErrProfileNotFound
+	}
+	if !profile.HasProfilePIN {
+		return nil
+	}
+	if service.entries == nil {
+		return ErrParentalUnavailable
+	}
+	valid, err := service.entries.Valid(ctx, customerRef, profileID, jti, proof)
+	if err != nil {
+		return ErrParentalUnavailable
+	}
+	if !valid {
+		return ErrProfileUnlockRequired
+	}
+	return nil
+}
+
+func (service Service) UnlockEntry(ctx context.Context, customerRef, profileID, sessionID, pin string, accessExpiry time.Time) (Grant, error) {
+	if sessionID == "" {
+		return Grant{}, ErrProfileUnlockRequired
+	}
+	if err := service.VerifyProfilePIN(ctx, customerRef, profileID, pin); err != nil {
+		return Grant{}, err
+	}
+	if service.entries == nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	bytes := make([]byte, grantTokenLength)
+	if _, err := io.ReadFull(service.random, bytes); err != nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	ttl := service.entryTTL
+	if ttl <= 0 {
+		ttl = grantTTL
+		if remaining := accessExpiry.Sub(service.now()); remaining > 0 && remaining < ttl {
+			ttl = remaining
+		}
+	}
+	expiresAt := service.now().Add(ttl)
+	if service.entryTTL <= 0 && accessExpiry.Before(expiresAt) {
+		expiresAt = accessExpiry
+	}
+	grant := Grant{Token: base64.RawURLEncoding.EncodeToString(bytes), ExpiresAt: expiresAt}
+	if err := service.entries.Put(ctx, customerRef, profileID, sessionID, grant.Token, expiresAt); err != nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	return grant, nil
+}
+
+func (service Service) RevokeEntry(ctx context.Context, customerRef, profileID, jti string) error {
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok || service.entries == nil {
+		return ErrParentalUnavailable
+	}
+	profile, err := owner.GetOwned(ctx, customerRef, profileID)
+	if err != nil || profile.CustomerRef != customerRef || profile.ID != profileID {
+		return ErrProfileNotFound
+	}
+	if err := service.entries.Revoke(ctx, customerRef, profileID, jti); err != nil {
+		return ErrParentalUnavailable
+	}
+	return nil
+}
+
+func (service Service) WithAdultPINNotifier(notifier AdultPinNotifier, recipient string) Service {
+	service.notifier, service.recipient = notifier, strings.TrimSpace(recipient)
+	return service
+}
+func (service Service) WithAdultPINReauth(provider AdultPINReauthenticator) Service {
+	service.adultReauth = provider
+	return service
+}
+func (service Service) WithAdultGrantTTL(ttl time.Duration) Service {
+	if ttl > 0 {
+		service.adultGrantTTL = ttl
+	}
+	return service
 }
 
 // NewService accepts security collaborators as optional values so the existing
 // read-only profile endpoint stays constructible until the adapters are wired.
 // Security methods fail closed when any collaborator is missing.
 func NewService(profiles Repository, dependencies ...any) Service {
-	service := Service{profiles: profiles, now: time.Now, random: cryptorand.Reader}
+	service := Service{profiles: profiles, now: time.Now, random: cryptorand.Reader, adultGrantTTL: grantTTL}
 	bind := func(dependency any) {
 		if value, ok := dependency.(SettingsRepository); ok {
 			service.settings = value
@@ -129,6 +380,9 @@ func NewService(profiles Repository, dependencies ...any) Service {
 		}
 		if value, ok := dependency.(PINRepository); ok {
 			service.pins = value
+		}
+		if value, ok := dependency.(AdultPINRepository); ok {
+			service.adultPins = value
 		}
 		if value, ok := dependency.(PINHasher); ok {
 			service.hasher = value
@@ -205,28 +459,12 @@ func (service Service) ListTemplates(ctx context.Context) ([]profiledomain.Profi
 	return templates, nil
 }
 
-func (service Service) MutationNeedsGrant(ctx context.Context, customerRef string) (bool, error) {
-	settings, err := service.GetSettings(ctx, customerRef)
-	if err != nil {
-		return false, err
-	}
-	return settings.AdultContentEnabled, nil
-}
-
-func (service Service) AuthorizeMutation(ctx context.Context, customerRef, token string) error {
-	required, err := service.MutationNeedsGrant(ctx, customerRef)
-	if err != nil || !required {
-		return err
-	}
-	valid, err := service.Valid(ctx, customerRef, strings.TrimSpace(token))
-	if err != nil || !valid {
-		return ErrParentalAuthorizationRequired
-	}
-	return nil
-}
-
 func (service Service) authorizeSettings(ctx context.Context, customerRef, token string) error {
-	valid, err := service.Valid(ctx, customerRef, strings.TrimSpace(token))
+	profiles, err := service.profiles.ListOwned(ctx, customerRef)
+	if err != nil {
+		return ErrParentalUnavailable
+	}
+	valid, err := service.validPrincipalAdultGrant(ctx, customerRef, profiles, token)
 	if err != nil {
 		return err
 	}
@@ -234,6 +472,15 @@ func (service Service) authorizeSettings(ctx context.Context, customerRef, token
 		return ErrParentalAuthorizationRequired
 	}
 	return nil
+}
+
+func (service Service) validPrincipalAdultGrant(ctx context.Context, customerRef string, profiles []authdomain.Profile, token string) (bool, error) {
+	for _, profile := range profiles {
+		if profile.Principal && profile.Type == authdomain.ProfileAdult && profile.CustomerRef == customerRef {
+			return service.ValidAdultGrant(ctx, customerRef, profile.ID, strings.TrimSpace(token))
+		}
+	}
+	return false, nil
 }
 
 func (service Service) ResolveCreateCommand(ctx context.Context, command Command) (Command, error) {
@@ -259,6 +506,13 @@ func (service Service) Create(ctx context.Context, customerRef string, command C
 	command, err := normalizeCommand(command)
 	if err != nil {
 		return authdomain.Profile{}, err
+	}
+	existing, err := service.profiles.ListOwned(ctx, customerRef)
+	if err != nil {
+		return authdomain.Profile{}, fmt.Errorf("list customer profiles: %w", err)
+	}
+	if len(existing) == 0 && command.Type != authdomain.ProfileAdult {
+		return authdomain.Profile{}, ErrValidation
 	}
 	repository, ok := service.profiles.(MutationRepository)
 	if !ok {
@@ -304,7 +558,7 @@ func (service Service) Update(ctx context.Context, customerRef, profileID string
 	return profile, nil
 }
 
-func (service Service) SetPIN(ctx context.Context, customerRef, currentPIN, newPIN string) error {
+func (service Service) SetLegacyPIN(ctx context.Context, customerRef, currentPIN, newPIN string) error {
 	if !validPIN(newPIN) {
 		return ErrValidation
 	}
@@ -345,6 +599,306 @@ func (service Service) SetPIN(ctx context.Context, customerRef, currentPIN, newP
 	})
 }
 
+func (service Service) adultProfile(ctx context.Context, customerRef, profileID string) (authdomain.Profile, error) {
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok {
+		return authdomain.Profile{}, ErrParentalUnavailable
+	}
+	profile, err := owner.GetOwned(ctx, customerRef, profileID)
+	if err != nil || profile.ID != profileID || profile.CustomerRef != customerRef || profile.Type != authdomain.ProfileAdult {
+		return authdomain.Profile{}, ErrParentalAuthorizationRequired
+	}
+	return profile, nil
+}
+
+func (service Service) AdultPINConfigured(ctx context.Context, customerRef, profileID string) (bool, error) {
+	if _, err := service.adultProfile(ctx, customerRef, profileID); err != nil {
+		return false, err
+	}
+	if service.adultPins == nil {
+		return false, ErrParentalUnavailable
+	}
+	var configured bool
+	err := service.adultPins.WithAdultPINLock(ctx, profileID, func(state AdultPINState) error {
+		hash, err := state.GetAdultPINHash(ctx, profileID)
+		configured = hash != ""
+		return err
+	})
+	if err != nil {
+		return false, ErrParentalUnavailable
+	}
+	return configured, nil
+}
+
+func (service Service) SetPIN(ctx context.Context, customerRef, profileID, currentPIN, newPIN string) error {
+	if !validPIN(newPIN) || (currentPIN != "" && !validPIN(currentPIN)) {
+		return ErrValidation
+	}
+	if _, err := service.adultProfile(ctx, customerRef, profileID); err != nil {
+		return err
+	}
+	if service.adultPins == nil || service.hasher == nil || service.grants == nil {
+		return ErrParentalUnavailable
+	}
+	return service.adultPins.WithAdultPINLock(ctx, profileID, func(state AdultPINState) error {
+		stored, err := state.GetAdultPINHash(ctx, profileID)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if stored != "" {
+			if currentPIN == "" {
+				return ErrCurrentPINRequired
+			}
+			if !service.hasher.Verify(stored, currentPIN) {
+				return ErrInvalidPIN
+			}
+		}
+		hash, err := service.hasher.Hash(newPIN)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if stored != "" {
+			revoker, ok := service.grants.(AdultGrantProfileRevoker)
+			if !ok || revoker.RevokeProfile(ctx, customerRef, profileID) != nil {
+				return ErrParentalUnavailable
+			}
+		}
+		if state.UpsertAdultPINHash(ctx, profileID, hash) != nil {
+			return ErrParentalUnavailable
+		}
+		return nil
+	})
+}
+
+// GenerateAdultPIN creates a PIN for the selected adult. Only the
+// explicitly DEV_ONLY notifier may reveal it in the response; production
+// delivery never returns the PIN.
+func (service Service) GenerateAdultPIN(ctx context.Context, customerRef, profileID string) (AdultPINGeneration, error) {
+	return service.GenerateAdultPINWithAuthorization(ctx, customerRef, profileID, "", "", "")
+}
+
+func (service Service) GenerateAdultPINWithAuthorization(ctx context.Context, customerRef, profileID, currentPIN, dni, password string) (AdultPINGeneration, error) {
+	if service.notifier == nil || service.recipient == "" || service.adultPins == nil || service.hasher == nil {
+		return AdultPINGeneration{}, ErrParentalUnavailable
+	}
+	if _, err := service.adultProfile(ctx, customerRef, profileID); err != nil {
+		return AdultPINGeneration{}, err
+	}
+	if currentPIN != "" && !validPIN(currentPIN) {
+		return AdultPINGeneration{}, ErrValidation
+	}
+	if (dni == "") != (password == "") || (dni != "" && currentPIN != "") {
+		return AdultPINGeneration{}, ErrValidation
+	}
+	bytes := make([]byte, 2)
+	var sample int
+	for {
+		if _, err := io.ReadFull(service.random, bytes); err != nil {
+			return AdultPINGeneration{}, ErrParentalUnavailable
+		}
+		sample = int(bytes[0])<<8 | int(bytes[1])
+		if sample < 60000 {
+			break
+		} // Rejection sampling avoids modulo bias.
+	}
+	pin := fmt.Sprintf("%04d", sample%10000)
+	var delivery AdultPINDelivery
+	if err := service.adultPins.WithAdultPINLock(ctx, profileID, func(state AdultPINState) error {
+		storedHash, err := state.GetAdultPINHash(ctx, profileID)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if storedHash != "" {
+			if currentPIN == "" && dni == "" {
+				return ErrCurrentPINRequired
+			}
+			if currentPIN != "" && !service.hasher.Verify(storedHash, currentPIN) {
+				return ErrInvalidPIN
+			}
+			if currentPIN == "" {
+				if service.adultReauth == nil {
+					return ErrParentalUnavailable
+				}
+				customer, err := service.adultReauth.Authenticate(ctx, dni, password)
+				if err != nil || customer.CustomerRef != customerRef {
+					return ErrParentalAuthorizationRequired
+				}
+				profiles, err := service.profiles.ListOwned(ctx, customerRef)
+				if err != nil {
+					return ErrParentalUnavailable
+				}
+				principal := false
+				for _, p := range profiles {
+					if p.CustomerRef == customerRef && p.Principal && p.Type == authdomain.ProfileAdult {
+						principal = true
+						break
+					}
+				}
+				if !principal {
+					return ErrParentalAuthorizationRequired
+				}
+			}
+		}
+		hash, err := service.hasher.Hash(pin)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		delivery, err = service.notifier.NotifyAdultPIN(ctx, service.recipient, pin)
+		if err != nil || (delivery != AdultPINDeliveryAccepted && delivery != AdultPINDeliveryDevOnly) {
+			return ErrParentalUnavailable
+		}
+		if storedHash != "" {
+			revoker, ok := service.grants.(AdultGrantProfileRevoker)
+			if !ok || revoker.RevokeProfile(ctx, customerRef, profileID) != nil {
+				return ErrParentalUnavailable
+			}
+		}
+		if state.UpsertAdultPINHash(ctx, profileID, hash) != nil {
+			return ErrParentalUnavailable
+		}
+		return nil
+	}); err != nil {
+		return AdultPINGeneration{}, err
+	}
+	result := AdultPINGeneration{Delivery: delivery}
+	if delivery == AdultPINDeliveryDevOnly {
+		result.DevOnlyPIN = pin
+	}
+	return result, nil
+}
+
+func (service Service) SetProfilePIN(ctx context.Context, customerRef, profileID, currentPIN, newPIN string) error {
+	return service.setProfilePIN(ctx, customerRef, profileID, currentPIN, newPIN, false)
+}
+
+func (service Service) RecoverProfilePIN(ctx context.Context, customerRef, profileID, newPIN string) error {
+	return service.setProfilePIN(ctx, customerRef, profileID, "", newPIN, true)
+}
+
+func (service Service) setProfilePIN(ctx context.Context, customerRef, profileID, currentPIN, newPIN string, recovery bool) error {
+	if !validPIN(newPIN) {
+		return ErrValidation
+	}
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	if _, err := owner.GetOwned(ctx, customerRef, profileID); err != nil {
+		return ErrProfileNotFound
+	}
+	repository, ok := service.profiles.(ProfilePINRepository)
+	if !ok || service.hasher == nil {
+		return ErrParentalUnavailable
+	}
+	return repository.WithProfilePINLock(ctx, profileID, func(state ProfilePINState) error {
+		hash, err := state.GetProfilePINHash(ctx, profileID)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if hash != "" && !recovery {
+			if currentPIN == "" {
+				return ErrCurrentPINRequired
+			}
+			if !service.hasher.Verify(hash, currentPIN) {
+				return ErrInvalidPIN
+			}
+		}
+		value, err := service.hasher.Hash(newPIN)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if err := service.revokeEntryProfile(ctx, customerRef, profileID); err != nil {
+			return err
+		}
+		if err := state.UpsertProfilePINHash(ctx, profileID, value); err != nil {
+			return ErrParentalUnavailable
+		}
+		return nil
+	})
+}
+
+func (service Service) DeleteProfilePIN(ctx context.Context, customerRef, profileID, currentPIN string) error {
+	return service.deleteProfilePIN(ctx, customerRef, profileID, currentPIN, false)
+}
+
+func (service Service) RecoverDeleteProfilePIN(ctx context.Context, customerRef, profileID string) error {
+	return service.deleteProfilePIN(ctx, customerRef, profileID, "", true)
+}
+
+func (service Service) deleteProfilePIN(ctx context.Context, customerRef, profileID, currentPIN string, recovery bool) error {
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	if _, err := owner.GetOwned(ctx, customerRef, profileID); err != nil {
+		return ErrProfileNotFound
+	}
+	repository, ok := service.profiles.(ProfilePINRepository)
+	if !ok || service.hasher == nil {
+		return ErrParentalUnavailable
+	}
+	return repository.WithProfilePINLock(ctx, profileID, func(state ProfilePINState) error {
+		hash, err := state.GetProfilePINHash(ctx, profileID)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if hash == "" {
+			return ErrProfileNotFound
+		}
+		if currentPIN == "" && !recovery {
+			return ErrCurrentPINRequired
+		}
+		if !recovery && (!validPIN(currentPIN) || !service.hasher.Verify(hash, currentPIN)) {
+			return ErrInvalidPIN
+		}
+		if err := service.revokeEntryProfile(ctx, customerRef, profileID); err != nil {
+			return err
+		}
+		if err := state.DeleteProfilePINHash(ctx, profileID); err != nil {
+			return ErrParentalUnavailable
+		}
+		return nil
+	})
+}
+
+func (service Service) revokeEntryProfile(ctx context.Context, customerRef, profileID string) error {
+	if service.entries == nil {
+		return nil
+	}
+	revoker, ok := service.entries.(entryProfileRevoker)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	if err := revoker.RevokeProfile(ctx, customerRef, profileID); err != nil {
+		return ErrParentalUnavailable
+	}
+	return nil
+}
+
+func (service Service) VerifyProfilePIN(ctx context.Context, customerRef, profileID, pin string) error {
+	if !validPIN(pin) {
+		return ErrValidation
+	}
+	owner, ok := service.profiles.(OwnedProfileRepository)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	if _, err := owner.GetOwned(ctx, customerRef, profileID); err != nil {
+		return ErrProfileNotFound
+	}
+	repository, ok := service.profiles.(ProfilePINRepository)
+	if !ok || service.hasher == nil {
+		return ErrParentalUnavailable
+	}
+	return repository.WithProfilePINLock(ctx, profileID, func(state ProfilePINState) error {
+		hash, err := state.GetProfilePINHash(ctx, profileID)
+		if err != nil || hash == "" || !service.hasher.Verify(hash, pin) {
+			return ErrInvalidPIN
+		}
+		return nil
+	})
+}
+
 func (service Service) CreateGrant(ctx context.Context, customerRef, pin string) (Grant, error) {
 	if !validPIN(pin) {
 		return Grant{}, ErrValidation
@@ -368,7 +922,7 @@ func (service Service) CreateGrant(ctx context.Context, customerRef, pin string)
 		if _, err := io.ReadFull(service.random, bytes); err != nil {
 			return ErrParentalUnavailable
 		}
-		grant = Grant{Token: base64.RawURLEncoding.EncodeToString(bytes), ExpiresAt: service.now().Add(grantTTL)}
+		grant = Grant{Token: base64.RawURLEncoding.EncodeToString(bytes), ExpiresAt: service.now().Add(service.adultGrantTTL)}
 		if err := service.grants.Put(ctx, customerRef, grant.Token, grant.ExpiresAt); err != nil {
 			return ErrParentalUnavailable
 		}
@@ -378,6 +932,77 @@ func (service Service) CreateGrant(ctx context.Context, customerRef, pin string)
 		return Grant{}, err
 	}
 	return grant, nil
+}
+
+// CreateAdultGrant binds the server-issued permission to one owned adult
+// profile. A token minted for profile A can never authorize playback on B.
+func (service Service) CreateAdultGrant(ctx context.Context, customerRef, profileID, pin string) (Grant, error) {
+	if !validPIN(pin) || profileID == "" {
+		return Grant{}, ErrValidation
+	}
+	store, ok := service.grants.(ProfileGrantStore)
+	owner, ownerOK := service.profiles.(OwnedProfileRepository)
+	if !ok || !ownerOK || service.adultPins == nil || service.hasher == nil {
+		return Grant{}, ErrParentalUnavailable
+	}
+	profile, err := owner.GetOwned(ctx, customerRef, profileID)
+	if err != nil || profile.ID != profileID || profile.CustomerRef != customerRef || profile.Type != authdomain.ProfileAdult || profile.MaturityLevel != profiledomain.Maturity18 {
+		return Grant{}, ErrParentalAuthorizationRequired
+	}
+	// A verified PIN may mint a short-lived grant while the catalog is disabled:
+	// the principal adult needs that grant to enable it through UpdateSettings.
+	// Catalog discovery and playback still enforce AdultContentEnabled.
+	if _, err := service.GetSettings(ctx, customerRef); err != nil {
+		return Grant{}, ErrParentalAuthorizationRequired
+	}
+	var grant Grant
+	err = service.adultPins.WithAdultPINLock(ctx, profileID, func(state AdultPINState) error {
+		hash, err := state.GetAdultPINHash(ctx, profileID)
+		if err != nil {
+			return ErrParentalUnavailable
+		}
+		if hash == "" {
+			return ErrParentalSetupRequired
+		}
+		if !service.hasher.Verify(hash, pin) {
+			return ErrInvalidPIN
+		}
+		bytes := make([]byte, grantTokenLength)
+		if _, err := io.ReadFull(service.random, bytes); err != nil {
+			return ErrParentalUnavailable
+		}
+		grant = Grant{Token: base64.RawURLEncoding.EncodeToString(bytes), ExpiresAt: service.now().Add(service.adultGrantTTL)}
+		if err := store.PutForProfile(ctx, customerRef, profileID, grant.Token, grant.ExpiresAt); err != nil {
+			return ErrParentalUnavailable
+		}
+		return nil
+	})
+	if err != nil {
+		return Grant{}, err
+	}
+	return grant, nil
+}
+
+func (service Service) ValidAdultGrant(ctx context.Context, customerRef, profileID, token string) (bool, error) {
+	store, ok := service.grants.(ProfileGrantStore)
+	if !ok || token == "" || profileID == "" {
+		return false, nil
+	}
+	valid, err := store.ValidForProfile(ctx, customerRef, profileID, token)
+	if err != nil {
+		return false, ErrParentalUnavailable
+	}
+	return valid, nil
+}
+func (service Service) RevokeAdultGrant(ctx context.Context, customerRef, profileID, token string) error {
+	store, ok := service.grants.(ProfileGrantRevoker)
+	if !ok {
+		return ErrParentalUnavailable
+	}
+	if err := store.RevokeProfileToken(ctx, customerRef, profileID, token); err != nil {
+		return ErrParentalUnavailable
+	}
+	return nil
 }
 
 func (service Service) Valid(ctx context.Context, customerRef, token string) (bool, error) {

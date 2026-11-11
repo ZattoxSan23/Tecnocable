@@ -51,11 +51,13 @@ const (
 )
 
 type Profile struct {
-	ID            string
-	CustomerRef   string
-	Name          string
-	Type          ProfileType
-	AvatarKey     string
-	Principal     bool
-	MaturityLevel profiledomain.MaturityLevel
+	ID                 string
+	CustomerRef        string
+	Name               string
+	Type               ProfileType
+	AvatarKey          string
+	Principal          bool
+	HasProfilePIN      bool
+	AdultPINConfigured bool
+	MaturityLevel      profiledomain.MaturityLevel
 }

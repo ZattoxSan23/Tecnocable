@@ -17,6 +17,8 @@ type progressRepositoryStub struct {
 	qualified          domain.Progress
 	qualifiedSaves     int
 	movieDuration      int64
+	movieAdult         bool
+	episodeAdult       bool
 	movieDurationErr   error
 	movieDurationCalls int
 	err                error
@@ -51,6 +53,12 @@ func (stub *progressRepositoryStub) GetAuthorizedMovieDuration(context.Context, 
 	}
 	return stub.movieDuration, nil
 }
+func (stub *progressRepositoryStub) GetAuthorizedMovieAdult(context.Context, string, string, string) (bool, error) {
+	return stub.movieAdult, nil
+}
+func (stub *progressRepositoryStub) GetAuthorizedEpisodeAdult(context.Context, string, string, string) (bool, error) {
+	return stub.episodeAdult, nil
+}
 func (stub *progressRepositoryStub) ListProgressByProfile(context.Context, string, ...domain.ContentType) ([]domain.Progress, error) {
 	if stub.err != nil {
 		return nil, stub.err
@@ -66,6 +74,40 @@ func TestProgressRejectsProfileOwnedByAnotherCustomer(t *testing.T) {
 
 	if !errors.Is(err, ErrProfileNotOwned) {
 		t.Fatalf("expected ErrProfileNotOwned, got %v", err)
+	}
+}
+
+func TestProgressRejectsExplicitMovieWithoutAdultGrant(t *testing.T) {
+	repo := &progressRepositoryStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileAdult, MaturityLevel: 18}, movieAdult: true, movieDuration: 100}
+	service := NewProgressService(repo, time.Now)
+	err := service.SaveProgress(context.Background(), "customer-1", "profile-1", domain.ContentMovie, "adult-movie", 10, 100)
+	if !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("error=%v", err)
+	}
+	if repo.saved.ContentID != "" {
+		t.Fatalf("protected progress saved: %+v", repo.saved)
+	}
+}
+
+func TestProgressExplicitMovieRequiresValidGrantAndEnabledCatalog(t *testing.T) {
+	repo := &progressRepositoryStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileAdult, MaturityLevel: 18}, movieAdult: true, movieDuration: 100}
+	service := NewProgressService(repo, time.Now).WithAdultGrantChecker(grantsStub{adultEnabled: true, pinConfigured: true, granted: true, validToken: "own-grant"})
+	if err := service.SaveProgress(context.Background(), "customer-1", "profile-1", domain.ContentMovie, "adult-movie", 10, 100, "wrong-grant"); !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("wrong grant: %v", err)
+	}
+	if err := service.SaveProgress(context.Background(), "customer-1", "profile-1", domain.ContentMovie, "adult-movie", 10, 100, "own-grant"); err != nil {
+		t.Fatalf("valid grant: %v", err)
+	}
+	if repo.saved.ContentID != "adult-movie" {
+		t.Fatalf("missing authorized progress: %+v", repo.saved)
+	}
+	repo.saved = domain.Progress{}
+	service = NewProgressService(repo, time.Now).WithAdultGrantChecker(grantsStub{adultEnabled: false, pinConfigured: true, granted: true})
+	if err := service.SaveProgress(context.Background(), "customer-1", "profile-1", domain.ContentMovie, "adult-movie", 10, 100, "own-grant"); !errors.Is(err, ErrContentUnavailable) {
+		t.Fatalf("disabled catalog: %v", err)
+	}
+	if repo.saved.ContentID != "" {
+		t.Fatal("disabled catalog saved progress")
 	}
 }
 
@@ -170,5 +212,17 @@ func TestProgressDoesNotQualifyEpisodes(t *testing.T) {
 	}
 	if repo.qualifiedSaves != 0 {
 		t.Fatalf("episode produced %d qualified saves", repo.qualifiedSaves)
+	}
+}
+
+func TestProgressRejectsExplicitEpisodeWithoutAdultGrant(t *testing.T) {
+	repo := &progressRepositoryStub{profile: domain.Profile{ID: "profile-1", CustomerRef: "customer-1", Type: domain.ProfileAdult, MaturityLevel: 18}, episodeAdult: true}
+	service := NewProgressService(repo, time.Now)
+	err := service.SaveProgress(context.Background(), "customer-1", "profile-1", domain.ContentEpisode, "adult-episode", 10, 100)
+	if !errors.Is(err, ErrParentalAuthorizationRequired) {
+		t.Fatalf("error=%v", err)
+	}
+	if repo.saved.ContentID != "" {
+		t.Fatalf("protected episode progress saved: %+v", repo.saved)
 	}
 }

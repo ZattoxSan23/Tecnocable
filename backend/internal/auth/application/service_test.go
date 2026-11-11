@@ -23,14 +23,42 @@ type profileRepositoryStub struct {
 	err     error
 }
 
-func (stub profileRepositoryStub) EnsurePrincipal(context.Context, domain.CustomerSnapshot) (domain.Profile, error) {
-	return stub.profile, stub.err
+func (stub profileRepositoryStub) ListOwned(context.Context, string) ([]domain.Profile, error) {
+	if stub.profile.ID == "" {
+		return nil, stub.err
+	}
+	return []domain.Profile{stub.profile}, stub.err
 }
 
 type tokenServiceStub struct {
 	accessToken  string
 	refreshToken string
 	expiresAt    time.Time
+	refreshErr   error
+}
+
+func (stub tokenServiceStub) Refresh(context.Context, string) (IssuedTokens, error) {
+	if stub.refreshErr != nil {
+		return IssuedTokens{}, stub.refreshErr
+	}
+	return stub.Issue(context.Background(), "")
+}
+
+func TestRefreshReturnsRotatedCredentials(t *testing.T) {
+	service := NewService(nil, nil, tokenServiceStub{accessToken: "new-access", refreshToken: "new-refresh"})
+	tokens, err := service.Refresh(context.Background(), "old-refresh")
+	if err != nil || tokens.AccessToken != "new-access" || tokens.RefreshToken != "new-refresh" {
+		t.Fatalf("Refresh() failed: error=%v", err)
+	}
+}
+
+func TestRefreshPreservesInvalidAndInactiveErrors(t *testing.T) {
+	for _, want := range []error{ErrInvalidRefreshToken, ErrCustomerInactive} {
+		service := NewService(nil, nil, tokenServiceStub{refreshErr: want})
+		if _, err := service.Refresh(context.Background(), "old-refresh"); !errors.Is(err, want) {
+			t.Errorf("Refresh() error=%v, want %v", err, want)
+		}
+	}
 }
 
 func (stub tokenServiceStub) Issue(context.Context, string) (IssuedTokens, error) {

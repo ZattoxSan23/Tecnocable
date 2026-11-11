@@ -38,6 +38,7 @@ import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.home.HomeTopTenItem
 import com.tecnocable.go.presentation.screens.home.HomeTopTenState
 import com.tecnocable.go.presentation.screens.home.HomeContentItem
+import androidx.compose.foundation.layout.fillMaxSize
 import com.tecnocable.go.presentation.theme.TecnocableColors
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 
@@ -108,6 +109,7 @@ private fun TopTenCard(
                 containerColor = TecnocableColors.StreamingSurface,
                 focusedContainerColor = TecnocableColors.StreamingRaised,
             ),
+            scale = CardDefaults.scale(focusedScale = 1.035f, pressedScale = 1f),
             border = CardDefaults.border(
                 border = Border(
                     border = androidx.compose.foundation.BorderStroke(0.dp, Color.Transparent),
@@ -122,7 +124,7 @@ private fun TopTenCard(
             ContentArtwork(
                 content = item.content,
                 portrait = true,
-                modifier = Modifier.clip(MaterialTheme.shapes.small),
+                modifier = Modifier.fillMaxSize().clip(MaterialTheme.shapes.small),
             )
         }
     }

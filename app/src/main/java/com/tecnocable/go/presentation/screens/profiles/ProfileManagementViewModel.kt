@@ -7,6 +7,7 @@ import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.domain.model.MaturityLevel
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
+import com.tecnocable.go.domain.model.AdultPinGeneration
 import com.tecnocable.go.domain.repository.CreateProfileCommand
 import com.tecnocable.go.domain.repository.ParentalRepository
 import com.tecnocable.go.domain.repository.ProfileManagementRepository
@@ -28,9 +29,11 @@ data class ProfileDraft(
     val type: ProfileType = ProfileType.KIDS,
     val avatarKey: String = "cyan",
     val maturityLevel: MaturityLevel = MaturityLevel.SEVEN,
+    val hasProfilePin: Boolean = false,
+    val adultPinConfigured: Boolean = false,
 )
 
-enum class PinMode { SETUP, UNLOCK, CHANGE, NONE }
+enum class PinMode { SETUP, UNLOCK, CHANGE, ENTRY_SETUP, ENTRY_CHANGE, ENTRY_REMOVE, ENTRY_RECOVER, NONE }
 
 /** The current prompt only; pin values themselves are intentionally never exposed to UI state. */
 enum class PinStep { NONE, ENTER, CURRENT, NEW, CONFIRMATION }
@@ -43,16 +46,24 @@ enum class ProfileManagementMessage {
     PinConfirmationMismatch,
     PinUpdateFailed,
     SaveFailed,
+    InvalidCredentials,
 }
+
+enum class ProfileManagementAuthError { InvalidCredentials, ServiceUnavailable, SessionExpired }
 
 sealed interface ProfileManagementUiState {
     data object Loading : ProfileManagementUiState
+
+    data class AuthRequired(val submitting: Boolean = false, val error: ProfileManagementAuthError? = null) : ProfileManagementUiState
 
     data class List(
         val profiles: kotlin.collections.List<Profile>,
         val canCreate: Boolean,
         val focusProfileId: String? = null,
         val message: ProfileManagementMessage? = null,
+        val canGenerateAdultPin: Boolean = false,
+        val generatingAdultPin: Boolean = false,
+        val adultPinNotice: AdultPinGeneration? = null,
     ) : ProfileManagementUiState
 
     data class Editing(
@@ -62,6 +73,8 @@ sealed interface ProfileManagementUiState {
         val pinDigitCount: Int = 0,
         val isSubmitting: Boolean = false,
         val message: ProfileManagementMessage? = null,
+        val generatingAdultPin: Boolean = false,
+        val adultPinNotice: AdultPinGeneration? = null,
     ) : ProfileManagementUiState
 
     data class Error(val message: ProfileManagementMessage) : ProfileManagementUiState
@@ -84,9 +97,16 @@ class ProfileManagementViewModel @Inject constructor(
     private var setupPin = ""
     private var currentPin = ""
     private var nextPin = ""
+    private var entryPinInput = ""
+    private var entryCurrentPin = ""
+    private var entryNextPin = ""
     private var pendingMutation: PendingMutation? = null
     private var isSubmitting = false
     private var editorMessage: ProfileManagementMessage? = null
+    private var canGenerateAdultPin = false
+    private var editorGeneratingAdultPin = false
+    private var editorAdultPinNotice: AdultPinGeneration? = null
+    private var targetAdultProfileId: String? = null
 
     init {
         reload()
@@ -97,6 +117,30 @@ class ProfileManagementViewModel @Inject constructor(
         reload()
     }
 
+    fun authenticateManagement(dni: String, password: String) {
+        val state = _uiState.value as? ProfileManagementUiState.AuthRequired ?: return
+        if (state.submitting) return
+        if (dni.isBlank() || password.isBlank()) {
+            _uiState.value = state.copy(error = ProfileManagementAuthError.InvalidCredentials)
+            return
+        }
+        _uiState.value = state.copy(submitting = true, error = null)
+        viewModelScope.launch {
+            when (val result = managementRepository.authenticateManagement(dni.trim(), password)) {
+                is AppResult.Success -> {
+                    val mutation = pendingMutation
+                    pendingMutation = null
+                    if (mutation == null) publishList() else runMutation(mutation)
+                }
+                is AppResult.Failure -> _uiState.value = ProfileManagementUiState.AuthRequired(error = when (result.error) {
+                    AppError.ProfileManagementUnavailable, AppError.NetworkUnavailable, AppError.PlaybackFailed -> ProfileManagementAuthError.ServiceUnavailable
+                    AppError.Unauthorized -> ProfileManagementAuthError.SessionExpired
+                    else -> ProfileManagementAuthError.InvalidCredentials
+                })
+            }
+        }
+    }
+
     fun startCreate() {
         val list = _uiState.value as? ProfileManagementUiState.List ?: return
         if (!list.canCreate) {
@@ -104,17 +148,22 @@ class ProfileManagementViewModel @Inject constructor(
             return
         }
         pendingMutation = null
+        targetAdultProfileId = null
+        editorGeneratingAdultPin = false
         clearPinBuffers()
-        draft = ProfileDraft()
+        draft = if (profiles.isEmpty()) ProfileDraft(type = ProfileType.ADULT, maturityLevel = MaturityLevel.ADULT) else ProfileDraft()
         pinMode = PinMode.NONE
         pinStep = PinStep.NONE
         editorMessage = null
+        editorAdultPinNotice = null
         publishEditing()
     }
 
     fun startEdit(profileId: String) {
         val profile = profiles.firstOrNull { it.id == profileId } ?: return
         pendingMutation = null
+        targetAdultProfileId = null
+        editorGeneratingAdultPin = false
         clearPinBuffers()
         draft = ProfileDraft(
             id = profile.id,
@@ -122,20 +171,26 @@ class ProfileManagementViewModel @Inject constructor(
             type = profile.type,
             avatarKey = profile.avatarKey,
             maturityLevel = profile.maturityLevel,
+            hasProfilePin = profile.hasProfilePin,
+            adultPinConfigured = profile.adultPinConfigured,
         )
         pinMode = PinMode.NONE
         pinStep = PinStep.NONE
         editorMessage = null
+        editorAdultPinNotice = null
         publishEditing()
     }
 
     fun cancelEditing() {
         if (isSubmitting) return
         pendingMutation = null
+        targetAdultProfileId = null
+        editorGeneratingAdultPin = false
         clearPinBuffers()
         pinMode = PinMode.NONE
         pinStep = PinStep.NONE
         editorMessage = null
+        editorAdultPinNotice = null
         publishList()
     }
 
@@ -148,6 +203,7 @@ class ProfileManagementViewModel @Inject constructor(
 
     fun selectType(type: ProfileType) {
         if (!canEditDraft() || draft.id != null) return
+        if (profiles.isEmpty() && type != ProfileType.ADULT) return
         draft = draft.copy(type = type, maturityLevel = MaturityLevel.defaultFor(type))
         editorMessage = null
         publishEditing()
@@ -187,9 +243,9 @@ class ProfileManagementViewModel @Inject constructor(
         } else {
             PendingMutation.Update(profileId, command)
         }
-        if (parentalRepository.currentGrantTokenForPlayback() == null) {
+        if (profiles.isNotEmpty() && !managementRepository.hasManagementGrant()) {
             pendingMutation = mutation
-            beginPinEntry(PinMode.UNLOCK)
+            _uiState.value = ProfileManagementUiState.AuthRequired()
             return
         }
         runMutation(mutation)
@@ -200,33 +256,211 @@ class ProfileManagementViewModel @Inject constructor(
         pendingMutation = null
         clearPinBuffers()
         draft = ProfileDraft()
+        targetAdultProfileId = null
         pinMode = PinMode.CHANGE
         pinStep = PinStep.CURRENT
         editorMessage = null
         publishEditing()
     }
 
+    fun startAdultPinChangeForDraft() {
+        if (isSubmitting || !canEditDraft() || draft.type != ProfileType.ADULT || draft.id == null) return
+        targetAdultProfileId = draft.id
+        clearPinBuffers()
+        pinMode = if (draft.adultPinConfigured) PinMode.CHANGE else PinMode.SETUP
+        pinStep = if (draft.adultPinConfigured) PinStep.CURRENT else PinStep.NEW
+        editorMessage = null
+        publishEditing()
+    }
+
+    fun generateAdultPinForDraft() {
+        val profileId = draft.id ?: return
+        if (isSubmitting || editorGeneratingAdultPin || !canEditDraft() || draft.type != ProfileType.ADULT || draft.adultPinConfigured) return
+        editorGeneratingAdultPin = true
+        editorAdultPinNotice = null
+        publishEditing()
+        viewModelScope.launch {
+            val result = managementRepository.generateAdultPin(profileId)
+            editorGeneratingAdultPin = false
+            when (result) {
+                is AppResult.Success -> {
+                    draft = draft.copy(adultPinConfigured = true)
+                    editorAdultPinNotice = result.value
+                    editorMessage = null
+                }
+                is AppResult.Failure -> editorMessage = ProfileManagementMessage.PinUpdateFailed
+            }
+            publishEditing()
+        }
+    }
+
+    fun regenerateAdultPinForDraft(dni: String, password: String) {
+        val profileId = draft.id ?: return
+        if (isSubmitting || editorGeneratingAdultPin || !canEditDraft() || draft.type != ProfileType.ADULT || !draft.adultPinConfigured) return
+        if (dni.isBlank() || password.isBlank()) {
+            editorMessage = ProfileManagementMessage.InvalidCredentials
+            publishEditing()
+            return
+        }
+        editorGeneratingAdultPin = true
+        editorAdultPinNotice = null
+        publishEditing()
+        viewModelScope.launch {
+            val result = managementRepository.regenerateAdultPin(profileId, dni.trim(), password)
+            editorGeneratingAdultPin = false
+            when (result) {
+                is AppResult.Success -> {
+                    editorAdultPinNotice = result.value
+                    editorMessage = null
+                }
+                is AppResult.Failure -> editorMessage = ProfileManagementMessage.InvalidCredentials
+            }
+            publishEditing()
+        }
+    }
+
+    fun startProfilePinSetup() {
+        if (isSubmitting || draft.id == null || draft.hasProfilePin || !canEditDraft()) return
+        clearPinBuffers()
+        pinMode = PinMode.ENTRY_SETUP
+        pinStep = PinStep.NEW
+        publishEditing()
+    }
+
+    fun startProfilePinChange() {
+        if (isSubmitting || draft.id == null || !draft.hasProfilePin || !canEditDraft()) return
+        clearPinBuffers()
+        pinMode = PinMode.ENTRY_CHANGE
+        pinStep = PinStep.CURRENT
+        publishEditing()
+    }
+
+    fun startProfilePinRemove() {
+        if (isSubmitting || draft.id == null || !draft.hasProfilePin || !canEditDraft()) return
+        clearPinBuffers()
+        pinMode = PinMode.ENTRY_REMOVE
+        pinStep = PinStep.CURRENT
+        publishEditing()
+    }
+
+    fun startProfilePinRecovery() {
+        if (isSubmitting || draft.id == null || !draft.hasProfilePin || !canEditDraft()) return
+        clearPinBuffers()
+        pinMode = PinMode.ENTRY_RECOVER
+        pinStep = PinStep.NEW
+        publishEditing()
+    }
+
+    fun generateAdultPin() {
+        val current = _uiState.value as? ProfileManagementUiState.List ?: return
+        if (!current.canGenerateAdultPin || current.generatingAdultPin) return
+        _uiState.value = current.copy(generatingAdultPin = true, adultPinNotice = null, message = null)
+        viewModelScope.launch {
+            val result = managementRepository.generateAdultPin()
+            val list = _uiState.value as? ProfileManagementUiState.List ?: return@launch
+            _uiState.value = when (result) {
+                is AppResult.Success -> list.copy(generatingAdultPin = false, adultPinNotice = result.value)
+                is AppResult.Failure -> list.copy(generatingAdultPin = false, message = ProfileManagementMessage.PinUpdateFailed)
+            }
+        }
+    }
+
     fun appendPinDigit(digit: Int) {
-        if (digit !in 0..9 || pinMode == PinMode.NONE || isSubmitting || pinInput.length >= PIN_LENGTH) return
-        pinInput += digit
+        if (digit !in 0..9 || pinMode == PinMode.NONE || isSubmitting) return
+        if (pinMode.isProfileEntry()) {
+            if (entryPinInput.length >= PIN_LENGTH) return
+            entryPinInput += digit
+        } else {
+            if (pinInput.length >= PIN_LENGTH) return
+            pinInput += digit
+        }
         editorMessage = null
         publishEditing()
     }
 
     fun deletePinDigit() {
-        if (pinMode == PinMode.NONE || isSubmitting || pinInput.isEmpty()) return
-        pinInput = pinInput.dropLast(1)
+        if (pinMode == PinMode.NONE || isSubmitting) return
+        if (pinMode.isProfileEntry()) {
+            if (entryPinInput.isEmpty()) return
+            entryPinInput = entryPinInput.dropLast(1)
+        } else {
+            if (pinInput.isEmpty()) return
+            pinInput = pinInput.dropLast(1)
+        }
         editorMessage = null
         publishEditing()
     }
 
     fun submitPin() {
-        if (pinMode == PinMode.NONE || isSubmitting || pinInput.length != PIN_LENGTH) return
+        if (pinMode == PinMode.NONE || isSubmitting || (if (pinMode.isProfileEntry()) entryPinInput else pinInput).length != PIN_LENGTH) return
         when (pinMode) {
             PinMode.UNLOCK -> authorizeAndResume(consumePin())
             PinMode.SETUP -> submitSetupPin()
             PinMode.CHANGE -> submitChangedPin()
+            PinMode.ENTRY_SETUP, PinMode.ENTRY_CHANGE, PinMode.ENTRY_REMOVE, PinMode.ENTRY_RECOVER -> submitProfileEntryPin()
             PinMode.NONE -> Unit
+        }
+    }
+
+    private fun submitProfileEntryPin() {
+        val profileId = draft.id ?: return
+        when (pinStep) {
+            PinStep.CURRENT -> {
+                entryCurrentPin = entryPinInput.also { entryPinInput = "" }
+                if (pinMode == PinMode.ENTRY_REMOVE) {
+                    isSubmitting = true
+                    publishEditing()
+                    viewModelScope.launch {
+                        val result = managementRepository.removeProfilePin(profileId, entryCurrentPin)
+                        finishProfileEntryPin(result, profileId)
+                    }
+                } else {
+                    pinStep = PinStep.NEW
+                    publishEditing()
+                }
+            }
+            PinStep.NEW -> {
+                entryNextPin = entryPinInput.also { entryPinInput = "" }
+                pinStep = PinStep.CONFIRMATION
+                publishEditing()
+            }
+            PinStep.CONFIRMATION -> {
+                val confirmation = entryPinInput.also { entryPinInput = "" }
+                if (confirmation != entryNextPin) {
+                    entryNextPin = ""
+                    pinStep = if (pinMode == PinMode.ENTRY_CHANGE) PinStep.CURRENT else PinStep.NEW
+                    editorMessage = ProfileManagementMessage.PinConfirmationMismatch
+                    publishEditing()
+                    return
+                }
+                val current = entryCurrentPin.takeIf { pinMode == PinMode.ENTRY_CHANGE }
+                val next = entryNextPin
+                isSubmitting = true
+                publishEditing()
+                viewModelScope.launch {
+                    val result = managementRepository.setProfilePin(profileId, current, next)
+                    finishProfileEntryPin(result, profileId)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun finishProfileEntryPin(result: AppResult<Unit>, profileId: String) {
+        isSubmitting = false
+        clearPinBuffers()
+        when (result) {
+            is AppResult.Success -> {
+                pinMode = PinMode.NONE
+                pinStep = PinStep.NONE
+                editorMessage = null
+                reload(profileId)
+            }
+            is AppResult.Failure -> {
+                pinStep = if (pinMode == PinMode.ENTRY_SETUP || pinMode == PinMode.ENTRY_RECOVER) PinStep.NEW else PinStep.CURRENT
+                editorMessage = ProfileManagementMessage.InvalidPin
+                publishEditing()
+            }
         }
     }
 
@@ -272,7 +506,8 @@ class ProfileManagementViewModel @Inject constructor(
                 isSubmitting = true
                 publishEditing()
                 viewModelScope.launch {
-                    when (managementRepository.setPin(currentPin = null, newPin = newPin)) {
+                    when (targetAdultProfileId?.let { managementRepository.setAdultPin(it, currentPin = null, newPin = newPin) }
+                        ?: managementRepository.setPin(currentPin = null, newPin = newPin)) {
                         is AppResult.Success -> {
                             // This path is also used when an account without a PIN chose
                             // "change PIN". In that case there is no profile mutation to
@@ -329,7 +564,8 @@ class ProfileManagementViewModel @Inject constructor(
                 isSubmitting = true
                 publishEditing()
                 viewModelScope.launch {
-                    when (val result = managementRepository.setPin(oldPin, newPin)) {
+                    when (val result = targetAdultProfileId?.let { managementRepository.setAdultPin(it, oldPin, newPin) }
+                        ?: managementRepository.setPin(oldPin, newPin)) {
                         is AppResult.Success -> {
                             parentalRepository.clearGrant()
                             isSubmitting = false
@@ -361,7 +597,11 @@ class ProfileManagementViewModel @Inject constructor(
         isSubmitting = true
         publishEditing()
         viewModelScope.launch {
-            when (val result = parentalRepository.authorize(pin)) {
+            val principalId = profiles.firstOrNull { it.isPrincipal && it.type == ProfileType.ADULT }?.id
+                ?: profiles.firstOrNull { it.type == ProfileType.ADULT }?.id
+            val result = if (principalId == null) AppResult.Failure(AppError.ParentalAuthorizationRequired)
+                else parentalRepository.authorize(principalId, pin)
+            when (result) {
                 is AppResult.Success -> {
                     val mutation = pendingMutation
                     pendingMutation = null
@@ -428,7 +668,7 @@ class ProfileManagementViewModel @Inject constructor(
                     }
                     AppError.ParentalAuthorizationRequired -> {
                         pendingMutation = mutation
-                        beginPinEntry(PinMode.UNLOCK)
+                        _uiState.value = ProfileManagementUiState.AuthRequired()
                     }
                     AppError.ProfileLimitReached -> {
                         pendingMutation = null
@@ -452,6 +692,9 @@ class ProfileManagementViewModel @Inject constructor(
             PinMode.SETUP -> PinStep.NEW
             PinMode.UNLOCK -> PinStep.ENTER
             PinMode.CHANGE -> PinStep.CURRENT
+            PinMode.ENTRY_SETUP -> PinStep.NEW
+            PinMode.ENTRY_RECOVER -> PinStep.NEW
+            PinMode.ENTRY_CHANGE, PinMode.ENTRY_REMOVE -> PinStep.CURRENT
             PinMode.NONE -> PinStep.NONE
         }
         editorMessage = null
@@ -464,7 +707,19 @@ class ProfileManagementViewModel @Inject constructor(
             when (val result = profileRepository.getProfiles()) {
                 is AppResult.Success -> {
                     profiles = result.value
-                    publishList(focusProfileId = focusProfileId)
+                    val active = if (profiles.isEmpty()) null else (profileRepository.getActiveProfile() as? AppResult.Success)?.value
+                    canGenerateAdultPin = profiles.any { profile ->
+                        profile.isPrincipal && profile.type == ProfileType.ADULT &&
+                            (active?.id == profile.id || (active == null && profiles.size == 1))
+                    } && (parentalRepository.getSettings() as? AppResult.Success)?.value?.pinConfigured == false
+                    if (profiles.isEmpty()) {
+                        draft = ProfileDraft(type = ProfileType.ADULT, maturityLevel = MaturityLevel.ADULT)
+                        pinMode = PinMode.NONE
+                        publishEditing()
+                    } else {
+                        if (managementRepository.hasManagementGrant()) publishList(focusProfileId = focusProfileId)
+                        else _uiState.value = ProfileManagementUiState.AuthRequired()
+                    }
                 }
                 is AppResult.Failure -> _uiState.value = ProfileManagementUiState.Error(ProfileManagementMessage.LoadFailed)
             }
@@ -480,6 +735,7 @@ class ProfileManagementViewModel @Inject constructor(
             canCreate = profiles.size < MAX_PROFILES,
             focusProfileId = focusProfileId,
             message = message,
+            canGenerateAdultPin = canGenerateAdultPin,
         )
     }
 
@@ -488,9 +744,11 @@ class ProfileManagementViewModel @Inject constructor(
             draft = draft,
             pinMode = pinMode,
             pinStep = pinStep,
-            pinDigitCount = pinInput.length,
+            pinDigitCount = if (pinMode.isProfileEntry()) entryPinInput.length else pinInput.length,
             isSubmitting = isSubmitting,
             message = editorMessage,
+            generatingAdultPin = editorGeneratingAdultPin,
+            adultPinNotice = editorAdultPinNotice,
         )
     }
 
@@ -504,6 +762,9 @@ class ProfileManagementViewModel @Inject constructor(
         setupPin = ""
         currentPin = ""
         nextPin = ""
+        entryPinInput = ""
+        entryCurrentPin = ""
+        entryNextPin = ""
     }
 
     private fun ProfileDraft.toCommandOrNull(): CreateProfileCommand? {
@@ -520,8 +781,11 @@ class ProfileManagementViewModel @Inject constructor(
     }
 }
 
+private fun PinMode.isProfileEntry() = this == PinMode.ENTRY_SETUP || this == PinMode.ENTRY_CHANGE || this == PinMode.ENTRY_REMOVE || this == PinMode.ENTRY_RECOVER
+
 private fun allowedMaturityLevels(type: ProfileType): Set<MaturityLevel> = when (type) {
     ProfileType.ADULT -> MaturityLevel.entries.toSet()
+    ProfileType.TEEN -> MaturityLevel.entries.filterTo(mutableSetOf()) { it.apiValue <= MaturityLevel.SIXTEEN.apiValue }
     ProfileType.KIDS -> MaturityLevel.entries.filterTo(mutableSetOf()) { it != MaturityLevel.ADULT }
 }
 

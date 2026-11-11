@@ -1,0 +1,9 @@
+ok  	tecnocable-go/backend/internal/advertising/adapters/http	0.291s
+ok  	tecnocable-go/backend/internal/advertising/adapters/postgres	0.087s
+?   	tecnocable-go/backend/internal/advertising/adapters/s3	[no test files]
+ok  	tecnocable-go/backend/internal/advertising/application	0.002s
+ok  	tecnocable-go/backend/internal/advertising/delivery	88.295s
+ok  	tecnocable-go/backend/internal/advertising/domain	0.002s
+ok  	tecnocable-go/backend/internal/audience	0.002s
+ok  	tecnocable-go/backend/internal/audience/http	0.295s
+ok  	tecnocable-go/backend/internal/audience/postgres	0.722s

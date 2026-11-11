@@ -9,4 +9,6 @@ interface ProfileRepository {
     suspend fun getActiveProfile(): AppResult<Profile>
 
     suspend fun setActiveProfile(profileId: String): AppResult<Unit>
+
+    suspend fun unlockProfile(profileId: String, pin: String): AppResult<Unit> = AppResult.Failure(com.tecnocable.go.core.result.AppError.ParentalAuthorizationRequired)
 }

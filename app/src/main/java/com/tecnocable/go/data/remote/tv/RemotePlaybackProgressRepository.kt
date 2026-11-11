@@ -3,6 +3,7 @@ package com.tecnocable.go.data.remote.tv
 import com.tecnocable.go.core.result.AppError
 import com.tecnocable.go.core.result.AppResult
 import com.tecnocable.go.data.remote.RemoteApiException
+import com.tecnocable.go.data.remote.auth.ApiErrorEnvelope
 import com.tecnocable.go.domain.model.ContentType
 import com.tecnocable.go.domain.model.PlaybackProgress
 import com.tecnocable.go.domain.repository.PlaybackProgressRepository
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import retrofit2.Response
 
 @Serializable
 data class ProgressDto(
@@ -47,7 +50,7 @@ class RemotePlaybackProgressRepository @Inject constructor(
     override suspend fun getProgress(profileId: String, contentType: ContentType, contentId: String): AppResult<PlaybackProgress?> = request {
         val response = remote.getProgress(profileId, contentType.name, contentId)
         if (response.code() == 204) return@request null
-        if (!response.isSuccessful) throw RemoteApiException(response.code(), response.errorBody()?.string())
+        if (!response.isSuccessful) throw response.apiError()
         response.body()?.toDomain() ?: throw IllegalStateException("Empty progress response")
     }
 
@@ -61,13 +64,13 @@ class RemotePlaybackProgressRepository @Inject constructor(
                 duration_seconds = progress.durationSeconds,
             ),
         )
-        if (!response.isSuccessful) throw RemoteApiException(response.code(), response.errorBody()?.string())
+        if (!response.isSuccessful) throw response.apiError()
         cache.update { values -> values.filterNot { it.profileId == progress.profileId && it.contentType == progress.contentType && it.contentId == progress.contentId } + progress }
     }
 
     override suspend fun listProgress(profileId: String): AppResult<List<PlaybackProgress>> = request {
         val response = remote.listProgress(profileId)
-        if (!response.isSuccessful) throw RemoteApiException(response.code(), response.errorBody()?.string())
+        if (!response.isSuccessful) throw response.apiError()
         val values = response.body()?.items?.map { it.toDomain() } ?: emptyList()
         cache.update { current -> current.filterNot { it.profileId == profileId } + values }
         values
@@ -86,6 +89,13 @@ class RemotePlaybackProgressRepository @Inject constructor(
         completed = completed,
     )
 
+    private fun Response<*>.apiError(): RemoteApiException {
+        val code = errorBody()?.string()?.let { body ->
+            runCatching { Json.decodeFromString<ApiErrorEnvelope>(body).error.code }.getOrNull()
+        }
+        return RemoteApiException(code(), code)
+    }
+
     private suspend fun <T> request(block: suspend () -> T): AppResult<T> = try {
         AppResult.Success(block())
     } catch (error: CancellationException) {
@@ -93,7 +103,14 @@ class RemotePlaybackProgressRepository @Inject constructor(
     } catch (_: IOException) {
         AppResult.Failure(AppError.NetworkUnavailable)
     } catch (error: RemoteApiException) {
-        AppResult.Failure(if (error.statusCode == 401) AppError.Unauthorized else AppError.Unknown(error))
+        AppResult.Failure(when {
+            error.statusCode == 401 -> AppError.Unauthorized
+            error.errorCode == "PARENTAL_AUTHORIZATION_REQUIRED" -> AppError.ParentalAuthorizationRequired
+            error.errorCode == "PROFILE_UNLOCK_REQUIRED" -> AppError.ProfileUnlockRequired
+            error.errorCode == "PARENTAL_SETUP_REQUIRED" -> AppError.ParentalSetupRequired
+            error.errorCode == "CONTENT_UNAVAILABLE" || error.errorCode == "CONTENT_NOT_FOUND" -> AppError.ContentUnavailable
+            else -> AppError.Unknown(error)
+        })
     } catch (error: Throwable) {
         AppResult.Failure(AppError.Unknown(error))
     }

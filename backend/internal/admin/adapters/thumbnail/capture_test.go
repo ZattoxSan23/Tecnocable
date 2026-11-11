@@ -1,8 +1,11 @@
 package thumbnail
 
 import (
+	"context"
 	"errors"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +51,34 @@ func TestCaptureTimeoutIsConfigurable(t *testing.T) {
 	capture := NewCaptureWithTimeout(nil, "assets", 20*time.Second)
 	if capture.timeout != 20*time.Second {
 		t.Fatalf("timeout=%s", capture.timeout)
+	}
+}
+
+func TestBlurredArtworkUsesLowResolutionBeforeUpscaling(t *testing.T) {
+	args := blurredArtworkArgs("/tmp/original.jpg", "/tmp/locked.jpg")
+	filterIndex := slices.Index(args, "-vf")
+	if filterIndex < 0 || filterIndex+1 >= len(args) {
+		t.Fatalf("missing blur filter: %v", args)
+	}
+	filter := args[filterIndex+1]
+	if !strings.Contains(filter, "scale=16:9") || !strings.Contains(filter, "boxblur") || !strings.Contains(filter, "scale=640:360:flags=bicubic") {
+		t.Fatalf("blur is not preprocessed at low resolution: %q", filter)
+	}
+}
+
+func TestBlurredArtworkFilterRunsOnYUV420Frame(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	args := blurredArtworkArgs("original.jpg", "locked.jpg")
+	filter := args[slices.Index(args, "-vf")+1]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=red:s=1920x1080:d=1",
+		"-vf", filter, "-frames:v", "1", "-f", "null", "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("adult artwork filter failed: %v: %s", err, output)
 	}
 }
 

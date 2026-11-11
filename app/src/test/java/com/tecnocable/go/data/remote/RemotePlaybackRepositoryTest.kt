@@ -19,6 +19,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RemotePlaybackRepositoryTest {
+    @Test fun mapsCanonicalProtocolEvenWhenPrivateUrlHasNoExtension() = runTest {
+        for ((protocol, expected) in listOf("MP4" to "PROGRESSIVE", "HLS" to "HLS", "DASH" to "DASH", "other" to "UNKNOWN")) {
+            val repository = RemotePlaybackRepository(FakeTvRemote(protocol = protocol, url = "https://api.test/v1/vod/file?ticket=opaque"), NoGrantParentalRepository)
+            val info = (repository.requestPlayback(PlayableContent.Movie("movie"), "profile") as AppResult.Success).value
+            assertEquals(expected, info.streamType.name)
+            assertEquals("https://api.test/v1/vod/file?ticket=opaque", info.playbackUrl)
+        }
+    }
+
+    @Test fun heartbeatKeepsPolicyDenialsDistinct() = runTest {
+        for ((code, expected) in listOf(
+            "PARENTAL_AUTHORIZATION_REQUIRED" to AppError.ParentalAuthorizationRequired,
+            "PROFILE_UNLOCK_REQUIRED" to AppError.ProfileUnlockRequired,
+            "PARENTAL_SETUP_REQUIRED" to AppError.ParentalSetupRequired,
+            "CONTENT_UNAVAILABLE" to AppError.ContentUnavailable,
+            "PLAYBACK_NOT_FOUND" to AppError.PlaybackNotFound,
+        )) {
+            val repository = RemotePlaybackRepository(FakeTvRemote(error = RemoteApiException(404, code)), NoGrantParentalRepository)
+            assertEquals(code, AppResult.Failure(expected), repository.heartbeat("lease"))
+        }
+    }
     @Test
     fun createsPlaybackAndMapsLeaseInformation() = runTest {
         val remote = FakeTvRemote()
@@ -117,6 +138,8 @@ class RemotePlaybackRepositoryTest {
         private val preview: PreviewThumbnailsDto? = null,
         private val videoPresentation: VideoPresentationDto? = null,
         private val subtitleTracks: List<SubtitleTrackDto> = emptyList(),
+        private val protocol: String = "HLS",
+        private val url: String = "https://video.example/live.m3u8",
     ) : TvRemoteDataSource {
         var lastRequest: CreatePlaybackDto? = null
         val calls = mutableListOf<String>()
@@ -125,8 +148,8 @@ class RemotePlaybackRepositoryTest {
             lastRequest = request
             return PlaybackDto(
                 "playback-1",
-                "https://video.example/live.m3u8",
-                "HLS",
+                url,
+                protocol,
                 "2026-08-25T16:00:00Z",
                 30,
                 preview,

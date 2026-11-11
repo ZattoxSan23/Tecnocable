@@ -29,12 +29,15 @@ import com.tecnocable.go.presentation.navigation.AppRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import kotlin.math.abs
 
@@ -54,6 +57,7 @@ data class PlayerContent(
     val nextEpisode: NextEpisode? = null,
     val seriesId: String? = null,
     val seriesTitle: String? = null,
+    val seasonId: String? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val year: Int? = null,
@@ -63,14 +67,14 @@ data class PlayerContent(
     val durationSeconds: Long? = null,
 )
 
-enum class PlayerUiMessage { ConcurrentStreamLimit, ServiceUnauthorized, ParentalAuthorizationRequired, ContentUnavailable, PlaybackFailed }
+enum class PlayerUiMessage { ConcurrentStreamLimit, SessionExpired, ServiceUnauthorized, ParentalAuthorizationRequired, ContentUnavailable, PlaybackFailed }
 
 sealed interface PlayerUiState {
     data object Authorizing : PlayerUiState
     data class Ready(val content: PlayerContent, val playbackInfo: PlaybackInfo) : PlayerUiState {
         val channel get() = content
     }
-    data class ParentalUnlock(val content: PlayerContent, val invalidPin: Boolean = false, val isSubmitting: Boolean = false) : PlayerUiState {
+    data class ParentalUnlock(val content: PlayerContent, val invalidPin: Boolean = false, val isSubmitting: Boolean = false, val profileEntry: Boolean = false) : PlayerUiState {
         val channel get() = content
     }
     data class ParentalSetup(val content: PlayerContent) : PlayerUiState
@@ -98,15 +102,26 @@ class PlayerViewModel @Inject constructor(
     private val _exitDetails = MutableStateFlow<PlayerExitDetailsState?>(null)
     val exitDetails = _exitDetails.asStateFlow()
     private var authorizationJob: Job? = null
+    private var authorizationGeneration = 0L
     private var exitDetailsJob: Job? = null
     private var pendingProfileId: String? = null
     private var currentContentType: ContentType? = null
     private var currentContentId: String? = null
     private var currentProfileId: String? = null
+    private var entryResumePosition: Pair<String, Long>? = null
     private var currentPositionSec = 0L
     private var lastPersistedPositionSec = 0L
     private var currentDurationSec = 0L
-    private var releasedPlaybackId: String? = null
+    private var currentPlaybackId: String? = null
+    private val playbackReleases = mutableMapOf<String, Deferred<AppResult<Unit>>>()
+    private var exitRequested = false
+    private var progressSaveJob: Job? = null
+    private var pendingProgressSave: PendingProgressSave? = null
+
+    private data class PendingProgressSave(
+        val progress: PlaybackProgress,
+        val completions: MutableList<() -> Unit>,
+    )
 
     init {
         authorize()
@@ -125,21 +140,72 @@ class PlayerViewModel @Inject constructor(
 
     fun heartbeat() {
         val playbackId = (_uiState.value as? PlayerUiState.Ready)?.playbackInfo?.playbackId ?: return
-        viewModelScope.launch { requestPlayback.heartbeat(playbackId) }
+        viewModelScope.launch {
+            val result = requestPlayback.heartbeat(playbackId)
+            val ready = _uiState.value as? PlayerUiState.Ready ?: return@launch
+            if (ready.playbackInfo.playbackId != playbackId) return@launch
+            if (result is AppResult.Failure) {
+                stopOnPolicyFailure(ready, result.error, saveCurrentProgress = true)
+            }
+        }
     }
 
-    fun releasePlayback() {
-        val playbackId = (_uiState.value as? PlayerUiState.Ready)?.playbackInfo?.playbackId ?: return
-        if (releasedPlaybackId == playbackId) return
-        releasedPlaybackId = playbackId
-        viewModelScope.launch {
-            if (requestPlayback.release(playbackId) is AppResult.Failure && releasedPlaybackId == playbackId) {
-                releasedPlaybackId = null
+    private suspend fun stopOnPolicyFailure(ready: PlayerUiState.Ready, error: AppError, saveCurrentProgress: Boolean) {
+        when (error) {
+            AppError.ParentalAuthorizationRequired, AppError.ProfileUnlockRequired -> {
+                val profile = (profileRepository.getActiveProfile() as? AppResult.Success)?.value
+                if (profile == null) {
+                    _uiState.value = PlayerUiState.Denied(PlayerUiMessage.ServiceUnauthorized)
+                    return
+                }
+                pendingProfileId = profile.id
+                if (!ready.content.isLive) entryResumePosition = profile.id to currentPositionSec
+                if (saveCurrentProgress) saveProgressNow()
+                _uiState.value = PlayerUiState.ParentalUnlock(ready.content, profileEntry = error == AppError.ProfileUnlockRequired)
+            }
+            AppError.ParentalSetupRequired -> {
+                if (saveCurrentProgress) saveProgressNow()
+                _uiState.value = PlayerUiState.ParentalSetup(ready.content)
+            }
+            AppError.ContentUnavailable -> {
+                if (saveCurrentProgress) saveProgressNow()
+                _uiState.value = PlayerUiState.Denied(PlayerUiMessage.ContentUnavailable)
+            }
+            AppError.PlaybackNotFound -> {
+                if (saveCurrentProgress) saveProgressNow()
+                _uiState.value = PlayerUiState.Error(PlayerUiMessage.PlaybackFailed)
+            }
+            AppError.Unauthorized -> {
+                if (saveCurrentProgress) saveProgressNow()
+                _uiState.value = PlayerUiState.Denied(PlayerUiMessage.SessionExpired)
+            }
+            else -> Unit
+        }
+    }
+
+    fun releasePlayback(playbackId: String? = currentPlaybackId) {
+        playbackId?.let(::releaseLease)
+    }
+
+    private fun releaseLease(playbackId: String): Deferred<AppResult<Unit>> =
+        playbackReleases.getOrPut(playbackId) {
+            viewModelScope.async { requestPlayback.release(playbackId) }
+        }
+
+    private suspend fun releasePreviousPlayback(): Boolean {
+        val playbackId = currentPlaybackId ?: return true
+        return when (releaseLease(playbackId).await()) {
+            is AppResult.Success -> true
+            is AppResult.Failure -> {
+                playbackReleases.remove(playbackId)
+                _uiState.value = PlayerUiState.Error()
+                false
             }
         }
     }
 
     fun onPlaybackTick(positionMs: Long, durationMs: Long, isPlaying: Boolean) {
+        if (exitRequested) return
         currentPositionSec = (positionMs / 1_000L).coerceAtLeast(0L)
         currentDurationSec = (durationMs / 1_000L).coerceAtLeast(0L)
         if (isPlaying && abs(currentPositionSec - lastPersistedPositionSec) >= PROGRESS_SAVE_INTERVAL_SECONDS) {
@@ -148,15 +214,31 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun onPlaybackPaused() {
+        if (exitRequested) return
         saveProgressNow()
     }
 
     fun onPlaybackStopped() {
+        if (exitRequested) return
         saveProgressNow()
     }
 
     fun onExit(onComplete: () -> Unit) {
-        saveProgressNow(onComplete = onComplete)
+        if (exitRequested) return
+        exitRequested = true
+        val playbackId = currentPlaybackId
+        saveProgressNow(onComplete = {
+            if (playbackId == null) {
+                onComplete()
+            } else {
+                viewModelScope.launch {
+                    withTimeoutOrNull(PLAYBACK_RELEASE_TIMEOUT_MS) {
+                        releaseLease(playbackId).await()
+                    }
+                    onComplete()
+                }
+            }
+        })
     }
 
     fun loadExitDetails() {
@@ -210,6 +292,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun onPlaybackCompleted() {
+        if (exitRequested) return
         if (currentDurationSec > 0) {
             currentPositionSec = currentDurationSec
             saveProgressNow(forceCompleted = true)
@@ -222,9 +305,9 @@ class PlayerViewModel @Inject constructor(
         if (state.isSubmitting) return
         _uiState.value = state.copy(invalidPin = false, isSubmitting = true)
         viewModelScope.launch {
-            when (val result = validateParentalPin(profileId, pin)) {
+            when (val result = if (state.profileEntry) profileRepository.unlockProfile(profileId, pin) else validateParentalPin(profileId, pin)) {
                 is AppResult.Success -> authorize()
-                is AppResult.Failure -> if (result.error == AppError.ParentalPinInvalid) {
+                is AppResult.Failure -> if (result.error == AppError.ParentalPinInvalid || (state.profileEntry && result.error == AppError.ParentalAuthorizationRequired)) {
                     val current = _uiState.value as? PlayerUiState.ParentalUnlock ?: return@launch
                     _uiState.value = current.copy(invalidPin = true, isSubmitting = false)
                 } else {
@@ -237,8 +320,10 @@ class PlayerViewModel @Inject constructor(
 
     private fun authorize() {
         val requestedId = contentId?.takeIf(String::isNotBlank) ?: return publishInvalidContent()
+        authorizationGeneration++
         _uiState.value = PlayerUiState.Authorizing
         authorizationJob = viewModelScope.launch {
+            if (!releasePreviousPlayback()) return@launch
             val profile = when (val result = profileRepository.getActiveProfile()) {
                 is AppResult.Success -> result.value
                 is AppResult.Failure -> return@launch publishFailure(result.error)
@@ -271,6 +356,7 @@ class PlayerViewModel @Inject constructor(
                             nextEpisode = nextEpisode,
                             seriesId = episode.seriesId,
                             seriesTitle = episode.seriesTitle.takeIf(String::isNotBlank),
+                            seasonId = episode.seasonId,
                             seasonNumber = episode.seasonNumber.takeIf { it > 0 },
                             episodeNumber = episode.number.takeIf { it > 0 },
                             year = episode.year,
@@ -288,6 +374,7 @@ class PlayerViewModel @Inject constructor(
             when (val result = requestPlayback(playable, profile.id)) {
                 is AppResult.Success -> {
                     pendingProfileId = null
+                    currentPlaybackId = result.value.playbackId
                     if (content.isLive) {
                         _uiState.value = PlayerUiState.Ready(content, result.value)
                         return@launch
@@ -304,11 +391,12 @@ class PlayerViewModel @Inject constructor(
 					val saved = progressType?.let { type ->
 						(progressRepository.getProgress(profile.id, type, requestedId) as? AppResult.Success)?.value
 					}
-					val resumeSeconds = saved?.takeIf {
+					val resumeSeconds = entryResumePosition?.takeIf { it.first == profile.id }?.second ?: saved?.takeIf {
 						!it.completed && it.positionSeconds > RESUME_THRESHOLD_SECONDS &&
 						it.durationSeconds > 0 && it.positionSeconds * 10 < it.durationSeconds * 9
 					}?.positionSeconds ?: 0L
-					currentPositionSec = resumeSeconds
+					entryResumePosition = null
+                    currentPositionSec = resumeSeconds
 					lastPersistedPositionSec = saved?.positionSeconds ?: 0L
 					currentDurationSec = saved?.durationSeconds ?: 0L
 					val readyInfo = result.value.copy(initialPositionMs = resumeSeconds * 1_000L)
@@ -322,6 +410,10 @@ class PlayerViewModel @Inject constructor(
                     AppError.ParentalAuthorizationRequired -> {
                         pendingProfileId = profile.id
                         _uiState.value = PlayerUiState.ParentalUnlock(content)
+                    }
+                    AppError.ProfileUnlockRequired -> {
+                        pendingProfileId = profile.id
+                        _uiState.value = PlayerUiState.ParentalUnlock(content, profileEntry = true)
                     }
                     AppError.ParentalSetupRequired -> {
                         pendingProfileId = null
@@ -338,11 +430,14 @@ class PlayerViewModel @Inject constructor(
 
     private fun loadPreviewFrames(contentId: String, playbackInfo: PlaybackInfo, retries: Int = 1) {
         val manifestUrl = playbackInfo.previewManifestUrl ?: return
+        val generation = authorizationGeneration
         viewModelScope.launch {
             repeat(retries.coerceAtLeast(1)) { attempt ->
                 val frames = (previewThumbnailRepository.load(manifestUrl) as? AppResult.Success)?.value.orEmpty()
                 val current = _uiState.value as? PlayerUiState.Ready ?: return@launch
-                if (current.content.id != contentId || current.playbackInfo.playbackUrl != playbackInfo.playbackUrl) return@launch
+                if (generation != authorizationGeneration || current.content.id != contentId ||
+                    current.playbackInfo.playbackId != playbackInfo.playbackId ||
+                    current.playbackInfo.previewManifestUrl != manifestUrl) return@launch
                 if (frames.isNotEmpty()) {
                     _uiState.value = current.copy(
                         playbackInfo = current.playbackInfo.copy(previewThumbnails = frames),
@@ -364,13 +459,11 @@ class PlayerViewModel @Inject constructor(
         }
         val positionSec = currentPositionSec
         val durationSec = currentDurationSec
-		if (positionSec <= 0 || durationSec <= 0 || (!forceCompleted && positionSec == lastPersistedPositionSec)) {
+		if (positionSec <= 0 || durationSec <= 0 || (!forceCompleted && positionSec == lastPersistedPositionSec && progressSaveJob?.isActive != true)) {
 			onComplete?.invoke()
 			return
 		}
-		lastPersistedPositionSec = positionSec
-        viewModelScope.launch {
-            val progress = PlaybackProgress(
+        val progress = PlaybackProgress(
                 profileId = profileId,
                 contentType = contentType,
                 contentId = contentId,
@@ -379,8 +472,37 @@ class PlayerViewModel @Inject constructor(
                 updatedAt = Instant.now(),
 				completed = forceCompleted || positionSec * 10 >= durationSec * 9,
             )
-            progressRepository.saveProgress(progress)
-			onComplete?.invoke()
+        if (progressSaveJob?.isActive == true) {
+            val completions = pendingProgressSave?.completions ?: mutableListOf()
+            onComplete?.let(completions::add)
+            pendingProgressSave = PendingProgressSave(progress, completions)
+            return
+        }
+        progressSaveJob = viewModelScope.launch {
+            var current = PendingProgressSave(progress, mutableListOf<() -> Unit>().apply {
+                onComplete?.let(::add)
+            })
+            while (true) {
+                val result = withTimeoutOrNull(PROGRESS_REQUEST_TIMEOUT_MS) {
+                    progressRepository.saveProgress(current.progress)
+                }
+                if (result is AppResult.Success) {
+                    lastPersistedPositionSec = current.progress.positionSeconds
+                } else if (result is AppResult.Failure) {
+                    val ready = _uiState.value as? PlayerUiState.Ready
+                    if (ready != null && ready.content.id == current.progress.contentId) {
+                        stopOnPolicyFailure(ready, result.error, saveCurrentProgress = false)
+                    }
+                }
+                val next = pendingProgressSave
+                pendingProgressSave = null
+                if (next == null) {
+                    current.completions.forEach { it() }
+                    break
+                }
+                next.completions.addAll(0, current.completions)
+                current = next
+            }
         }
     }
 
@@ -389,7 +511,8 @@ class PlayerViewModel @Inject constructor(
     private fun publishFailure(error: AppError) {
         _uiState.value = when (error) {
             AppError.ConcurrentStreamLimit -> PlayerUiState.Denied(PlayerUiMessage.ConcurrentStreamLimit)
-            AppError.CustomerInactive, AppError.Unauthorized -> PlayerUiState.Denied(PlayerUiMessage.ServiceUnauthorized)
+            AppError.Unauthorized -> PlayerUiState.Denied(PlayerUiMessage.SessionExpired)
+            AppError.CustomerInactive -> PlayerUiState.Denied(PlayerUiMessage.ServiceUnauthorized)
             AppError.ContentUnavailable -> PlayerUiState.Denied(PlayerUiMessage.ContentUnavailable)
             else -> PlayerUiState.Error()
         }
@@ -416,5 +539,7 @@ class PlayerViewModel @Inject constructor(
 	private companion object {
 		const val RESUME_THRESHOLD_SECONDS = 30L
 		const val PROGRESS_SAVE_INTERVAL_SECONDS = 10L
+		const val PROGRESS_REQUEST_TIMEOUT_MS = 3_000L
+		const val PLAYBACK_RELEASE_TIMEOUT_MS = 3_000L
 	}
 }

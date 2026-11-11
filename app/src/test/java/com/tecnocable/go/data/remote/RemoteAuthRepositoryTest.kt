@@ -12,6 +12,8 @@ import com.tecnocable.go.data.remote.auth.ProfileDto
 import com.tecnocable.go.data.remote.auth.RemoteAuthRepository
 import com.tecnocable.go.data.remote.auth.TokenStore
 import com.tecnocable.go.data.remote.tv.InMemoryParentalGrantStore
+import com.tecnocable.go.data.remote.tv.TvRemoteDataSource
+import com.tecnocable.go.data.remote.tv.CreatePlaybackDto
 import com.tecnocable.go.domain.model.ParentalGrant
 import com.tecnocable.go.domain.model.Session
 import java.time.Instant
@@ -24,12 +26,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RemoteAuthRepositoryTest {
+    @Test fun loginWithNoProfilesKeepsSessionForTvFirstSetup() = runTest {
+        val response = validResponse().copy(profiles = emptyList())
+        val repository = RemoteAuthRepository(FakeAuthRemoteDataSource(response), FakeSessionStore(), FakeTokenStore(), InMemoryParentalGrantStore(), NoopTvRemote())
+        val result = repository.login("12345678", "123456")
+        assertEquals("", (result as AppResult.Success).value.activeProfileId)
+    }
+
     @Test
     fun loginPersistsTokensAndMapsThePlatformNeutralSession() = runTest {
         val remote = FakeAuthRemoteDataSource(result = validResponse())
         val sessionStore = FakeSessionStore()
         val tokenStore = FakeTokenStore()
-        val repository = RemoteAuthRepository(remote, sessionStore, tokenStore, InMemoryParentalGrantStore())
+        val repository = RemoteAuthRepository(remote, sessionStore, tokenStore, InMemoryParentalGrantStore(), NoopTvRemote())
 
         val result = repository.login("12345678", "123456")
 
@@ -50,6 +59,7 @@ class RemoteAuthRepositoryTest {
             FakeSessionStore(),
             FakeTokenStore(),
             InMemoryParentalGrantStore(),
+            NoopTvRemote(),
         )
 
         assertEquals(AppResult.Failure(AppError.InvalidCredentials), repository.login("12345678", "bad"))
@@ -62,6 +72,7 @@ class RemoteAuthRepositoryTest {
             FakeSessionStore(),
             FakeTokenStore(),
             InMemoryParentalGrantStore(),
+            NoopTvRemote(),
         )
 
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), repository.login("12345678", "123456"))
@@ -74,6 +85,7 @@ class RemoteAuthRepositoryTest {
             FakeSessionStore(),
             FakeTokenStore(),
             InMemoryParentalGrantStore(),
+            NoopTvRemote(),
         )
 
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), repository.login("12345678", "123456"))
@@ -83,7 +95,7 @@ class RemoteAuthRepositoryTest {
     fun logoutClearsTokensAndTheLocalSession() = runTest {
         val sessionStore = FakeSessionStore().apply { saveSession(expectedSession()) }
         val tokenStore = FakeTokenStore().apply { save("access", "refresh") }
-        val repository = RemoteAuthRepository(FakeAuthRemoteDataSource(validResponse()), sessionStore, tokenStore, InMemoryParentalGrantStore())
+        val repository = RemoteAuthRepository(FakeAuthRemoteDataSource(validResponse()), sessionStore, tokenStore, InMemoryParentalGrantStore(), NoopTvRemote())
 
         assertEquals(AppResult.Success(Unit), repository.logout())
         assertNull(sessionStore.current.value)
@@ -93,19 +105,31 @@ class RemoteAuthRepositoryTest {
 
     @Test
     fun logoutAlsoClearsTheProcessOnlyParentalGrant() = runTest {
+        val remote = object : TvRemoteDataSource {
+            var revoked: Pair<String, String>? = null
+            var managementRevoked = false
+            override suspend fun revokeParentalGrant(profileId: String, token: String) { revoked = profileId to token }
+            override suspend fun revokeProfileManagement() { managementRevoked = true }
+            override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+            override suspend fun heartbeat(playbackId: String) = Unit
+            override suspend fun release(playbackId: String) = Unit
+        }
         val grants = InMemoryParentalGrantStore().apply {
-            save(ParentalGrant("opaque-grant", Instant.now().plusSeconds(60)))
+            save(ParentalGrant("opaque-grant", Instant.now().plusSeconds(60), "profile-adult"))
         }
         val repository = RemoteAuthRepository(
             FakeAuthRemoteDataSource(validResponse()),
-            FakeSessionStore(),
+            FakeSessionStore().apply { saveSession(expectedSession()) },
             FakeTokenStore(),
             grants,
+            remote,
         )
 
         assertEquals(AppResult.Success(Unit), repository.logout())
 
         assertNull(grants.currentTokenForPlayback())
+        assertEquals("profile-adult" to "opaque-grant", remote.revoked)
+        assertEquals(true, remote.managementRevoked)
     }
 
     private class FakeAuthRemoteDataSource(
@@ -116,6 +140,12 @@ class RemoteAuthRepositoryTest {
             error?.let { throw it }
             return requireNotNull(result)
         }
+    }
+
+    private class NoopTvRemote : TvRemoteDataSource {
+        override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
+        override suspend fun heartbeat(playbackId: String) = Unit
+        override suspend fun release(playbackId: String) = Unit
     }
 
     private class FakeSessionStore : SessionStore {

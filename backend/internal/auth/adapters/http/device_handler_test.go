@@ -19,10 +19,37 @@ type deviceAuthorizationUseCaseStub struct {
 	err           error
 	approvedCode  string
 	approvedDNI   string
+	beginPlatform string
 }
 
-func (stub *deviceAuthorizationUseCaseStub) Begin(context.Context, string, string) (application.DeviceAuthorization, error) {
+func (stub *deviceAuthorizationUseCaseStub) Begin(_ context.Context, _, platform string) (application.DeviceAuthorization, error) {
+	stub.beginPlatform = platform
 	return stub.authorization, stub.err
+}
+
+func TestCreateDeviceAuthorizationAcceptsTVPlatforms(t *testing.T) {
+	for _, test := range []struct {
+		platform string
+		status   int
+	}{
+		{"ANDROID_TV", http.StatusCreated},
+		{"WEBOS_TV", http.StatusCreated},
+		{"TIZEN_TV", http.StatusCreated},
+		{"UNKNOWN", http.StatusBadRequest},
+	} {
+		t.Run(test.platform, func(t *testing.T) {
+			stub := &deviceAuthorizationUseCaseStub{}
+			body, _ := json.Marshal(map[string]string{"device_name": "Sala LG", "platform": test.platform})
+			response := httptest.NewRecorder()
+			NewDeviceHandler(stub, time.Now).Begin(response, httptest.NewRequest(http.MethodPost, "/v1/auth/device/authorizations", strings.NewReader(string(body))))
+			if response.Code != test.status {
+				t.Fatalf("status = %d; want %d", response.Code, test.status)
+			}
+			if test.status == http.StatusCreated && stub.beginPlatform != test.platform {
+				t.Fatalf("platform = %q", stub.beginPlatform)
+			}
+		})
+	}
 }
 func (stub *deviceAuthorizationUseCaseStub) Approve(_ context.Context, code, dni, _ string) error {
 	stub.approvedCode, stub.approvedDNI = code, dni

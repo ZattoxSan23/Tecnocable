@@ -1,5 +1,9 @@
 package com.tecnocable.go.presentation.screens.login
 
+import androidx.tv.material3.OutlinedButton
+
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -148,19 +152,20 @@ fun LoginScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = TecnocableSpacing.xxl, vertical = TecnocableSpacing.xl),
+            .padding(horizontal = LocalClientLayout.current.horizontalPadding, vertical = LocalClientLayout.current.verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
+        val wideLogin = maxWidth >= 760.dp
         FlowRow(
             modifier = Modifier
                 .widthIn(max = TecnocableSpacing.loginContentMaxWidth)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
             maxItemsInEachRow = if (maxWidth < 760.dp) 1 else 2,
-            horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xxl),
+            horizontalArrangement = Arrangement.spacedBy(32.dp),
             verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
         ) {
-            DeviceLoginPanel(
+            if (!manualLogin || wideLogin) DeviceLoginPanel(
                 state = deviceLoginState,
                 onRetry = onRetryDeviceLogin,
                 modifier = Modifier.weight(0.92f),
@@ -213,6 +218,7 @@ fun LoginScreen(
                         onClick = submitCredentials,
                     )
                     LoginError(uiState)
+                    OutlinedButton(onClick = { manualLogin = false }) { Text("Volver al código QR") }
                 } else {
                     Text(
                         text = stringResource(R.string.login_choose_supporting),
@@ -318,7 +324,7 @@ private fun QrImage(value: String) {
     }
     Box(
         modifier = Modifier
-            .size(210.dp)
+            .size(if (LocalClientLayout.current.short) 160.dp else 210.dp)
             .background(Color.White, MaterialTheme.shapes.small)
             .padding(10.dp),
     ) {

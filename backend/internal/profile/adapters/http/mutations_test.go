@@ -24,6 +24,9 @@ type mutationsStub struct {
 	createCommand application.Command
 	updateCommand application.UpdateCommand
 	profileID     string
+	currentPIN    string
+	reauthDNI     string
+	reauthSecret  string
 	resolveErr    error
 	authorizeErr  error
 	updateErr     error
@@ -39,7 +42,7 @@ func (stub *mutationsStub) Create(_ context.Context, customer string, command ap
 	stub.calls++
 	stub.customer = customer
 	stub.createCommand = command
-	return authdomain.Profile{ID: "550e8400-e29b-41d4-a716-446655440000", Name: command.Name, Type: command.Type, MaturityLevel: command.MaturityLevel}, stub.err
+	return authdomain.Profile{ID: "550e8400-e29b-41d4-a716-446655440000", Name: command.Name, Type: command.Type, AvatarKey: command.AvatarKey, MaturityLevel: command.MaturityLevel}, stub.err
 }
 
 func (stub *mutationsStub) Update(_ context.Context, customer, profileID string, command application.UpdateCommand) (authdomain.Profile, error) {
@@ -50,12 +53,28 @@ func (stub *mutationsStub) Update(_ context.Context, customer, profileID string,
 	return authdomain.Profile{ID: profileID, Name: command.Name, Type: authdomain.ProfileKids, MaturityLevel: command.MaturityLevel}, stub.err
 }
 
-func (stub *mutationsStub) SetPIN(context.Context, string, string, string) error {
+func (stub *mutationsStub) SetLegacyPIN(context.Context, string, string, string) error {
 	stub.calls++
 	return stub.err
 }
+func (stub *mutationsStub) SetPIN(_ context.Context, customer, profileID, current, next string) error {
+	stub.calls++
+	stub.customer, stub.profileID = customer, profileID
+	stub.currentPIN = current
+	return stub.err
+}
+func (stub *mutationsStub) GenerateAdultPINWithAuthorization(_ context.Context, customer, profileID, current, dni, password string) (application.AdultPINGeneration, error) {
+	stub.calls++
+	stub.customer, stub.profileID, stub.currentPIN, stub.reauthDNI, stub.reauthSecret = customer, profileID, current, dni, password
+	return application.AdultPINGeneration{Delivery: application.AdultPINDeliveryDevOnly}, stub.err
+}
 
 func (stub *mutationsStub) CreateGrant(context.Context, string, string) (application.Grant, error) {
+	stub.calls++
+	return application.Grant{Token: "opaque", ExpiresAt: time.Unix(900, 0)}, stub.err
+}
+
+func (stub *mutationsStub) CreateAdultGrant(context.Context, string, string, string) (application.Grant, error) {
 	stub.calls++
 	return application.Grant{Token: "opaque", ExpiresAt: time.Unix(900, 0)}, stub.err
 }
@@ -70,8 +89,11 @@ func (stub *mutationsStub) ResolveCreateCommand(_ context.Context, command appli
 	return command, nil
 }
 
-func (stub *mutationsStub) AuthorizeMutation(context.Context, string, string) error {
+func (stub *mutationsStub) AuthorizeManagement(context.Context, string, string, string) error {
 	return stub.authorizeErr
+}
+func (stub *mutationsStub) AuthorizeCreate(context.Context, string, string, string, application.Command) (bool, error) {
+	return false, stub.authorizeErr
 }
 
 func (stub *mutationsStub) GetSettings(context.Context, string) (profiledomain.ParentalSettings, error) {
@@ -107,6 +129,7 @@ func serveMutation(stub *mutationsStub, grant validGrant, method, path, body, to
 	mux.HandleFunc("POST /v1/profiles", handler.Create)
 	mux.HandleFunc("PATCH /v1/profiles/{profile_id}", handler.Update)
 	mux.HandleFunc("PUT /v1/parental/pin", handler.SetPIN)
+	mux.HandleFunc("POST /v1/parental/pin/generate", handler.GenerateAdultPIN)
 	mux.HandleFunc("POST /v1/parental/grants", handler.CreateGrant)
 	mux.HandleFunc("GET /v1/parental/settings", handler.GetSettings)
 	mux.HandleFunc("PUT /v1/parental/settings", handler.UpdateSettings)
@@ -114,6 +137,8 @@ func serveMutation(stub *mutationsStub, grant validGrant, method, path, body, to
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer access")
 	request.Header.Set("X-Parental-Grant", token)
+	request.Header.Set("X-Profile-Management", token)
+	request.Header.Set("X-Profile-ID", "550e8400-e29b-41d4-a716-446655440000")
 	response := httptest.NewRecorder()
 	authhttp.RequireAccessToken(verifier{})(mux).ServeHTTP(response, request)
 	return response
@@ -229,6 +254,15 @@ func TestCreateProfileReturnsMetadataAndCustomerScope(t *testing.T) {
 	}
 }
 
+func TestCreateProfileReturnsThePersistedAvatarKey(t *testing.T) {
+	stub := &mutationsStub{}
+	response := serveMutation(stub, validGrant{valid: true}, http.MethodPost, "/v1/profiles", `{"name":"Mia","type":"KIDS","avatar_key":"green","maturity_level":7}`, "valid")
+
+	if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), `"avatar_key":"green"`) {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 func TestUpdateRejectsTypeAndInvalidUUID(t *testing.T) {
 	for _, test := range []struct{ path, body string }{
 		{"/v1/profiles/not-uuid", `{"name":"Niña"}`},
@@ -285,10 +319,10 @@ func TestPINAndGrantHTTP(t *testing.T) {
 	}{
 		{http.MethodPut, "/v1/parental/pin", `{"new_pin":"1234"}`, nil, http.StatusNoContent},
 		{http.MethodPut, "/v1/parental/pin", `{"new_pin":"5678"}`, application.ErrCurrentPINRequired, http.StatusForbidden},
-		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234"}`, nil, http.StatusCreated},
-		{http.MethodPost, "/v1/parental/grants", `{"pin":"9999"}`, application.ErrInvalidPIN, http.StatusForbidden},
-		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234"}`, application.ErrParentalSetupRequired, http.StatusForbidden},
-		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234","extra":true}`, nil, http.StatusBadRequest},
+		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234","profile_id":"550e8400-e29b-41d4-a716-446655440000"}`, nil, http.StatusCreated},
+		{http.MethodPost, "/v1/parental/grants", `{"pin":"9999","profile_id":"550e8400-e29b-41d4-a716-446655440000"}`, application.ErrInvalidPIN, http.StatusForbidden},
+		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234","profile_id":"550e8400-e29b-41d4-a716-446655440000"}`, application.ErrParentalSetupRequired, http.StatusForbidden},
+		{http.MethodPost, "/v1/parental/grants", `{"pin":"1234","profile_id":"550e8400-e29b-41d4-a716-446655440000","extra":true}`, nil, http.StatusBadRequest},
 		{http.MethodPut, "/v1/parental/pin", `{"new_pin":"1234"} {}`, nil, http.StatusBadRequest},
 	} {
 		stub := &mutationsStub{err: test.err}
@@ -301,6 +335,49 @@ func TestPINAndGrantHTTP(t *testing.T) {
 		}
 		if strings.Contains(response.Body.String(), "1234") || strings.Contains(response.Body.String(), "9999") {
 			t.Fatal("PIN leaked")
+		}
+	}
+}
+
+func TestAdultGrantDistinguishesWrongPINFromUnavailableAuthorization(t *testing.T) {
+	const body = `{"pin":"9999","profile_id":"550e8400-e29b-41d4-a716-446655440000"}`
+	for _, test := range []struct {
+		err  error
+		code string
+	}{
+		{application.ErrInvalidPIN, "PARENTAL_PIN_INVALID"},
+		{application.ErrParentalAuthorizationRequired, "PARENTAL_AUTHORIZATION_REQUIRED"},
+	} {
+		response := serveMutation(&mutationsStub{err: test.err}, validGrant{}, http.MethodPost, "/v1/parental/grants", body, "")
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), test.code) {
+			t.Fatalf("error=%v status=%d body=%s", test.err, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestAdultPINRoutesUseSelectedProfileAndReauthBody(t *testing.T) {
+	const selected = "550e8400-e29b-41d4-a716-446655440000"
+	stub := &mutationsStub{}
+	response := serveMutation(stub, validGrant{}, http.MethodPut, "/v1/parental/pin", `{"current_pin":"1234","new_pin":"5678"}`, "")
+	if response.Code != http.StatusNoContent || stub.customer != "customer-1" || stub.profileID != selected || stub.currentPIN != "1234" {
+		t.Fatalf("set status=%d selected=%q current=%q", response.Code, stub.profileID, stub.currentPIN)
+	}
+	response = serveMutation(stub, validGrant{}, http.MethodPost, "/v1/parental/pin/generate", `{"reauth_dni":"12345678","reauth_password":"secret"}`, "")
+	if response.Code != http.StatusOK || stub.profileID != selected || stub.reauthDNI != "12345678" || stub.reauthSecret != "secret" {
+		t.Fatalf("generate status=%d selected=%q reauth=%q", response.Code, stub.profileID, stub.reauthDNI)
+	}
+}
+
+func TestAdultPINGenerationRejectsInvalidReauthInput(t *testing.T) {
+	for _, body := range []string{
+		`{"reauth_dni":"123","reauth_password":"secret"}`,
+		`{"reauth_dni":"12345678"}`,
+		`{"current_pin":"1234","reauth_dni":"12345678","reauth_password":"secret"}`,
+	} {
+		stub := &mutationsStub{}
+		response := serveMutation(stub, validGrant{}, http.MethodPost, "/v1/parental/pin/generate", body, "")
+		if response.Code != http.StatusBadRequest || stub.calls != 0 {
+			t.Fatalf("body=%s status=%d calls=%d", body, response.Code, stub.calls)
 		}
 	}
 }

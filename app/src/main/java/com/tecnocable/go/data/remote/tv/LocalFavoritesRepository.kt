@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 
 class LocalFavoritesRepository @Inject constructor(private val store: FavoritesStore) : FavoritesRepository {
     override fun observeFavoriteIds(profileId: String): Flow<Set<String>> = store.observeFavoriteIds(profileId)
-    override suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean): AppResult<Unit> = try {
-        store.setFavorite(profileId, channelId, favorite); AppResult.Success(Unit)
+    override suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean): AppResult<Unit> = try {
+        store.setFavorite(profileId, contentId, favorite); AppResult.Success(Unit)
     } catch (error: IOException) { AppResult.Failure(AppError.Unknown(error)) }
 }

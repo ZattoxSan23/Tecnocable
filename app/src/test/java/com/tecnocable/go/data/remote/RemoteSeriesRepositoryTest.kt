@@ -14,6 +14,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RemoteSeriesRepositoryTest {
+    @Test fun explicitSeriesAndEpisodeFlagsReachDomain() = runTest {
+        val remote = FakeRemote(
+            series = SeriesDto("series-1", "Serie", adult = true),
+            episode = EpisodeDto("episode-1", seriesId = "series-1", seriesTitle = "Serie", seasonNumber = 1, episodeNumber = 1, title = "Piloto", adult = true, ageRating = "+18"),
+        )
+        val repository = RemoteSeriesRepository(remote)
+        assertEquals(true, (repository.getSeries("profile") as AppResult.Success).value.single().isAdult)
+        val episode = (repository.getEpisode("profile", "episode-1") as AppResult.Success).value
+        assertEquals(true, episode.isAdult)
+        assertEquals("+18", episode.ageRating)
+    }
     @Test fun mapsFirstEpisodeAndIntroContract() = runTest {
         val repository = RemoteSeriesRepository(FakeRemote())
         val series = (repository.getSeries("profile") as AppResult.Success).value.single()
@@ -30,6 +41,7 @@ class RemoteSeriesRepositoryTest {
 
         assertEquals("episode-2", next.id)
         assertEquals(2, next.episodeNumber)
+        assertEquals(true, next.isAdult)
     }
     @Test fun treatsZeroCreditsTimestampAsNotConfigured() = runTest {
         val repository = RemoteSeriesRepository(FakeRemote(creditsStartSeconds = 0))
@@ -111,7 +123,7 @@ class RemoteSeriesRepositoryTest {
         override suspend fun series(profileId:String)=listOf(series)
         override suspend fun seriesDetail(profileId:String,seriesId:String)=series
         override suspend fun episode(profileId:String,episodeId:String)=episode.copy(creditsStartSeconds = creditsStartSeconds)
-        override suspend fun nextEpisode(profileId:String,episodeId:String)=NextEpisodeDto("episode-2","Segundo",1,2)
+        override suspend fun nextEpisode(profileId:String,episodeId:String)=NextEpisodeDto("episode-2","Segundo",1,2,adult=true)
         override suspend fun similarSeries(profileId: String, seriesId: String) = similar
         override suspend fun createPlayback(request:CreatePlaybackDto)=error("unused")
         override suspend fun heartbeat(playbackId:String)=Unit

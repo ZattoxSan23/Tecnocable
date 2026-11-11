@@ -7,11 +7,13 @@ import com.tecnocable.go.domain.model.Episode
 import com.tecnocable.go.domain.model.ContentAdvisory
 import com.tecnocable.go.domain.model.Season
 import com.tecnocable.go.domain.model.SeasonEpisodes
+import com.tecnocable.go.domain.model.Trailer
 import com.tecnocable.go.domain.model.Series
 import com.tecnocable.go.domain.model.SeriesDetail
 import com.tecnocable.go.domain.model.NextEpisode
 import com.tecnocable.go.domain.model.VideoPresentation
 import com.tecnocable.go.domain.repository.SeriesRepository
+import com.tecnocable.go.domain.repository.CatalogPage
 import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,11 @@ class RemoteSeriesRepository @Inject constructor(private val remote: TvRemoteDat
     override suspend fun getSeries(profileId: String) = result {
         remote.series(profileId).map {
             it.toSeries()
+        }
+    }
+    override suspend fun searchSeries(profileId: String, query: String, genre: String?, cursor: String?, limit: Int): AppResult<CatalogPage<Series>> = result {
+        remote.searchSeries(profileId, query, genre, cursor, limit).let { page ->
+            CatalogPage(page.items.map { it.toSeries() }, page.nextCursor?.takeIf(String::isNotBlank))
         }
     }
     override suspend fun getSeriesDetail(profileId: String, seriesId: String) = result {
@@ -38,7 +45,7 @@ class RemoteSeriesRepository @Inject constructor(private val remote: TvRemoteDat
     }
     override suspend fun getNextEpisode(profileId: String, episodeId: String) = result {
         remote.nextEpisode(profileId, episodeId).let {
-            NextEpisode(it.id, it.title, it.seasonNumber, it.episodeNumber)
+            NextEpisode(it.id, it.title, it.seasonNumber, it.episodeNumber, it.adult)
         }
     }
     private fun SeriesDto.toSeries() = Series(
@@ -51,10 +58,12 @@ class RemoteSeriesRepository @Inject constructor(private val remote: TvRemoteDat
         ageRating = ageRating,
         genres = genres,
         cast = cast,
-        isAdult = false,
+        isAdult = adult,
         featured = featured,
         firstEpisodeId = firstEpisodeId?.takeIf(String::isNotBlank),
-        trailerUrl = trailerUrl?.takeIf(String::isNotBlank),
+        trailerUrl = trailerUrl?.takeIf { url -> url.startsWith("https://") && !url.contains("youtube.com") && !url.contains("youtu.be") },
+        trailerPreviewUrl = trailerPreviewUrl?.takeIf { Trailer.fromApi("DIRECT", null, it, "UNCHECKED") != null },
+        trailer = trailer?.let { Trailer.fromApi(it.provider, it.videoId, it.url, it.status) },
         advisories = contentAdvisories.toAdvisories(),
         videoPresentation = videoPresentation.toDomain(),
     )
@@ -82,6 +91,8 @@ class RemoteSeriesRepository @Inject constructor(private val remote: TvRemoteDat
         creditsStartSeconds = creditsStartSeconds?.takeIf { seconds -> seconds > 0 },
         playable = playable,
         seriesId = seriesId,
+        isAdult = adult,
+        ageRating = ageRating,
         advisories = contentAdvisories.toAdvisories(),
         videoPresentation = videoPresentation.toDomain(),
     )

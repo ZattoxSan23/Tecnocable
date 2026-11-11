@@ -9,9 +9,12 @@ sealed interface AppError {
     data object PlaybackFailed : AppError
     data object ConcurrentStreamLimit : AppError
     data object ParentalAuthorizationRequired : AppError
+    data object ProfileUnlockRequired : AppError
+    data object PlaybackNotFound : AppError
     data object ParentalPinInvalid : AppError
     data object ParentalSetupRequired : AppError
     data object ProfileLimitReached : AppError
     data object ProfileValidationFailed : AppError
+    data object ProfileManagementUnavailable : AppError
     data class Unknown(val cause: Throwable) : AppError
 }

@@ -2,6 +2,9 @@
 
 package com.tecnocable.go.presentation.screens.player.components
 
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -47,8 +51,11 @@ import androidx.tv.material3.Text
 import com.tecnocable.go.R
 import com.tecnocable.go.presentation.screens.player.PlayerContent
 import com.tecnocable.go.presentation.screens.player.PlayerOptionsSection
+import com.tecnocable.go.presentation.screens.player.canOfferPlaybackSpeed
 import com.tecnocable.go.presentation.screens.player.chromeCapabilities
 import com.tecnocable.go.presentation.screens.player.isSelectedSpeed
+import com.tecnocable.go.presentation.screens.player.isAutomaticVideoQualitySelection
+import com.tecnocable.go.presentation.screens.player.isManuallySelectedVideoQuality
 import com.tecnocable.go.presentation.screens.player.playerTrackLabel
 import com.tecnocable.go.presentation.screens.player.tvSpeedOptions
 import com.tecnocable.go.presentation.theme.TecnocableColors
@@ -60,9 +67,10 @@ private data class OptionTrackChoice(
     val selected: Boolean,
 )
 
-private data class PlayerTrackSnapshot(
+internal data class PlayerTrackSnapshot(
     val tracks: Tracks,
     val speed: Float,
+    val parameters: TrackSelectionParameters,
 )
 
 @Composable
@@ -73,12 +81,16 @@ fun PlayerOptionsSheet(
     onDismiss: () -> Unit,
 ) {
     val snapshot = rememberPlayerTrackSnapshot(player)
+    val speedAvailable = canOfferPlaybackSpeed(
+        content.isLive,
+        player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH),
+    )
     val availableSections = buildList {
-        if (!content.isLive) add(PlayerOptionsSection.SPEED)
+        if (speedAvailable) add(PlayerOptionsSection.SPEED)
         add(PlayerOptionsSection.AUDIO_AND_SUBTITLES)
         if (content.chromeCapabilities().showMoreOptions) add(PlayerOptionsSection.MORE_OPTIONS)
     }
-    var selectedSection by remember(initialSection, content.isLive) {
+    var selectedSection by remember(initialSection, content.isLive, speedAvailable) {
         mutableStateOf(initialSection.takeIf(availableSections::contains) ?: PlayerOptionsSection.AUDIO_AND_SUBTITLES)
     }
     val sectionFocusRequesters = remember {
@@ -91,7 +103,7 @@ fun PlayerOptionsSheet(
     val subtitles = remember(snapshot.tracks) { trackChoices(snapshot.tracks, C.TRACK_TYPE_TEXT) }
     val video = remember(snapshot.tracks) { trackChoices(snapshot.tracks, C.TRACK_TYPE_VIDEO) }
 
-    LaunchedEffect(initialSection, content.isLive) {
+    LaunchedEffect(initialSection, content.isLive, speedAvailable) {
         runCatching { sectionFocusRequesters.getValue(selectedSection).requestFocus() }
     }
 
@@ -104,13 +116,13 @@ fun PlayerOptionsSheet(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth(.86f)
+                .fillMaxWidth(if (LocalClientLayout.current.compact) .96f else .86f)
                 .widthIn(max = 1_120.dp)
-                .heightIn(min = 250.dp, max = 420.dp)
-                .padding(bottom = 28.dp)
+                .heightIn(max = (LocalClientLayout.current.height - 32.dp).coerceIn(180.dp, 420.dp))
+                .padding(bottom = 16.dp)
                 .clip(MaterialTheme.shapes.medium)
                 .background(TecnocableColors.StreamingBlack.copy(alpha = .96f))
-                .padding(horizontal = 36.dp, vertical = 24.dp)
+                .padding(horizontal = LocalClientLayout.current.horizontalPadding, vertical = 16.dp)
                 .testTag("player-options-sheet"),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -129,7 +141,7 @@ fun PlayerOptionsSheet(
                     onClick = onDismiss,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 availableSections.forEach { section ->
                     PlayerOptionButton(
                         label = section.label(),
@@ -157,6 +169,7 @@ fun PlayerOptionsSheet(
                 PlayerOptionsSection.MORE_OPTIONS -> VideoQualityOptions(
                     player = player,
                     video = video,
+                    parameters = snapshot.parameters,
                     firstOptionFocusRequester = sectionContentFocusRequesters.getValue(PlayerOptionsSection.MORE_OPTIONS),
                 )
             }
@@ -179,7 +192,7 @@ private fun SpeedOptions(
             color = TecnocableColors.TextSecondary,
             style = MaterialTheme.typography.labelLarge,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             tvSpeedOptions().forEachIndexed { index, option ->
                 PlayerOptionButton(
                     label = option.speedLabel(),
@@ -251,25 +264,36 @@ private fun AudioAndSubtitleOptions(
 private fun VideoQualityOptions(
     player: Player,
     video: List<OptionTrackChoice>,
+    parameters: TrackSelectionParameters,
     firstOptionFocusRequester: FocusRequester,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OptionSectionTitle(stringResource(R.string.player_options_quality))
-        if (video.size <= 1) {
-            EmptyOptionLabel(stringResource(R.string.player_options_quality_automatic))
+        if (video.isEmpty()) {
+            EmptyOptionLabel(stringResource(R.string.player_options_quality_unavailable))
+        } else if (video.size == 1) {
+            EmptyOptionLabel(stringResource(R.string.player_options_quality_fixed, video.first().label))
         } else {
-            PlayerOptionButton(
-                label = stringResource(R.string.player_options_automatic),
-                selected = video.none { it.selected },
-                modifier = Modifier.focusRequester(firstOptionFocusRequester),
-                onClick = { clearOverride(player, C.TRACK_TYPE_VIDEO) },
-            )
-            video.forEach { choice ->
-                PlayerOptionButton(
-                    label = choice.label,
-                    selected = choice.selected,
-                    onClick = { selectTrack(player, C.TRACK_TYPE_VIDEO, choice) },
-                )
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 220.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    PlayerOptionButton(
+                        label = stringResource(R.string.player_options_automatic),
+                        selected = isAutomaticVideoQualitySelection(parameters),
+                        tag = "player-quality-auto",
+                        modifier = Modifier.focusRequester(firstOptionFocusRequester),
+                        onClick = { clearOverride(player, C.TRACK_TYPE_VIDEO) },
+                    )
+                }
+                items(video) { choice ->
+                    PlayerOptionButton(
+                        label = choice.label,
+                        selected = isManuallySelectedVideoQuality(parameters, choice.group.mediaTrackGroup, choice.trackIndex),
+                        onClick = { selectTrack(player, C.TRACK_TYPE_VIDEO, choice) },
+                    )
+                }
             }
         }
     }
@@ -304,8 +328,8 @@ private fun PlayerOptionButton(
     var focused by remember { mutableStateOf(false) }
     val selectionModifier = when {
         focused -> Modifier
-            .background(Color.White.copy(alpha = .14f), MaterialTheme.shapes.small)
-            .border(2.dp, Color.White.copy(alpha = .86f), MaterialTheme.shapes.small)
+            .background(TecnocableColors.Cyan400.copy(alpha = .18f), MaterialTheme.shapes.small)
+            .border(2.dp, TecnocableColors.Cyan400, MaterialTheme.shapes.small)
         selected -> Modifier.background(TecnocableColors.Cyan400.copy(alpha = .16f), MaterialTheme.shapes.small)
         else -> Modifier
     }
@@ -349,12 +373,14 @@ private fun com.tecnocable.go.presentation.screens.player.PlayerSpeedOption.spee
 )
 
 @Composable
-private fun rememberPlayerTrackSnapshot(player: Player): PlayerTrackSnapshot {
-    var snapshot by remember(player) { mutableStateOf(PlayerTrackSnapshot(player.currentTracks, player.playbackParameters.speed)) }
+internal fun rememberPlayerTrackSnapshot(player: Player): PlayerTrackSnapshot {
+    var snapshot by remember(player) {
+        mutableStateOf(PlayerTrackSnapshot(player.currentTracks, player.playbackParameters.speed, player.trackSelectionParameters))
+    }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                snapshot = PlayerTrackSnapshot(player.currentTracks, player.playbackParameters.speed)
+                snapshot = PlayerTrackSnapshot(player.currentTracks, player.playbackParameters.speed, player.trackSelectionParameters)
             }
         }
         player.addListener(listener)

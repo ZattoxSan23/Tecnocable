@@ -5,6 +5,14 @@ import "net/http"
 type RouteRegistrar func(*http.ServeMux)
 
 func NewRouter(readiness ReadinessChecker, registrars ...RouteRegistrar) http.Handler {
+	return newRouter(readiness, nil, registrars...)
+}
+
+func NewRouterWithMetrics(readiness ReadinessChecker, metrics *Metrics, registrars ...RouteRegistrar) http.Handler {
+	return newRouter(readiness, metrics, registrars...)
+}
+
+func newRouter(readiness ReadinessChecker, metrics *Metrics, registrars ...RouteRegistrar) http.Handler {
 	health := NewHealthHandler(readiness)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health/live", health.Live)
@@ -20,5 +28,8 @@ func NewRouter(readiness ReadinessChecker, registrars ...RouteRegistrar) http.Ha
 			},
 		})
 	})
+	if metrics != nil {
+		return RequestID(metrics.Wrap(mux))
+	}
 	return RequestID(mux)
 }

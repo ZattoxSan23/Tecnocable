@@ -119,6 +119,40 @@ func TestCatalogQueriesFilterByProfileMaturity(t *testing.T) {
 	}
 }
 
+func TestUnknownRatingCannotBecomeOrdinaryVerified18(t *testing.T) {
+	for _, tc := range []struct{ file, rating string }{
+		{"movie_repository.go", "m.age_rating"},
+		{"series_repository.go", "s.age_rating"},
+	} {
+		source := readCatalogSQLSource(t, tc.file)
+		if !strings.Contains(source, "UPPER(BTRIM("+tc.rating+")) IN ('ATP'") {
+			t.Errorf("%s does not require a recognized age rating", tc.file)
+		}
+	}
+}
+
+func TestAgeRatingMigrationRecognizesPrefixAgeLabels(t *testing.T) {
+	source := readCatalogSQLSource(t, "../../../../migrations/000033_rating_provenance.sql")
+	for _, label := range []string{"+7", "+13", "+16", "+18", "UNRATED"} {
+		if !strings.Contains(source, label) {
+			t.Fatalf("rating migration does not account for %s", label)
+		}
+	}
+}
+
+func TestLegacyImportedATPIsUnpublishedUntilReviewed(t *testing.T) {
+	source := readCatalogSQLSource(t, "../../../../migrations/000033_rating_provenance.sql")
+	for _, expected := range []string{
+		"UPDATE movies SET age_rating_legacy_published = published, published = FALSE",
+		"UPDATE series SET age_rating_legacy_published = published, published = FALSE",
+		"metadata_provider, '')) IN ('TMDB', 'OMDB')",
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("migration missing legacy safety rule: %s", expected)
+		}
+	}
+}
+
 func TestMaturityMigrationRecognizesAPTAsAllAges(t *testing.T) {
 	t.Parallel()
 
@@ -168,10 +202,31 @@ func TestCatalogQueriesRequireAdultAccess(t *testing.T) {
 			if strings.Count(source, tc.predicate) != tc.count {
 				t.Fatalf("missing adult predicate %q", tc.predicate)
 			}
-			if !strings.Contains(source, "query.AdultAccess.Allowed") {
+			bound := "query.AdultAccess.Allowed"
+			if tc.file == "repository.go" {
+				bound = "query.AdultVisible"
+			}
+			if !strings.Contains(source, bound) {
 				t.Fatal("adult flag is not bound")
 			}
 		})
+	}
+}
+
+func TestSearchQueriesKeepProfileGuardAndBindFilters(t *testing.T) {
+	for _, tc := range []struct {
+		file, profile, title, genre string
+		eligibility                 []string
+	}{
+		{"movie_repository.go", "JOIN profiles p ON p.id = $1 AND p.customer_ref = $2", "m.original_title", "m.genres", []string{"movieQuery + ` AND", "m.published = TRUE", "m.archived_at IS NULL", "ps.validation_status = 'VALID'", "content_maturity_level(m.age_rating, m.is_adult) <= p.maturity_level", "NOT m.is_adult OR ($3::boolean"}},
+		{"series_repository.go", "JOIN profiles p ON p.id=$1 AND p.customer_ref=$2", "s.title", "s.genres", []string{"s.published=TRUE", "s.archived_at IS NULL", "first_episode.id IS NOT NULL", "ps.validation_status='VALID'", "content_maturity_level(s.age_rating, s.is_adult) <= p.maturity_level", "NOT s.is_adult OR ($3::boolean"}},
+	} {
+		source := readCatalogSQLSource(t, tc.file)
+		for _, required := range append([]string{tc.profile, "query.AdultAccess.Allowed", "query.Search", "query.Genre", "LIMIT $6 OFFSET $7", "unnest(" + tc.genre + ")", tc.title}, tc.eligibility...) {
+			if !strings.Contains(source, required) {
+				t.Errorf("%s missing %q", tc.file, required)
+			}
+		}
 	}
 }
 

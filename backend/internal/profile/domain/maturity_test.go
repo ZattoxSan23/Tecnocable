@@ -42,3 +42,12 @@ func TestDefaultMaturityForAdultIsEighteen(t *testing.T) {
 		t.Fatalf("got %d", got)
 	}
 }
+
+func TestTeenIsAValidProfileTypeWithSixteenDefault(t *testing.T) {
+	if !IsValidProfileType(ProfileTeen) {
+		t.Fatal("TEEN must be a valid profile type")
+	}
+	if got := DefaultMaturityFor("TEEN"); got != Maturity16 {
+		t.Fatalf("DefaultMaturityFor(TEEN) = %d, want %d", got, Maturity16)
+	}
+}

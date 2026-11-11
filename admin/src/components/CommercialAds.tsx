@@ -9,19 +9,22 @@ import {
   type Capabilities,
   type Policy,
   type BusinessSettings,
-  type Campaign,
 } from "../commercial";
-import { useAdminSearch, useSearchFilters, searchAdmin } from "../search";
+import { useAdminSearch, useSearchFilters } from "../search";
 import { limaTime } from "../analytics";
+import { scheduleCaption } from "../adSaleSummary";
 import { materialTransition } from "../adDraftState";
 import { SearchToolbar } from "./SearchToolbar";
 import { AdSaleWizard, type MaterialRequest } from "./AdSaleWizard";
-import { AdDeliveryStatus } from "./AdDeliveryStatus";
+import { AdSaleDetail } from "./AdSaleDetail";
+import { saleDeliveryBrief } from "../adQuota";
 import { AdInventoryCalendar, AdError } from "./AdInventoryCalendar";
 import { AdResults } from "./AdResults";
 import { AdSettings } from "./AdSettings";
-import { AdActionGuide } from "./AdActionGuide";
+import { AdImageGallery } from "./AdImageGallery";
+import { AdPublicationDeleteDialog, type WithdrawalImpact } from "./AdPublicationDeleteDialog";
 import "../operations.css";
+import { useActionMessage } from "../feedback/ActionFeedback";
 type Overview = {
   as_of: string;
   timezone: string;
@@ -64,8 +67,10 @@ export function AdvertisingWorkspace({
     [overviewError, setOverviewError] = useState<unknown>(null),
     [revision, setRevision] = useState(0),
     [orderId, setOrderId] = useState("");
+  const [detailSale, setDetailSale] = useState<Sale | null>(null);
   const [changingId, setChangingId] = useState<string | null>(null);
-  const [actionMessage, setActionMessage] = useState("");
+  const [deleteCandidate, setDeleteCandidate] = useState<{ sale: Sale; impact: WithdrawalImpact } | null>(null);
+  const [actionMessage, setActionMessage] = useActionMessage("ad-publications");
   const [filters, setFilters] = useSearchFilters(session, "orders");
   const search = useAdminSearch<Sale>("orders", session, filters, "orders");
   useEffect(() => {
@@ -112,7 +117,7 @@ export function AdvertisingWorkspace({
     }, 15000);
     return () => clearInterval(timer);
   }, [tab]);
-  const openMaterial = (id: string, step?: number) => {
+  const openMaterial = (id: string, step?: number, name?: string) => {
     const transition = materialTransition(
       campaignRequest?.id ?? null,
       id,
@@ -127,7 +132,7 @@ export function AdvertisingWorkspace({
     setShowMaterial(true);
     setTab("create");
     if (transition === "replace" || step !== undefined)
-      setCampaignRequest({ id, version: Date.now(), step, resume: transition === "resume" });
+      setCampaignRequest({ id, version: Date.now(), step, resume: transition === "resume", name });
   };
   const openSale = (sale: Sale, materialId?: string) => {
     if (
@@ -170,11 +175,12 @@ export function AdvertisingWorkspace({
     setActionMessage("");
     setChangingId(sale.id ?? null);
     try {
-      await api(`/admin/ads/orders/${sale.id}`, session, {
+      const updated = await api<Sale>(`/admin/ads/orders/${sale.id}`, session, {
         method: "PATCH",
         body: JSON.stringify(salePayload({ ...sale, status: next })),
       });
       saved();
+      setDetailSale((current) => current && current.id === sale.id ? updated : current);
       setActionMessage(next === "PAUSED" ? `“${sale.name}” pausada. Conserva reservas y apariciones registradas.` : `“${sale.name}” cancelada. Se liberaron sus reservas futuras; se conservan los resultados.`);
     } catch (e) {
       setError(e);
@@ -182,16 +188,45 @@ export function AdvertisingWorkspace({
       setChangingId(null);
     }
   };
+  const deleteOrder = async (sale: Sale) => {
+    const id = sale.id!;
+    setError(null);
+    setActionMessage("");
+    setChangingId(id);
+    try {
+      await api(`/admin/ads/orders/${id}/withdraw`, session, {
+        method: "POST", body: JSON.stringify({ expected_version: sale.version }),
+      });
+      saved();
+      setDeleteCandidate(null);
+      setDetailSale(null);
+      setTab("orders");
+      setActionMessage("Publicación retirada. Sus resultados permanecen en el historial.");
+    } catch (e) {
+      setError(e);
+    } finally {
+      setChangingId(null);
+    }
+  };
+  const prepareDelete = async (sale: Sale) => {
+    if (!sale.id) return;
+    setChangingId(sale.id);
+    setError(null);
+    try {
+      const impact = await api<WithdrawalImpact>(`/admin/ads/orders/${sale.id}/withdraw-preview`, session);
+      setDeleteCandidate({ sale, impact });
+    } catch (cause) { setError(cause); }
+    finally { setChangingId(null); }
+  };
   const ready = capabilities && policy && business;
   return (
-    <AdActionGuide>
     <section className="content-page ops-page ad-workspace">
       <nav className="ops-tabs" aria-label="Publicidad">
         {[
           ["overview", "Resumen"],
-          ["create", "Crear publicidad"],
-          ["orders", "Mis publicidades"],
+          ["orders", "Ventas"],
           ["inventory", "Calendario"],
+          ["materials", "Imágenes"],
           ["results", "Resultados"],
           ["policy", "Configuración"],
         ].map(([key, label]) => (
@@ -203,6 +238,8 @@ export function AdvertisingWorkspace({
             {label}
           </button>
         ))}
+        <button className="button primary" onClick={() => openSale(newSale())}>Nueva venta</button>
+        {request && tab !== "create" && <button onClick={() => setTab("create")}>Volver al borrador</button>}
       </nav>
       <AdError error={error} />
       {actionMessage && <p role="status" className="notice">{actionMessage}</p>}
@@ -223,7 +260,7 @@ export function AdvertisingWorkspace({
               <h2>Resumen de publicidad</h2>
               <p>Ventas, horarios y entregas confirmadas en hora peruana.</p>
             </div>
-            <button onClick={() => setTab("create")}>Crear publicidad</button>
+            <button onClick={() => openSale(newSale())}>Nueva venta</button>
           </header>
           <AdError error={overviewError} />
           {!overview ? (
@@ -342,6 +379,7 @@ export function AdvertisingWorkspace({
               )}
             </div>
           )}
+          {tab === "materials" && <AdImageGallery session={session} onChoose={id => openSale({ ...newSale(), campaign_id: id })} />}
           <div hidden={tab !== "inventory"}>
             <AdInventoryCalendar
               session={session}
@@ -375,16 +413,21 @@ export function AdvertisingWorkspace({
         <>
           <header className="page-intro">
             <div>
-              <h2>Mis publicidades</h2>
+              <h2>Ventas publicitarias</h2>
               <p>
                 Consulta materiales, horarios y resultados desde cada venta.
               </p>
             </div>
-            <button onClick={() => openSale(newSale())}>
-              Nueva publicidad
-            </button>
           </header>
           <SearchToolbar search={search} label="Buscar nombre o empresa">
+            <label>
+              Publicaciones
+              <select value={String(filters.withdrawn ?? "false")}
+                onChange={(e) => setFilters({ ...filters, withdrawn: e.target.value === "true" ? "true" : "" })}>
+                <option value="false">En uso e historial</option>
+                <option value="true">Retiradas</option>
+              </select>
+            </label>
             <label>
               Estado
               <select
@@ -459,7 +502,6 @@ export function AdvertisingWorkspace({
                 {search.data.items.map((o) => (
                   <tr key={o.id}>
                     <td>
-                      <CampaignThumbnail session={session} id={o.campaign_id} />
                       <b>{o.name}</b>
                       <br />
                       {o.advertiser}
@@ -481,98 +523,43 @@ export function AdvertisingWorkspace({
                       confirmar
                     </td>
                     <td>
-                      {o.id && <AdDeliveryStatus session={session} id={o.id} onFix={(target) => {
-                        if (target === "material") openSale(o, o.campaign_id);
-                        if (target === "sale") openSale(o);
-                        if (target === "settings") setTab("policy");
-                        if (target === "calendar") { setOrderId(o.id ?? ""); setTab("inventory"); }
-                        if (target === "results") { setOrderId(o.id ?? ""); setTab("results"); }
-                      }} />}
+                      {saleDeliveryBrief(o)}
                     </td>
                     <td>
                       {limaTime(o.starts_at)}
                       <br />
                       {limaTime(o.ends_at)}
+                      <br />
+                      <small>Hora de Perú · {scheduleCaption(o)}</small>
+                      {o.withdrawn_at && <p>Retirada el {limaTime(o.withdrawn_at)}</p>}
                     </td>
                     <td>
-                      <div className="ops-actions">
-                        <button onClick={() => openSale(o)}>
-                          Editar publicidad
-                        </button>
-                        <button
-                          onClick={() => {
-                            openSale(o, o.campaign_id);
-                          }}
-                        >
-                          Ver material
-                        </button>
-                        <button
-                          onClick={() => {
-                            setOrderId(o.id ?? "");
-                            setTab("inventory");
-                          }}
-                        >
-                          Ver horarios
-                        </button>
-                        <button
-                          onClick={() => {
-                            setOrderId(o.id ?? "");
-                            setTab("results");
-                          }}
-                        >
-                          Ver resultados
-                        </button>
-                        {o.status === "ACTIVE" && (
-                          <button disabled={changingId === o.id} onClick={() => void status(o, "PAUSED")}>
-                            Pausar entregas
-                          </button>
-                        )}
-                        {!["CANCELED", "COMPLETED"].includes(o.status) && (
-                          <button
-                            disabled={changingId === o.id}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `¿Cancelar “${o.name}”? Se liberarán sus reservas futuras y se conservarán las apariciones confirmadas. Comprueba sus horas en Calendario: aquí no podemos calcular cuántas reservas futuras se liberarán.`,
-                                )
-                              )
-                                void status(o, "CANCELED");
-                            }}
-                          >
-                            Cancelar venta y liberar reservas
-                          </button>
-                        )}
-                      </div>
+                      <button type="button" onClick={() => { setDetailSale(o); setTab("detail"); }}>Abrir detalle</button>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {deleteCandidate && (
+            <AdPublicationDeleteDialog name={deleteCandidate.sale.name} impact={deleteCandidate.impact}
+              busy={changingId === deleteCandidate.sale.id}
+              onCancel={() => setDeleteCandidate(null)}
+              onConfirm={() => void deleteOrder(deleteCandidate.sale)} />
+          )}
         </>
       )}
+      {tab === "detail" && detailSale && <AdSaleDetail sale={detailSale} session={session}
+        onBack={() => setTab("orders")}
+        onEdit={() => openSale(detailSale)}
+        onMaterial={() => openSale(detailSale, detailSale.campaign_id)}
+        onSchedule={() => { setOrderId(detailSale.id ?? ""); setTab("inventory"); }}
+        onResults={() => { setOrderId(detailSale.id ?? ""); setTab("results"); }}
+        onPause={() => void status(detailSale, "PAUSED")}
+        onCancel={() => { if (window.confirm(`¿Cancelar “${detailSale.name}”? Se liberarán sus reservas futuras y se conservarán las apariciones confirmadas.`)) void status(detailSale, "CANCELED"); }}
+        onDelete={() => void prepareDelete(detailSale)} busy={changingId === detailSale.id} />}
+      {deleteCandidate && tab === "detail" && <AdPublicationDeleteDialog name={deleteCandidate.sale.name} impact={deleteCandidate.impact}
+        busy={changingId === deleteCandidate.sale.id} onCancel={() => setDeleteCandidate(null)} onConfirm={() => void deleteOrder(deleteCandidate.sale)} />}
     </section>
-    </AdActionGuide>
   );
-}
-
-function CampaignThumbnail({ session, id }: { session: Session; id: string }) {
-  const [item, setItem] = useState<Campaign | null>(null);
-  useEffect(() => {
-    const c = new AbortController();
-    searchAdmin<Campaign>("campaigns", { id, limit: 1 }, session, c.signal)
-      .then((r) => {
-        if (!c.signal.aborted) setItem(r.items[0] ?? null);
-      })
-      .catch(() => {});
-    return () => c.abort();
-  }, [id, session.token]);
-  return item?.asset_url ? (
-    <img
-      className="ad-sale-thumbnail"
-      src={item.asset_url}
-      alt=""
-      loading="lazy"
-    />
-  ) : null;
 }

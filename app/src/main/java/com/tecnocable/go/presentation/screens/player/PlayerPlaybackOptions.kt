@@ -18,3 +18,6 @@ fun tvSpeedOptions(): List<PlayerSpeedOption> = listOf(
 
 fun isSelectedSpeed(current: Float, option: Float): Boolean =
     kotlin.math.abs(current - option) < .01f
+
+fun canOfferPlaybackSpeed(isLive: Boolean, commandAvailable: Boolean): Boolean =
+    !isLive && commandAvailable

@@ -14,6 +14,12 @@ sealed interface AppRoute {
     data object Home : AppRoute { override val route = "home" }
     data object Account : AppRoute { override val route = "account" }
 
+    data object Search : AppRoute {
+        const val TYPE = "type"
+        override val route = "search/{$TYPE}"
+        fun create(type: String): String = "search/$type"
+    }
+
     data object Series : AppRoute {
         const val SERIES_ID = "seriesId"
         override val route = "series/{$SERIES_ID}"
@@ -31,6 +37,17 @@ sealed interface AppRoute {
         fun create(contentId: String): String {
             val encoded = URLEncoder.encode(contentId, StandardCharsets.UTF_8.name()).replace("+", "%20")
             return "detail/$encoded"
+        }
+    }
+
+    data object Trailer : AppRoute {
+        const val CONTENT_TYPE = "contentType"
+        const val CONTENT_ID = "contentId"
+        override val route = "trailer/{$CONTENT_TYPE}/{$CONTENT_ID}"
+        fun create(type: String, id: String): String {
+            require(type == "movie" || type == "series")
+            val encoded = URLEncoder.encode(id, StandardCharsets.UTF_8.name()).replace("+", "%20")
+            return "trailer/$type/$encoded"
         }
     }
 

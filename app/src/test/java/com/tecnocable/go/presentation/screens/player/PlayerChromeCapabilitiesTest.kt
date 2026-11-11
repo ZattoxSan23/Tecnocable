@@ -56,6 +56,7 @@ class PlayerChromeCapabilitiesTest {
         assertFalse(capabilities.showNextEpisode)
         assertTrue(capabilities.showLiveStatus)
         assertFalse(capabilities.showExitDetails)
+        assertTrue(capabilities.showMoreOptions)
     }
 
     @Test
@@ -98,16 +99,19 @@ class PlayerChromeCapabilitiesTest {
             ),
         )
         assertEquals(
-            listOf(PlayerSecondaryAction.AudioAndSubtitles),
+            listOf(
+                PlayerSecondaryAction.AudioAndSubtitles,
+                PlayerSecondaryAction.MoreOptions,
+            ),
             secondaryActionsFor(movie().copy(isLive = true).chromeCapabilities()),
         )
     }
 
     @Test
-    fun moreOptionsAreAvailableForVodButNotForLivePlayback() {
+    fun moreOptionsAreAvailableForVodAndLivePlayback() {
         assertTrue(movie().chromeCapabilities().showMoreOptions)
         assertTrue(movie().copy(seriesId = "series-1").chromeCapabilities().showMoreOptions)
-        assertFalse(movie().copy(isLive = true).chromeCapabilities().showMoreOptions)
+        assertTrue(movie().copy(isLive = true).chromeCapabilities().showMoreOptions)
     }
 
     @Test

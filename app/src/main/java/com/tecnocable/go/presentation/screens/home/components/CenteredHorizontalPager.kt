@@ -1,5 +1,7 @@
 package com.tecnocable.go.presentation.screens.home.components
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,15 +21,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tecnocable.go.presentation.screens.home.HomeContentItem
 import com.tecnocable.go.presentation.screens.home.HomeContentSection
+import com.tecnocable.go.presentation.screens.home.LivePreview
+import com.tecnocable.go.presentation.screens.home.LivePreviewIssue
+import com.tecnocable.go.presentation.screens.home.previewTrailer
+import com.tecnocable.go.domain.model.TrailerProvider
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -42,12 +49,14 @@ fun CenteredChannelRail(
     focusRequesters: MutableList<FocusRequester>,
     progress: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier,
+    livePreview: LivePreview? = null,
+    livePreviewIssue: LivePreviewIssue? = null,
+    onLiveFocusChanged: (HomeContentItem.Live, Boolean) -> Unit = { _, _ -> },
+    onLivePreviewError: () -> Unit = {},
 ) {
     val itemCount = section.items.size
     ensureRequesters(focusRequesters, itemCount)
     val rowState = rememberLazyListState(initialFirstVisibleItemIndex = focusedIndex.coerceAtLeast(0))
-    val previewIndex = remember(section.id) { mutableIntStateOf(-1) }
-    val currentFocusedIndex by rememberUpdatedState(focusedIndex)
     LaunchedEffect(section.id) {
         if (focusedIndex in section.items.indices) {
             rowState.scrollToItem(focusedIndex)
@@ -56,25 +65,19 @@ fun CenteredChannelRail(
         }
     }
 
-    val portrait = section.id != "continue-watching" && section.items.isNotEmpty() && section.items.all {
-        it is HomeContentItem.VodMovie || it is HomeContentItem.VodSeries
-    }
-    LaunchedEffect(section.id, focusedIndex, portrait, section.items.size) {
-        if (!portrait || focusedIndex !in section.items.indices) {
-            previewIndex.intValue = -1
-        } else if (focusedIndex == section.items.lastIndex) {
-            previewIndex.intValue = -1
+    val focusedPortrait = section.items.getOrNull(focusedIndex)?.isPortraitRailCard() == true
+    LaunchedEffect(section.id, focusedIndex, focusedPortrait, section.items.size) {
+        if (focusedPortrait && focusedIndex == section.items.lastIndex) {
             rowState.animateScrollToItem(focusedIndex)
-            if (currentFocusedIndex == focusedIndex) {
-                previewIndex.intValue = focusedIndex
-            }
-        } else {
-            previewIndex.intValue = focusedIndex
         }
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
+    // YouTube embeds need a viewport of at least 200 × 200 physical pixels.
+    val youtubeInRail = section.items.any { it.previewTrailer?.provider == TrailerProvider.YOUTUBE }
+    val minimumYouTubeHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 208.toDp() }
     val cardHeight = (maxWidth * .22f).coerceIn(144.dp, 200.dp)
-    val cardWidth = if (portrait) cardHeight * (2f / 3f) else cardHeight * (16f / 9f)
+        .coerceAtLeast(if (youtubeInRail) minimumYouTubeHeight else 144.dp)
+    val portraitCardWidth = cardHeight * (2f / 3f)
     val expandedWidth = (cardHeight * (16f / 9f)).coerceAtMost(maxWidth - 16.dp)
     Column(verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.xxs)) {
         androidx.tv.material3.Text(
@@ -98,19 +101,14 @@ fun CenteredChannelRail(
                 horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
                 contentPadding = PaddingValues(
                     start = 8.dp,
-                    end = expandedWidth - cardWidth + 16.dp,
+                    end = expandedWidth - portraitCardWidth + 16.dp,
                     top = 12.dp,
                     bottom = 20.dp
                 ),
             ) {
                 itemsIndexed(section.items, key = { _, content -> "${content.badge}-${content.id}" }) { index, content ->
-                    val isFocused = index == focusedIndex
                     CenteredCarouselItem(
-                        isFocused = isFocused,
-                        previewReady = previewIndex.intValue == index,
-                        cardWidth = cardWidth,
                         cardHeight = cardHeight,
-                        portrait = portrait,
                         expandedWidth = expandedWidth,
                         content = content,
                         onClick = { onPlay(content) },
@@ -119,6 +117,10 @@ fun CenteredChannelRail(
                         favorite = content.id in favoriteIds,
                         progress = progress[content.id],
                         onFocused = { onItemFocused(index) },
+                        livePreview = livePreview,
+                        livePreviewIssue = livePreviewIssue,
+                        onLiveFocusChanged = onLiveFocusChanged,
+                        onLivePreviewError = onLivePreviewError,
                     )
                 }
             }
@@ -130,11 +132,7 @@ fun CenteredChannelRail(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CenteredCarouselItem(
-    isFocused: Boolean,
-    previewReady: Boolean,
-    cardWidth: Dp,
     cardHeight: Dp,
-    portrait: Boolean,
     expandedWidth: Dp,
     content: HomeContentItem,
     onClick: () -> Unit,
@@ -143,32 +141,50 @@ private fun CenteredCarouselItem(
     favorite: Boolean,
     progress: Float?,
     onFocused: () -> Unit,
+    livePreview: LivePreview?,
+    livePreviewIssue: LivePreviewIssue?,
+    onLiveFocusChanged: (HomeContentItem.Live, Boolean) -> Unit,
+    onLivePreviewError: () -> Unit,
 ) {
-    val expanded = isFocused && portrait && previewReady
-    val slotWidth = focusedSlotWidth(cardWidth, expandedWidth, expanded)
+    var cardHasFocus by remember { mutableStateOf(false) }
+    val portrait = content.isPortraitRailCard()
+    val cardWidth = if (portrait) cardHeight * (2f / 3f) else cardHeight * (16f / 9f)
+    val expanded = cardHasFocus && portrait
+    val slotWidth by animateDpAsState(
+        targetValue = focusedSlotWidth(cardWidth, expandedWidth, expanded),
+        animationSpec = tween(180),
+        label = "catalog-card-slot",
+    )
     Box(
         modifier = Modifier
             .width(slotWidth)
             .height(cardHeight)
-            .zIndex(if (isFocused) 2f else 0f)
+            .zIndex(if (cardHasFocus) 2f else 0f)
     ) {
         ChannelPosterCard(
             content = content,
             onClick = onClick,
             onToggleFavorite = onLongClick,
             onFocused = onFocused,
+            onFocusChanged = { cardHasFocus = it },
             focusRequester = focusRequester,
             favorite = favorite,
             progress = progress,
             portrait = portrait,
-            restingWidth = cardWidth,
+            restingWidth = slotWidth,
             restingHeight = cardHeight,
-            expandedWidth = expandedWidth,
+            expandedWidth = slotWidth,
             expanded = expanded,
             modifier = Modifier.fillMaxSize(),
+            livePreview = livePreview,
+            livePreviewIssue = livePreviewIssue,
+            onLiveFocusChanged = onLiveFocusChanged,
+            onLivePreviewError = onLivePreviewError,
         )
     }
 }
+
+private fun HomeContentItem.isPortraitRailCard(): Boolean = this is HomeContentItem.VodMovie || this is HomeContentItem.VodSeries || this is HomeContentItem.VodEpisode
 
 internal fun focusedSlotWidth(
     restingWidth: Dp,

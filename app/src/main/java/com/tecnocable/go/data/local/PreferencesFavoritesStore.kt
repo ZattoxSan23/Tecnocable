@@ -21,10 +21,10 @@ class PreferencesFavoritesStore @Inject constructor(
             }
             .map { preferences -> preferences[favoriteIdsKey(profileId)].orEmpty() }
 
-    override suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean) {
+    override suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean) {
         dataStore.edit { preferences ->
             val ids = preferences[favoriteIdsKey(profileId)].orEmpty().toMutableSet()
-            if (favorite) ids += channelId else ids -= channelId
+            if (favorite) ids += contentId else ids -= contentId
             preferences[favoriteIdsKey(profileId)] = ids
         }
     }

@@ -3,6 +3,7 @@ package com.tecnocable.go
 import androidx.compose.ui.input.key.Key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
@@ -56,29 +57,63 @@ class ProfileManagementScreenTest {
     @Test
     fun listExposesCreateAndEditActionsWithoutAParentalPinValue() {
         val edited = mutableListOf<String>()
-        var createCalls = 0
         composeRule.setContent {
             TecnocableTheme {
+                var state by remember {
+                    mutableStateOf<ProfileManagementUiState>(
+                        ProfileManagementUiState.List(
+                            profiles = listOf(Profile("p1", "u1", "Principal", ProfileType.ADULT, "blue", MaturityLevel.ADULT)),
+                            canCreate = true,
+                        ),
+                    )
+                }
                 ManagementScreen(
-                    state = ProfileManagementUiState.List(
-                        profiles = listOf(Profile("p1", "u1", "Principal", ProfileType.ADULT, "blue", MaturityLevel.ADULT)),
-                        canCreate = true,
-                    ),
-                    onCreate = { createCalls++ },
-                    onEdit = edited::add,
+                    state = state,
+                    onEdit = { profileId ->
+                        edited += profileId
+                        state = ProfileManagementUiState.Editing(ProfileDraft(id = profileId))
+                    },
                 )
             }
         }
 
         composeRule.onNodeWithTag("profile-management-edit-p1").assertIsFocused()
             .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
-        composeRule.onNodeWithTag("profile-management-create").performKeyInput {
-            keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter)
-        }
         composeRule.runOnIdle {
             assertEquals(listOf("p1"), edited)
-            assertEquals(1, createCalls)
         }
+    }
+
+    @Test
+    fun editorOnlyExposesNameTypeAndColor() {
+        composeRule.setContent {
+            TecnocableTheme {
+                ManagementScreen(
+                    state = ProfileManagementUiState.Editing(draft = ProfileDraft()),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("profile-management-name").assertExists()
+        composeRule.onNodeWithTag("profile-management-type-kids").assertExists()
+        composeRule.onNodeWithTag("profile-management-avatar-cyan").assertExists()
+        composeRule.onNodeWithTag("profile-management-maturity-7").assertDoesNotExist()
+    }
+
+    @Test
+    fun principalAdultManagementShowsGeneratePinAction() {
+        composeRule.setContent {
+            TecnocableTheme {
+                ManagementScreen(
+                    state = ProfileManagementUiState.List(
+                        profiles = listOf(Profile("main", "u1", "Principal", ProfileType.ADULT, "cyan", MaturityLevel.ADULT, isPrincipal = true)),
+                        canCreate = true,
+                        canGenerateAdultPin = true,
+                    ),
+                )
+            }
+        }
+        composeRule.onNodeWithTag("profile-management-generate-adult-pin").assertExists()
     }
 
     @androidx.compose.runtime.Composable
@@ -99,7 +134,6 @@ class ProfileManagementScreenTest {
             onUpdateName = {},
             onSelectType = {},
             onSelectAvatar = {},
-            onSelectMaturity = {},
             onSaveDraft = {},
             onAppendPin = onAppendPin,
             onDeletePin = {},

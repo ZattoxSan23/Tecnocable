@@ -23,6 +23,7 @@ export function preferredDurationUnit(seconds: number): DurationUnit {
 }
 
 export function formatDuration(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "No disponible";
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remainder = seconds % 60;
@@ -45,7 +46,7 @@ export function campaignTiming(campaign: TimingCampaign, policy: DeliveryPolicy 
   const lines: string[] = [];
   if (campaign.placements.includes("PLAYBACK")) {
     lines.push(policy
-      ? `Reproducción: visible ${formatDuration(campaign.display_seconds)}; disponible después de ${formatDuration(policy.interval_seconds)} acumuladas por perfil y ${formatDuration(policy.entry_grace_seconds)} de gracia al entrar. Requiere pedido activo y capacidad disponible. Los ciclos iniciados conservan su versión.${policy.enabled ? "" : " Entrega pausada por política."}`
+      ? `Reproducción: visible ${formatDuration(campaign.display_seconds)}; disponible después de ${formatDuration(policy.interval_seconds)} acumuladas por perfil y ${formatDuration(policy.entry_grace_seconds)} de gracia al entrar. Requiere pedido activo y capacidad disponible. Las reducciones se aplican a ciclos sin anuncio pendiente; los aumentos, al siguiente ciclo.${policy.enabled ? "" : " Entrega pausada por política."}`
       : `Reproducción: visible ${formatDuration(campaign.display_seconds)}. No se pudo consultar la frecuencia. Requiere pedido activo y capacidad disponible.`);
   }
   if (campaign.placements.includes("CATALOG")) lines.push(`Catálogo: visible ${formatDuration(campaign.display_seconds)}; repite ${formatDuration(campaign.repeat_after_seconds)} después de ocultarse.`);

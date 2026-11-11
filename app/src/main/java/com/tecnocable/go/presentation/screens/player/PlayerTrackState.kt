@@ -1,6 +1,17 @@
 package com.tecnocable.go.presentation.screens.player
 
 import androidx.media3.common.C
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionParameters
+
+fun isAutomaticVideoQualitySelection(parameters: TrackSelectionParameters): Boolean =
+    parameters.overrides.values.none { it.mediaTrackGroup.type == C.TRACK_TYPE_VIDEO }
+
+fun isManuallySelectedVideoQuality(
+    parameters: TrackSelectionParameters,
+    group: TrackGroup,
+    trackIndex: Int,
+): Boolean = parameters.overrides[group]?.trackIndices?.contains(trackIndex) == true
 
 fun playerTrackLabel(
     type: Int,

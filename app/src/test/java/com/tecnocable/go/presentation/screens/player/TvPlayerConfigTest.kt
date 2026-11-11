@@ -1,13 +1,41 @@
 package com.tecnocable.go.presentation.screens.player
 
+import android.graphics.Color
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.tecnocable.go.domain.model.StreamType
+import com.tecnocable.go.presentation.screens.player.components.primaryPlayerResizeMode
+import com.tecnocable.go.presentation.screens.player.components.primaryPlayerShutterColor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvPlayerConfigTest {
+    @Test fun canonicalSourceMimeTypesDoNotDependOnUrlExtensions() {
+        assertEquals("video/mp4", playbackMimeType(StreamType.PROGRESSIVE))
+        assertEquals("application/x-mpegURL", playbackMimeType(StreamType.HLS))
+        assertEquals("application/dash+xml", playbackMimeType(StreamType.valueOf("DASH")))
+        assertEquals(null, playbackMimeType(StreamType.UNKNOWN))
+    }
+
+    @Test
+    fun `default preview capacity is one until the current preview releases it`() {
+        assertEquals(1, PreviewSlotManager.getMaxConcurrent())
+        assertEquals(0, PreviewSlotManager.getActiveCount())
+        assertTrue(PreviewSlotManager.tryAcquire())
+        try {
+            assertFalse(PreviewSlotManager.tryAcquire())
+            assertEquals(1, PreviewSlotManager.getActiveCount())
+        } finally {
+            PreviewSlotManager.release()
+        }
+        assertTrue(PreviewSlotManager.tryAcquire())
+        PreviewSlotManager.release()
+        assertEquals(0, PreviewSlotManager.getActiveCount())
+    }
+
     @Test
     fun `preview reuses its lease while its media changes`() {
         assertTrue(shouldAcquirePreviewSlot(hasSlot = false))
@@ -33,6 +61,19 @@ class TvPlayerConfigTest {
     }
 
     @Test
+    fun `primary playback preserves video aspect ratio`() {
+        assertEquals(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            primaryPlayerResizeMode(),
+        )
+    }
+
+    @Test
+    fun `primary playback uses a neutral shutter before its first frame`() {
+        assertEquals(Color.BLACK, primaryPlayerShutterColor())
+    }
+
+    @Test
     fun `live profile starts faster and buffers less than VOD`() {
         val live = TvPlayerConfig.bufferProfile(StreamType.HLS)
         val vod = TvPlayerConfig.bufferProfile(StreamType.PROGRESSIVE)
@@ -40,6 +81,13 @@ class TvPlayerConfigTest {
         assertTrue(live.bufferForPlaybackMs <= vod.bufferForPlaybackMs)
         assertTrue(live.maxBufferMs < vod.maxBufferMs)
         assertTrue(live.minBufferMs <= live.maxBufferMs)
+    }
+
+    @Test
+    fun `live playback starts with enough bandwidth estimate to evaluate hd tracks`() {
+        assertTrue(requireNotNull(TvPlayerConfig.initialBitrateEstimate(StreamType.HLS)) >= 5_000_000L)
+        assertEquals(null, TvPlayerConfig.initialBitrateEstimate(StreamType.PROGRESSIVE))
+        assertEquals(null, TvPlayerConfig.initialBitrateEstimate(StreamType.UNKNOWN))
     }
 
     @Test

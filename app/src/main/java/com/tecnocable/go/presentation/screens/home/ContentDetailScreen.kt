@@ -1,5 +1,11 @@
 package com.tecnocable.go.presentation.screens.home
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +26,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
@@ -37,16 +46,20 @@ import com.tecnocable.go.presentation.theme.TecnocableSpacing
 @Composable
 fun ContentDetailScreen(
     content: HomeContentItem?,
+    unavailable: Boolean = false,
     favorite: Boolean,
+    favoritePending: Boolean = false,
+    favoriteMessage: String? = null,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onTrailer: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
     if (content == null) {
         Box(modifier.fillMaxSize().background(TecnocableColors.StreamingBlack), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.home_loading), color = TecnocableColors.TextPrimary)
+            Text(stringResource(if (unavailable) R.string.detail_unavailable else R.string.home_loading), color = TecnocableColors.TextPrimary)
         }
         return
     }
@@ -80,51 +93,58 @@ fun ContentDetailScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .fillMaxWidth(.58f)
-                .widthIn(max = 760.dp)
-                .padding(start = TecnocableSpacing.xxl, end = TecnocableSpacing.xl),
+                .fillMaxWidth(if (LocalClientLayout.current.width < 760.dp) 1f else .72f)
+                .widthIn(max = 900.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = LocalClientLayout.current.horizontalPadding, vertical = LocalClientLayout.current.verticalPadding),
             verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
         ) {
+            OutlinedButton(onClick = onBack) { Text(stringResource(R.string.detail_back)) }
             Text(content.badge, color = TecnocableColors.Cyan400, style = MaterialTheme.typography.labelLarge)
             Text(
                 content.title,
                 color = TecnocableColors.TextPrimary,
-                style = MaterialTheme.typography.displaySmall,
+                style = MaterialTheme.typography.headlineLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val metadata = buildList {
-                add(content.ageRating)
+                if (content.ageRating.isNotBlank()) add(content.ageRating)
                 if (content.secondaryMetadata.isNotBlank()) add(content.secondaryMetadata)
                 content.rating?.let { add("★ %.1f".format(it)) }
                 addAll(content.focusGenres)
             }
             Text(metadata.joinToString("  •  "), color = TecnocableColors.TextSecondary, style = MaterialTheme.typography.bodyLarge)
-            content.description?.takeIf(String::isNotBlank)?.let {
-                Text(
-                    it,
-                    color = TecnocableColors.TextPrimary,
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            ContentCredits(content)
-            Row(horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = onPlay,
-                    modifier = Modifier.focusRequester(playRequester),
+                    modifier = Modifier.heightIn(min = 48.dp).focusRequester(playRequester),
                     colors = ButtonDefaults.colors(
                         containerColor = TecnocableColors.TextPrimary,
                         contentColor = TecnocableColors.StreamingBlack,
                         focusedContainerColor = TecnocableColors.Cyan400,
                         focusedContentColor = TecnocableColors.Night950,
                     ),
-                ) { Text(stringResource(R.string.detail_play)) }
-                OutlinedButton(onClick = onToggleFavorite) {
-                    Text(stringResource(if (favorite) R.string.detail_remove_list else R.string.detail_add_list))
+                ) { Text(if (content is HomeContentItem.VodSeries) "Ver episodios" else stringResource(R.string.detail_play)) }
+                if (content is HomeContentItem.VodMovie && content.movie.trailer != null) {
+                    OutlinedButton(onClick = onTrailer) { Text("Ver tráiler") }
+                }
+                OutlinedButton(onClick = onToggleFavorite, enabled = !favoritePending) {
+                    Text(if (favoritePending) "Guardando…" else stringResource(if (favorite) R.string.detail_remove_list else R.string.detail_add_list))
                 }
             }
+            favoriteMessage?.let { message ->
+                Text(message, color = TecnocableColors.Cyan400,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            content.description?.takeIf(String::isNotBlank)?.let {
+                Text(
+                    it,
+                    color = TecnocableColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+            ContentCredits(content)
         }
     }
 }

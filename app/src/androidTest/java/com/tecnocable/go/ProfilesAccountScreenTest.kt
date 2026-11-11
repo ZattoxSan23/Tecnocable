@@ -4,6 +4,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import com.tecnocable.go.domain.model.Profile
 import com.tecnocable.go.domain.model.ProfileType
@@ -19,6 +20,20 @@ import org.junit.Test
 
 class ProfilesAccountScreenTest {
     @get:Rule val composeRule = createComposeRule()
+
+    @Test fun lockedProfilePinDialogStartsOnFirstDpadDigit() {
+        val adult = profile("adult", "Principal", ProfileType.ADULT).copy(hasProfilePin = true)
+        composeRule.setContent {
+            TecnocableTheme {
+                ProfilesScreen(
+                    ProfilesUiState.Success("Familia Santos", listOf(adult), adult.id, pendingPinProfileId = adult.id),
+                    onSelectProfile = {}, onRetry = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("profile-pin-dialog").assertExists()
+        composeRule.onNodeWithTag("profile-pin-digit-1").assertIsFocused()
+    }
 
     @Test
     fun selectedProfileReceivesFocusAndOkSelectsIt() {
@@ -119,6 +134,25 @@ class ProfilesAccountScreenTest {
         composeRule.onNodeWithTag("account-manage-profiles").assertIsFocused()
             .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
         composeRule.runOnIdle { assertEquals(1, openedManagement) }
+    }
+
+    @Test
+    fun accountLabelsTeenProfileAsAdolescent() {
+        composeRule.setContent {
+            TecnocableTheme {
+                AccountScreen(
+                    uiState = AccountUiState.Success(
+                        accountName = "Familia Santos",
+                        planName = "Plan Familiar",
+                        maxConcurrentStreams = 2,
+                        profile = profile("teen", "Alex", ProfileType.TEEN),
+                        serviceStatus = AccountServiceStatus.Active,
+                    ),
+                    onOpenProfiles = {}, onLogout = {}, onRetry = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Perfil adolescente").assertExists()
     }
 
     private fun profile(id: String, name: String, type: ProfileType) =

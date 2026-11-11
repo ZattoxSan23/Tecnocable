@@ -12,9 +12,14 @@ import (
 type AdultAccess struct{ Allowed bool }
 
 type Query struct {
-	CustomerRef string
-	ProfileID   string
-	AdultAccess AdultAccess
+	CustomerRef  string
+	ProfileID    string
+	AdultVisible bool
+	AdultAccess  AdultAccess
+	Search       string
+	Genre        string
+	Limit        int
+	Offset       int
 }
 
 type ProfileRepository interface {
@@ -23,7 +28,8 @@ type ProfileRepository interface {
 
 type ParentalAccess interface {
 	GetSettings(context.Context, string) (profiledomain.ParentalSettings, error)
-	Valid(context.Context, string, string) (bool, error)
+	AdultPINConfigured(context.Context, string, string) (bool, error)
+	ValidAdultGrant(context.Context, string, string, string) (bool, error)
 }
 
 type AccessPolicy struct {
@@ -44,11 +50,16 @@ func (policy AccessPolicy) Query(ctx context.Context, customerRef, profileID, gr
 	if profile.Type != authdomain.ProfileAdult || profile.MaturityLevel != profiledomain.Maturity18 {
 		return query, nil
 	}
+	query.AdultVisible = true
 	settings, err := policy.parental.GetSettings(ctx, customerRef)
-	if err != nil || !settings.AdultContentEnabled || !settings.PINConfigured || grant == "" {
+	if err != nil || !settings.AdultContentEnabled || grant == "" {
 		return query, err
 	}
-	valid, err := policy.parental.Valid(ctx, customerRef, grant)
+	configured, err := policy.parental.AdultPINConfigured(ctx, customerRef, profileID)
+	if err != nil || !configured {
+		return query, err
+	}
+	valid, err := policy.parental.ValidAdultGrant(ctx, customerRef, profileID, grant)
 	query.AdultAccess.Allowed = err == nil && valid
 	return query, err
 }

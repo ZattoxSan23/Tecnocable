@@ -9,7 +9,6 @@ import {
   adoptCurrentVersion,
   salePayload,
   campaignPayload,
-  rateSummary,
   newSale,
   modeLabel,
   type Sale,
@@ -19,25 +18,49 @@ import {
   type BusinessSettings,
   type Slot,
 } from "../commercial";
-import { adSaleSummary, buildSchedule } from "../adSaleSummary";
+import { adSaleSummary, groupHoursByDay, scheduleCaption, hourRangeLabel } from "../adSaleSummary";
 import { materialDateIssue } from "../adSaleWindow";
-import { calendarDaysInSale, moveSaleStart } from "../adSaleDates";
-import { limaDateTimeValue, toLimaISOString } from "../advertising";
+import { scheduleDifference } from "../adSaleDates";
+import { limaDateTimeValue } from "../advertising";
 import { limaTime } from "../analytics";
-import { ContentPicker } from "./ContentPicker";
+import { AdImageGallery } from "./AdImageGallery";
+import { AdSaleCommercialOptions } from "./AdSaleCommercialOptions";
+import { changeSaleMode, effectiveCommercialFields, profileCapSummary } from "../adCommercialOptions";
 import { allowDraftReplacement, isDefinitiveBookingFailure } from "../adDraftState";
 import { AdMaterialSchedule } from "./AdMaterialSchedule";
 import { AdSaleMaterialSettings, type MaterialSettings } from "./AdSaleMaterialSettings";
 import { hasMaterialScheduleLimits } from "../advertising";
 import { AdError } from "./AdInventoryCalendar";
+import { quotaScheduleBody, scheduleChangeBody } from "../adScheduleChange";
+import { AdSaleScheduleFields, type ScheduleDraft, type CompiledSchedule } from "./AdSaleScheduleFields";
+
+function scheduleDraftFor(sale: Sale): ScheduleDraft {
+  const rule = sale.schedule_rule;
+  const first = limaDateTimeValue(sale.starts_at).slice(0,10);
+  const startHour = Number(limaDateTimeValue(sale.starts_at).slice(11,13));
+  return { version: 2, timezone: "America/Lima", first_date: rule?.first_date ?? first, last_date: rule?.last_date ?? (sale.id ? limaDateTimeValue(new Date(Date.parse(sale.ends_at)-1).toISOString()).slice(0,10) : first), days: rule?.version === 2 ? rule.days : [0,1,2,3,4,5,6], windows: rule?.version === 2 ? rule.windows : [{ start:startHour,end:startHour+1 }], exceptions: rule?.version === 2 ? rule.exceptions : [] };
+}
+import { clearFeedback, useActionMessage } from "../feedback/ActionFeedback";
 type Readiness = {
+  review_signature: string;
   can_activate: boolean;
   blockers: string[];
   warnings: string[];
   as_of: string;
   reservations: { hour: string; slots: number; compatible: boolean }[];
+  risk_codes?: string[];
+  promise?: { promise: string; interval_seconds: number; entry_grace_seconds: number; policy_version: number; guaranteed_per_profile: boolean };
 };
-export type MaterialRequest = { id: string; version: number; step?: number; resume?: boolean };
+type SchedulePreview = {
+  effective_at: string;
+  partial_current_hour: boolean;
+  hours_released: { hour: string; release_parts: number }[];
+  added_parts: number;
+  released_parts: number;
+  conflicts: { hour: string; free_parts: number; owned_parts: number; requested_parts: number; capacity_parts: number }[];
+  hours: { hour: string; capacity_parts: number; owned_parts: number; desired_parts: number; add_parts: number; release_parts: number }[];
+};
+export type MaterialRequest = { id: string; version: number; step?: number; resume?: boolean; name?: string };
 export function AdSaleWizard({
   session,
   capabilities,
@@ -56,7 +79,7 @@ export function AdSaleWizard({
   business: BusinessSettings;
   request: { sale: Sale; version: number } | null;
   material: MaterialRequest | null;
-  onMaterial: (id: string, step?: number) => void;
+  onMaterial: (id: string, step?: number, name?: string) => void;
   onInventory: (id: string) => void;
   onSaved: () => void;
   active: boolean;
@@ -65,22 +88,39 @@ export function AdSaleWizard({
     [step, setStep] = useState(1),
     [campaign, setCampaign] = useState<Campaign | null>(null),
     [error, setError] = useState<unknown>(null),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useActionMessage("ad-sale"),
     [busy, setBusy] = useState(false),
     [dirty, setDirty] = useState(false);
-  const [names, setNames] = useState<string[]>([]),
-    [days, setDays] = useState([0, 1, 2, 3, 4, 5, 6]),
-    [windows, setWindows] = useState([{ start: 0, end: 24 }]),
-    [exceptions, setExceptions] = useState(""),
-    [replaceSchedule, setReplaceSchedule] = useState(true);
+  const [names, setNames] = useState<string[]>([]);
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>(() => scheduleDraftFor(sale));
+  const [compiled, setCompiled] = useState<CompiledSchedule | null>(null);
+  const [compileError, setCompileError] = useState("");
+  const [replaceSchedule, setReplaceSchedule] = useState(true);
   const [parts, setParts] = useState(1),
     [exclusive, setExclusive] = useState(false),
+    [adjustExisting, setAdjustExisting] = useState(false),
     [inventory, setInventory] = useState<Slot[] | null>(null),
     [batch, setBatch] = useState(0),
     [review, setReview] = useState<Readiness | null>(null);
   const [pendingKind, setPendingKind] = useState("");
+  const [bookingConflict, setBookingConflict] = useState<OperationsError | null>(null);
   const [materialLoading, setMaterialLoading] = useState(false);
+  const [schedulePreview, setSchedulePreview] = useState<SchedulePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<unknown>(null);
+  const [showAllDays, setShowAllDays] = useState(false);
+  const [chooseSavedImage, setChooseSavedImage] = useState(false);
+  const [summaryOpen,setSummaryOpen] = useState(() => window.matchMedia("(min-width: 1051px)").matches);
+  useEffect(() => {
+    const media=window.matchMedia("(min-width: 1051px)");
+    const changed=()=>setSummaryOpen(media.matches);
+    media.addEventListener("change",changed);
+    return()=>media.removeEventListener("change",changed);
+  },[]);
+  const [reviewAccepted, setReviewAccepted] = useState(false);
+  const [reviewLoading, setReviewLoading] = useState(false);
   const materialBaseline = useRef("");
+  const savedDates = useRef({ startsAt: sale.starts_at, endsAt: sale.ends_at });
   const pending = useRef<{
       kind: string;
       path: string;
@@ -93,13 +133,9 @@ export function AdSaleWizard({
     setSale((v) => ({ ...v, ...next }));
     setDirty(true);
     setReview(null);
+    setReviewAccepted(false);
   };
-  const changeDates = (next: Partial<Sale>) => {
-    change(next);
-    if (sale.id && (sale.allowed_hours?.length ?? 0) > 0)
-      setReplaceSchedule(true);
-    setDays([0, 1, 2, 3, 4, 5, 6]);
-  };
+  const terminal = !!sale.id && ["CANCELED", "COMPLETED"].includes(sale.status);
   const cloneSale = () => {
     const fresh = newSale();
     setSale({
@@ -114,23 +150,22 @@ export function AdSaleWizard({
       price_minor: sale.price_minor,
     });
     setReplaceSchedule(true);
-    setDays([0, 1, 2, 3, 4, 5, 6]);
-    setWindows([{ start: 0, end: 24 }]);
-    setExceptions("");
+    setScheduleDraft(scheduleDraftFor(fresh));
     setReview(null);
     setInventory(null);
     setError(null);
     setDirty(true);
+    setStep(1);
     setMessage("Preparaste una venta nueva con estos datos. La venta original sigue activa: páusala o cancélala antes de activar la nueva para evitar entregas duplicadas.");
   };
   useEffect(() => {
     if (!request) return;
+    setScheduleDraft(scheduleDraftFor(request.sale));
     setSale(request.sale);
-    setStep(request.sale.id ? 6 : 1);
+    savedDates.current = { startsAt: request.sale.starts_at, endsAt: request.sale.ends_at };
+    setStep(request.sale.id ? 3 : 1);
     setReplaceSchedule(!request.sale.id);
-    setDays([0, 1, 2, 3, 4, 5, 6]);
-    setWindows([{ start: 0, end: 24 }]);
-    setExceptions("");
+
     setError(null);
     setMessage("");
     setReview(null);
@@ -138,10 +173,16 @@ export function AdSaleWizard({
     setPendingKind("");
     setDirty(false);
     setBatch(0);
+    setAdjustExisting(false);
+    setExclusive(false);
+    setParts(1);
+    setShowAllDays(false);
+    setChooseSavedImage(false);
   }, [request]);
   useEffect(() => {
     if (material) {
       change({ campaign_id: material.id });
+      setError(null);
       setStep(2);
     }
   }, [material]);
@@ -232,38 +273,19 @@ export function AdSaleWizard({
       c.abort();
     };
   }, [sale.advertiser, session.token]);
-  const schedule = useMemo(() => {
-    try {
-      return {
-        hours: replaceSchedule
-          ? buildSchedule({
-              from: sale.starts_at,
-              to: sale.ends_at,
-              days,
-              windows,
-              exceptions: exceptions.split(/[\s,]+/).filter(Boolean),
-              maxHours: capabilities.orders.max_schedule_hours,
-              maxDays: capabilities.orders.max_duration_days,
-            })
-          : (sale.allowed_hours ?? []),
-        error: "",
-      };
-    } catch (e) {
-      return {
-        hours: [],
-        error: e instanceof Error ? e.message : "Horario inválido",
-      };
-    }
-  }, [
-    sale.starts_at,
-    sale.ends_at,
-    sale.allowed_hours,
-    replaceSchedule,
-    days,
-    windows,
-    exceptions,
-    capabilities,
-  ]);
+  const draftSignature = JSON.stringify(scheduleDraft);
+  useEffect(() => {
+    if (!active || !replaceSchedule) return;
+    const controller = new AbortController();
+    setCompiled(null); setCompileError(""); setReview(null);
+    const timer = setTimeout(() => {
+      api<CompiledSchedule>("/admin/ads/schedule/compile", session, { method:"POST", body:draftSignature, signal:controller.signal })
+        .then(value => { if (!controller.signal.aborted) { setCompiled(value); setSale(current => ({ ...current, starts_at:value.starts_at, ends_at:value.ends_at, schedule_rule:value.schedule_rule })); } })
+        .catch(cause => { if (!controller.signal.aborted) setCompileError(cause instanceof Error ? cause.message : "No se pudo calcular el horario. Reintenta editando la fecha o la franja."); });
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [active, replaceSchedule, draftSignature, session.token, request?.version]);
+  const schedule = { hours: replaceSchedule ? (compiled?.allowed_hours ?? []) : (sale.allowed_hours ?? []), error: replaceSchedule && !compiled ? (compileError || "Calculando las horas seleccionadas…") : "" };
   const catalogOnly = !!campaign && !campaign.placements.includes("PLAYBACK");
   const saveMaterialSettings = async () => {
     if (!campaign || sale.id) return;
@@ -286,13 +308,51 @@ export function AdSaleWizard({
       method: shared ? "POST" : "PATCH", body: JSON.stringify(payload),
     });
     materialBaseline.current = settings;
-    setCampaign(saved);
+    setCampaign({ ...saved, asset_url: saved.asset_url || campaign.asset_url });
     if (shared) change({ campaign_id: saved.id });
     onSaved();
     setMessage(shared ? "Se guardó una copia de la imagen para esta venta. Las ventas anteriores conservaron su configuración." : "Lugar y destino guardados para esta imagen.");
   };
-  const periodDays = calendarDaysInSale(sale.starts_at, sale.ends_at);
   const hours = schedule.hours;
+  useEffect(() => {
+    if (hours.length > 0) {
+      setError(null);
+      setReview(null);
+    }
+  }, [hours]);
+  const groupedHours = useMemo(() => groupHoursByDay(hours), [hours]);
+  const scheduleChanges = useMemo(() => scheduleDifference(sale.allowed_hours ?? [], hours), [sale.allowed_hours, hours]);
+  const requiresReprogram = !!sale.id && (sale.mode === "SHARE" || replaceSchedule || scheduleChanges.added > 0 || scheduleChanges.removed > 0 || savedDates.current.startsAt !== sale.starts_at || savedDates.current.endsAt !== sale.ends_at);
+  const allocationReview: Sale["schedule_allocation"] = sale.status === "ACTIVE" && requiresReprogram ? (sale.mode === "SHARE" ? {
+    parts: exclusive || !adjustExisting ? 0 : parts, exclusive, preserve: !exclusive && !adjustExisting, auto_transfer: !exclusive && !adjustExisting, new_hour_parts: 0,
+  } : {parts:0,exclusive:false,preserve:false,auto_transfer:false,new_hour_parts:0}) : undefined;
+  const hasExistingReservation = !!schedulePreview && (
+    schedulePreview.hours.some((hour) => hour.owned_parts > 0) ||
+    schedulePreview.hours_released?.some((hour) => hour.release_parts > 0)
+  );
+  const previewBody = JSON.stringify(scheduleChangeBody(
+    salePayload({ ...sale, allowed_hours: hours,
+      schedule_rule: replaceSchedule ? compiled?.schedule_rule : sale.schedule_rule }),
+    parts, exclusive, adjustExisting,
+  ));
+  useEffect(() => {
+    setSchedulePreview(null);
+    setPreviewError(null);
+    if (!active || !sale.id || terminal || sale.mode !== "SHARE" || schedule.error || !hours.length) {
+      setPreviewLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    const timer = setTimeout(() => {
+      api<SchedulePreview>(`/admin/ads/orders/${sale.id}/schedule/preview`, session, {
+        method: "POST", body: previewBody, signal: controller.signal,
+      }).then((value) => { if (!controller.signal.aborted) setSchedulePreview(value); })
+        .catch((cause) => { if (!controller.signal.aborted) setPreviewError(cause); })
+        .finally(() => { if (!controller.signal.aborted) setPreviewLoading(false); });
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [active, sale.id, sale.mode, terminal, schedule.error, previewBody, session.token]);
   const batches = useMemo(() => {
     const result: string[][] = [];
     for (const hour of hours) {
@@ -313,6 +373,21 @@ export function AdSaleWizard({
   const selectedHours =
     batches[Math.min(batch, Math.max(0, batches.length - 1))] ?? [];
   const hourSignature = JSON.stringify(selectedHours);
+  const reviewSignature = JSON.stringify([salePayload({ ...sale, allowed_hours: hours, schedule_allocation:allocationReview }), policy.version, campaign, inventory]);
+  useEffect(() => {
+    setReviewAccepted(false); setReview(null); setReviewLoading(false);
+    if (!active || step !== 4 || catalogOnly || !campaign || schedule.error) return;
+    const controller = new AbortController();
+    setReviewLoading(true);
+    api<Readiness>("/admin/ads/orders/check", session, {
+      method: "POST", signal: controller.signal,
+      body: JSON.stringify(salePayload({ ...sale, status: "ACTIVE", allowed_hours: hours,
+        schedule_rule: replaceSchedule ? compiled?.schedule_rule : sale.schedule_rule, schedule_allocation:allocationReview })),
+    }).then((value) => { if (!controller.signal.aborted) setReview(value); })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause); })
+      .finally(() => { if (!controller.signal.aborted) setReviewLoading(false); });
+    return () => controller.abort();
+  }, [active, step, catalogOnly, reviewSignature, session.token]);
   useEffect(() => {
     setInventory(null);
     if (!active || !selectedHours.length || sale.mode !== "SHARE") return;
@@ -329,7 +404,7 @@ export function AdSaleWizard({
         if (!c.signal.aborted) setError(e);
       });
     return () => c.abort();
-  }, [hourSignature, sale.mode, active, session.token]);
+  }, [hourSignature, sale.id, sale.version, sale.mode, active, session.token]);
   const validation = (at: number) => {
     if (at === 1 && (!sale.name.trim() || !sale.advertiser.trim()))
       return "Completa la empresa y el nombre de esta publicidad.";
@@ -363,8 +438,8 @@ export function AdSaleWizard({
     if (
       at === 5 &&
       !catalogOnly &&
-      (sale.price_minor < 0 ||
-        sale.per_profile_cap < 0 ||
+      (!Number.isSafeInteger(sale.price_minor) || sale.price_minor < 0 ||
+        !Number.isInteger(sale.per_profile_cap) || sale.per_profile_cap < 0 ||
         sale.per_profile_cap >
           capabilities.business_settings.package_per_profile_cap_max)
     )
@@ -375,19 +450,23 @@ export function AdSaleWizard({
     for (let i = 1; i <= 5; i++) {
       const issue = validation(i);
       if (issue) {
-        setStep(i);
+        setStep(i === 3 ? 1 : i >= 4 ? 3 : i);
         throw Error(issue);
       }
     }
   };
   const persist = async (status: string) => {
-    const body = JSON.stringify(
-      salePayload({ ...sale, status, allowed_hours: hours }),
-    );
+    const next = salePayload({ ...sale, status, allowed_hours: hours,
+      schedule_rule: replaceSchedule ? compiled?.schedule_rule : sale.schedule_rule,
+      review_signature: status === "ACTIVE" ? review?.review_signature : undefined,
+      acknowledged_risks: status === "ACTIVE" ? review?.risk_codes : undefined,
+      schedule_allocation: status === "ACTIVE" ? allocationReview : undefined });
+    const reprogram = !!sale.id && (sale.mode === "SHARE" || replaceSchedule || scheduleChanges.added > 0 || scheduleChanges.removed > 0 || savedDates.current.startsAt !== sale.starts_at || savedDates.current.endsAt !== sale.ends_at);
+    const body = JSON.stringify(reprogram ? (sale.mode === "SHARE" ? scheduleChangeBody(next, parts, exclusive, adjustExisting, crypto.randomUUID()) : quotaScheduleBody(next, crypto.randomUUID())) : next);
     const intent = pending.current ?? {
       kind: "save",
-      path: `/admin/ads/orders${sale.id ? `/${sale.id}` : ""}`,
-      method: sale.id ? "PATCH" : "POST",
+      path: reprogram ? `/admin/ads/orders/${sale.id}/schedule` : `/admin/ads/orders${sale.id ? `/${sale.id}` : ""}`,
+      method: reprogram ? "PUT" : sale.id ? "PATCH" : "POST",
       body,
     };
     pending.current = intent;
@@ -400,6 +479,7 @@ export function AdSaleWizard({
       pending.current = null;
       setPendingKind("");
       setSale(saved);
+      savedDates.current = { startsAt: saved.starts_at, endsAt: saved.ends_at };
       setReplaceSchedule(false);
       setDirty(false);
       onSaved();
@@ -428,7 +508,7 @@ export function AdSaleWizard({
     });
     setCampaign(saved);
   };
-  const perform = async (action: "draft" | "activate" | "book" | "retry") => {
+  const perform = async (action: "draft" | "activate" | "book" | "retry" | "review") => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -480,6 +560,15 @@ export function AdSaleWizard({
           } catch (e) {
             throw e;
           }
+        } else if (intent.kind === "reprogram") {
+          const restored = await api<Sale>(intent.path, session, { method: intent.method, body: intent.body });
+          setSale(restored);
+          setReplaceSchedule(false);
+          setDirty(false);
+          pending.current = null;
+          setPendingKind("");
+          onSaved();
+          setMessage("Horario y reservas confirmados por el servidor.");
         } else {
           try {
             await api(intent.path, session, {
@@ -502,6 +591,20 @@ export function AdSaleWizard({
         }
         return;
       }
+      if (materialLoading) {
+        await new Promise<void>((resolve) => {
+          const check = setInterval(() => {
+            if (!materialLoading) {
+              clearInterval(check);
+              resolve();
+            }
+          }, 50);
+          setTimeout(() => {
+            clearInterval(check);
+            resolve();
+          }, 3000);
+        });
+      }
       validateAll();
       if (catalogOnly) {
         if (action === "activate") await publish();
@@ -513,6 +616,21 @@ export function AdSaleWizard({
         );
         return;
       }
+      if (action === "review") {
+        const saved = sale.status === "ACTIVE" ? sale : await persist(sale.status);
+        await publish();
+        const report = await api<Readiness>("/admin/ads/orders/check", session, { method:"POST", body:JSON.stringify(salePayload({ ...saved, status:"ACTIVE", allowed_hours:hours, schedule_rule:replaceSchedule?compiled?.schedule_rule:saved.schedule_rule, schedule_allocation:allocationReview })) });
+        setReview(report); setReviewAccepted(false);
+        setMessage("Revisión preparada. Lee las condiciones y confirma los riesgos antes de activar o guardar cambios.");
+        return;
+      }
+      if (sale.status === "ACTIVE" && action === "book") { setStep(4); setMessage("Revisa y confirma el nuevo horario antes de modificar esta venta activa."); return; }
+      if ((action === "activate" || (sale.status === "ACTIVE" && action === "draft")) && (!review || !reviewAccepted || reviewLoading)) {
+        setStep(4); throw Error("Revisa las condiciones y marca la confirmación de riesgos antes de continuar.");
+      }
+      if (sale.status === "ACTIVE" && (action === "activate" || action === "draft")) {
+        await persist("ACTIVE"); setMessage("Cambios revisados y guardados. Se conservaron los resultados de la venta."); return;
+      }
       if (action === "draft") {
         await persist(sale.status === "DRAFT" ? "DRAFT" : sale.status);
         setMessage(
@@ -523,6 +641,40 @@ export function AdSaleWizard({
       if (action === "book") {
         if (!selectedHours.length)
           throw Error("Selecciona horas para reservar.");
+        if (sale.id && sale.mode === "SHARE") {
+          const next = salePayload({ ...sale, allowed_hours: hours,
+            schedule_rule: replaceSchedule ? compiled?.schedule_rule : sale.schedule_rule });
+          const intent = {
+            kind: "reprogram", path: `/admin/ads/orders/${sale.id}/schedule`, method: "PUT",
+            body: JSON.stringify(scheduleChangeBody(next, parts, exclusive, adjustExisting || !hasExistingReservation, crypto.randomUUID())),
+          };
+          pending.current = intent;
+          setPendingKind(intent.kind);
+          try {
+            const saved = await api<Sale>(intent.path, session, { method: intent.method, body: intent.body });
+            setSale(saved);
+            setReplaceSchedule(false);
+            setDirty(false);
+            pending.current = null;
+            setPendingKind("");
+            setBookingConflict(null);
+            onSaved();
+            await refreshInventory();
+            clearFeedback("request:/admin/ads/bookings");
+            setMessage("Fechas y reservas guardadas. Las reservas propias se conservaron y se añadió solo la capacidad necesaria.");
+          } catch (e) {
+            if (e instanceof OperationsError && e.status === 409 && e.conflicts.length > 0) {
+              setBookingConflict(e);
+              pending.current = null;
+              setPendingKind("");
+            } else if (isDefinitiveBookingFailure(e)) {
+              pending.current = null;
+              setPendingKind("");
+            }
+            throw e;
+          }
+          return;
+        }
         const saved = await persist(sale.status);
         const intent = {
           kind: "booking",
@@ -546,6 +698,13 @@ export function AdSaleWizard({
           pending.current = null;
           setPendingKind("");
         } catch (e) {
+          if (e instanceof OperationsError && e.status === 409 && e.conflicts.length > 0) {
+            setBookingConflict(e);
+            setError(e);
+            pending.current = null;
+            setPendingKind("");
+            return;
+          }
           if (isDefinitiveBookingFailure(e)) {
             pending.current = null;
             setPendingKind("");
@@ -570,11 +729,15 @@ export function AdSaleWizard({
         throw Error(
           `Borrador guardado. Falta resolver: ${report.blockers.join(" ")}`,
         );
+      if (review?.review_signature !== report.review_signature) {
+        setReviewAccepted(false);
+        throw Error("Las condiciones cambiaron. Revisa de nuevo los riesgos y confirma para activar.");
+      }
       const intent = {
         kind: "activation",
         path: `/admin/ads/orders/${saved.id}`,
         method: "PATCH",
-        body: JSON.stringify(salePayload({ ...saved, status: "ACTIVE" })),
+        body: JSON.stringify(salePayload({ ...saved, status: "ACTIVE", review_signature:report.review_signature, acknowledged_risks:report.risk_codes })),
       };
       pending.current = intent;
       setPendingKind("activation");
@@ -620,30 +783,22 @@ export function AdSaleWizard({
       selectedHours.some((h) => Date.parse(h) === Date.parse(s.hour)),
     )
     .forEach((s) => groups.set(s.hour, [...(groups.get(s.hour) ?? []), s]));
-  const stepNames = [
-    "Empresa y nombre",
-    "Imagen, ubicación y contenido",
-    "Qué se vende",
-    "Fechas y horario",
-    "Ritmo, repetición y precio",
-    "Revisión antes de activar",
-  ];
+  const stepNames = ["Empresa y compra", "Anuncio y destino", "Fechas, participaciones y viabilidad", "Revisión y activación"];
   const stepHelp = [
-    "Identifica a la empresa y pon un nombre que reconocerás en la lista de ventas. Todavía no se guarda nada.",
-    "Elige o sube la imagen. Después indica dónde aparecerá, en qué contenido y cuánto tiempo será visible.",
-    "Elige si vendes partes de horas, apariciones repetibles o perfiles distintos. Las vistas reales se cuentan después de la entrega.",
-    "Aquí defines las fechas y horas de esta venta. Reservar capacidad es un paso aparte.",
-    "El precio es el acuerdo comercial. El ritmo y el máximo por perfil limitan la entrega; no prometen una cantidad inmediata de vistas.",
+    "Identifica a la empresa y elige si compra participaciones, apariciones o perfiles alcanzados.",
+    "Elige o sube la imagen. Indica dónde aparecerá, en qué contenido y cuánto tiempo será visible.",
+    "Define fechas, revisa las participaciones disponibles y acuerda el precio total.",
     "Revisa imagen, venta y reservas antes de guardar o activar. Solo una aparición confirmada cuenta como resultado.",
   ];
+  const pageIssue = (page: number) => (page === 1 ? validation(1) || validation(3) : page === 2 ? validation(2) : page === 3 ? validation(4) || validation(5) : "");
   return (
     <section className="ops-page ad-wizard">
       <header>
-        <h2>{sale.id ? "Editar publicidad" : "Crear publicidad"}</h2>
+        <h2>{sale.id ? `Editar publicidad · ${sale.name}` : "Crear publicidad"}</h2>
         <p>
           {sale.id
             ? "Venta guardada en el servidor."
-            : "Borrador en esta pestaña. Antes de tener una imagen guardada no puede guardarse una venta en el servidor."}
+            : "Borrador en esta pestaña. Añade el banner en el paso 2 y guarda la venta para retomarla después."}
         </p>
       </header>
       <ol className="ad-steps" aria-label="Pasos de creación">
@@ -656,7 +811,7 @@ export function AdSaleWizard({
       <div className="ad-wizard-layout">
         <div>
           <h3 ref={heading} tabIndex={-1}>
-            Paso {step} de 6 · {stepNames[step - 1]}
+            Paso {step} de 4 · {stepNames[step - 1]}
           </h3>
           <p className="form-help">{stepHelp[step - 1]}</p>
           <AdError
@@ -701,7 +856,11 @@ export function AdSaleWizard({
               </button>
             </div>
           )}
-          <fieldset disabled={busy || !!pendingKind} className="ad-fields">
+          {terminal && <div className="notice" role="status">
+            <p>Esta publicación está cerrada. Puedes consultar su horario y resultados o crear una nueva con los mismos datos.</p>
+            <button type="button" onClick={cloneSale}>Crear otra publicación con estos datos</button>
+          </div>}
+          <fieldset disabled={busy || !!pendingKind || terminal} className="ad-fields">
             {step === 1 && (
               <div className="ops-form">
                 <label>
@@ -741,32 +900,15 @@ export function AdSaleWizard({
             )}
             {step === 2 && (
               <>
-                <ContentPicker
-                  session={session}
-                  kind="campaigns"
-                  label="Material publicitario"
-                  value={sale.campaign_id}
-                  disabled={!!sale.id}
-                  onChange={(id) => change({ campaign_id: id })}
-                />
                 <div className="ops-actions">
-                  <button type="button" onClick={() => onMaterial("")}>
-                    Subir imagen y recortar
+                  <button type="button" disabled={!!sale.id || busy} onClick={() => onMaterial("", undefined, sale.name)}>
+                    {campaign ? "Reemplazar imagen y recortar" : "Subir imagen y recortar"}
                   </button>
-                  {sale.campaign_id && (
-                    <button
-                      type="button"
-                      onClick={() => onMaterial(sale.campaign_id)}
-                    >
-                      Editar imagen
-                    </button>
-                  )}
+                  {!sale.id && <button type="button" aria-expanded={chooseSavedImage} onClick={() => setChooseSavedImage(v => !v)}>Elegir una imagen guardada</button>}
+                  {sale.campaign_id && <button type="button" onClick={() => onMaterial(sale.campaign_id)}>Editar imagen</button>}
                 </div>
-                <p>
-                  PNG o JPEG. El editor permite recortar, revisar la zona segura
-                  y comprobar el tamaño en una TV simulada. Revisa que el
-                  recorte no elimine texto.
-                </p>
+                <p className="form-help">El banner forma parte de esta publicidad. Puedes subir PNG, JPEG o GIF, o reutilizar una imagen de la biblioteca sin volver a cargar el archivo.</p>
+                {chooseSavedImage && !sale.id && <AdImageGallery embedded session={session} onChoose={id => { change({ campaign_id: id }); setError(null); setChooseSavedImage(false); }} />}
                 {campaign && (
                   <>
                     <CampaignPreview campaign={campaign} />
@@ -777,7 +919,7 @@ export function AdSaleWizard({
                 )}
               </>
             )}
-            {step === 3 &&
+            {step === 1 &&
               (catalogOnly ? (
                 <p>
                   Esta imagen solo aparece en catálogo. Puedes guardarla y
@@ -796,7 +938,7 @@ export function AdSaleWizard({
                           name="sale-mode"
                           aria-label={label}
                           checked={sale.mode === mode}
-                          onChange={() => change({ mode, goal: 0 })}
+                          onChange={() => change(changeSaleMode(sale, mode))}
                         />
                         <strong>{label}</strong>
                         <span>
@@ -849,8 +991,7 @@ export function AdSaleWizard({
                               mode: p.mode,
                               goal: p.goal,
                               price_minor: p.price_minor,
-                              pace: p.pace,
-                              per_profile_cap: p.per_profile_cap,
+                              ...effectiveCommercialFields(p.mode, p.pace, p.per_profile_cap),
                             });
                         }}
                       >
@@ -867,239 +1008,75 @@ export function AdSaleWizard({
                   )}
                 </>
               ))}
-            {step === 4 && catalogOnly && <p>Esta publicidad de catálogo queda disponible mientras esté publicada. Las fechas de venta solo se aplican a anuncios en reproducción.</p>}
-            {step === 4 && !catalogOnly && (
+            {step === 3 && catalogOnly && <p>Esta publicidad de catálogo queda disponible mientras esté publicada. Las fechas de venta solo se aplican a anuncios en reproducción.</p>}
+            {step === 3 && !catalogOnly && (
               <>
                 {sale.id && campaign && hasMaterialScheduleLimits({ starts_at: typeof campaign.starts_at === "string" ? campaign.starts_at : undefined, ends_at: typeof campaign.ends_at === "string" ? campaign.ends_at : undefined, active_days: Array.isArray(campaign.active_days) ? campaign.active_days as number[] : [], daily_start_minute: Number(campaign.daily_start_minute ?? 0), daily_end_minute: Number(campaign.daily_end_minute ?? 1440) }) && <AdMaterialSchedule campaign={campaign}/>}
-                <h4>Horario de esta venta</h4>
-                <div className="ops-form">
-                  <label>
-                    Inicio · Perú
-                    <input
-                      type="datetime-local"
-                      value={limaDateTimeValue(sale.starts_at)}
-                      onChange={(e) =>
-                        changeDates(moveSaleStart(
-                          sale.starts_at,
-                          sale.ends_at,
-                          toLimaISOString(e.target.value) ?? "",
-                        ))
-                      }
-                    />
-                  </label>
-                  <label>
-                    Fecha límite · Perú
-                    <input
-                      type="datetime-local"
-                      value={limaDateTimeValue(sale.ends_at)}
-                      onChange={(e) =>
-                        changeDates({
-                          ends_at: toLimaISOString(e.target.value) ?? "",
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                {sale.id && (
-                  <p className="form-help">
-                    Las reservas anteriores no cambian solas al modificar las
-                    fechas. Si quedan fuera del nuevo periodo, libera sus partes
-                    en el calendario y reserva las nuevas horas antes de activar.
-                    {sale.mode === "SHARE" && (
-                      <> Pausa la venta activa antes de cambiar sus reservas.</>
-                    )}
-                    <br />
-                    <button type="button" onClick={() => onInventory(sale.id!)}>
-                      Ver o liberar reservas en el calendario
-                    </button>
-                  </p>
-                )}
-                {!replaceSchedule ? (
-                  <>
-                    <p>
-                      Horario guardado:{" "}
-                      {hours.length
-                        ? `${hours.length} horas exactas.`
-                        : "Sin restricción adicional de horas dentro del periodo."}{" "}
-                      Las plantillas actuales no modifican este contrato.
-                    </p>
-                    <button
-                      onClick={() => {
-                        setReplaceSchedule(true);
-                        setDirty(true);
-                      }}
-                    >
-                      Reemplazar horario guardado
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {sale.id && (
-                      <p role="status" className="notice">
-                        Cambiaste las fechas: selecciona otra vez los días y
-                        franjas del horario de la venta. Las reservas anteriores
-                        siguen registradas hasta que las liberes.
-                      </p>
-                    )}
-                    <p>
-                      Inicio y fecha límite definen el periodo real. Los días y
-                      franjas de abajo solo filtran las horas que caben dentro
-                      de ese periodo. Una franja 20–21 termina a las 21:00.
-                    </p>
-                    {periodDays.length === 1 ? (
-                      <p role="status">
-                        Solo este día tiene horas completas: {[
-                          "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado",
-                        ][periodDays[0]]}. Ya está incluido; no necesitas marcar
-                        los otros días de la semana.
-                      </p>
-                    ) : periodDays.length > 1 ? (
-                    <div className="ops-actions" role="group" aria-label="Días dentro del periodo">
-                      {[
-                        "Domingo",
-                        "Lunes",
-                        "Martes",
-                        "Miércoles",
-                        "Jueves",
-                        "Viernes",
-                        "Sábado",
-                      ].map((day, i) => periodDays.includes(i) && (
-                        <button
-                          key={day}
-                          aria-pressed={days.includes(i)}
-                          onClick={() => {
-                            setDays((v) =>
-                              v.includes(i)
-                                ? v.filter((d) => d !== i)
-                                : [...v, i],
-                            );
-                            setDirty(true);
-                          }}
-                        >
-                          {day}
-                        </button>
-                      ))}
-                    </div>
-                    ) : null}
-                    <div className="ops-actions">
-                      {business.dayparts.map((d) => (
-                        <button
-                          key={d.id}
-                          onClick={() => {
-                            setWindows([
-                              { start: d.start_hour, end: d.end_hour },
-                            ]);
-                            setDirty(true);
-                          }}
-                        >
-                          {d.name} · {d.start_hour}:00–{d.end_hour}:00
-                        </button>
-                      ))}
-                    </div>
-                    {windows.map((w, i) => (
-                      <div className="ad-template-row" key={i}>
-                        <label>
-                          Inicio de franja {i + 1}
-                          <input
-                            type="number"
-                            min={0}
-                            max={23}
-                            value={w.start}
-                            onChange={(e) => {
-                              setWindows((v) =>
-                                v.map((x, j) =>
-                                  i === j
-                                    ? { ...x, start: Number(e.target.value) }
-                                    : x,
-                                ),
-                              );
-                              setDirty(true);
-                            }}
-                          />
-                        </label>
-                        <label>
-                          Fin de franja {i + 1}
-                          <input
-                            type="number"
-                            min={1}
-                            max={24}
-                            value={w.end}
-                            onChange={(e) => {
-                              setWindows((v) =>
-                                v.map((x, j) =>
-                                  i === j
-                                    ? { ...x, end: Number(e.target.value) }
-                                    : x,
-                                ),
-                              );
-                              setDirty(true);
-                            }}
-                          />
-                        </label>
-                        <button
-                          disabled={windows.length === 1}
-                          onClick={() => {
-                            setWindows((v) => v.filter((_, j) => j !== i));
-                            setDirty(true);
-                          }}
-                        >
-                          Quitar franja {i + 1}
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      onClick={() =>
-                        setWindows((v) => [...v, { start: 20, end: 21 }])
-                      }
-                    >
-                      Agregar franja
-                    </button>
-                    <label>
-                      Fechas excluidas · una por línea o separadas por coma
-                      <textarea
-                        placeholder="2026-12-25"
-                        value={exceptions}
-                        onChange={(e) => {
-                          setExceptions(e.target.value);
-                          setDirty(true);
-                        }}
-                      />
-                    </label>
-                    <p>
-                      La franja 0–24 incluye todas las horas completas del
-                      periodo indicado arriba. Si su fin es menor que el
-                      inicio, continúa al día siguiente. Las excepciones
-                      excluyen la fecha peruana indicada.
-                    </p>
-                  </>
-                )}
+                {!replaceSchedule ? <div className="notice">
+                  <h4>Horario exacto guardado</h4>
+                  <p>Horario guardado: {hours.length ? `${hours.length} horas exactas.` : "Sin restricción adicional dentro del periodo."} Abrir esta venta conserva sus horas y reservas.</p>
+                  <p>{limaTime(sale.starts_at)} — {limaTime(sale.ends_at)}</p>
+                  <button type="button" onClick={() => { setScheduleDraft(scheduleDraftFor(sale)); setReplaceSchedule(true); setDirty(true); }}>Reemplazar horario guardado</button>
+                </div> : <AdSaleScheduleFields value={scheduleDraft} onChange={next => { setScheduleDraft(next); setCompiled(null); setReview(null); setDirty(true); }} />}
+                {sale.id && <button type="button" onClick={() => onInventory(sale.id!)}>Ver o liberar reservas en el calendario</button>}
                 {schedule.error ? (
                   <p className="error" role="alert">
                     {schedule.error}
                   </p>
                 ) : (
-                  <details>
-                    <summary>
-                      Previsualizar {hours.length} horas seleccionadas
-                    </summary>
-                    <ul className="ad-hours">
-                      {hours.map((h) => (
-                        <li key={h}>{limaTime(h)}</li>
-                      ))}
-                    </ul>
-                  </details>
+                  <div className="ad-schedule-preview">
+                    <h4>Horario por día ({groupedHours.length} {groupedHours.length === 1 ? "día" : "días"}, {hours.length} {hours.length === 1 ? "hora seleccionada" : "horas seleccionadas"})</h4>
+                    {sale.id && <p role="status">{scheduleChanges.kept} horas conservadas · {scheduleChanges.added} nuevas · {scheduleChanges.removed} retiradas. Las reservas propias de horas conservadas cuentan como disponibles para esta publicación.</p>}
+                    {sale.id && !sale.schedule_rule && replaceSchedule && <p className="notice">Este anuncio tiene horas antiguas sin una regla semanal guardada. Revisa cada día y franja: al ampliar fechas se aplicarán los días seleccionados arriba.</p>}
+                    {groupedHours.slice(0, showAllDays ? undefined : 14).map(({ dayLabel, hours: dayHours }) => (
+                      <div key={dayLabel} className="ad-day-group">
+                        <span className="ad-day-label">{dayLabel}</span>
+                        <span className="ad-day-hours">
+                          {dayHours.map((h) => (
+                            <span key={h} className="ad-hour-badge">{hourRangeLabel(h)}</span>
+                          ))}
+                        </span>
+                      </div>
+                    ))}
+                    {groupedHours.length > 14 && <button type="button" onClick={() => setShowAllDays((value) => !value)}>
+                      {showAllDays ? "Mostrar menos días" : `Ver los ${groupedHours.length} días`}
+                    </button>}
+                    {sale.id && sale.mode === "SHARE" && (
+                      <div className="notice" aria-live="polite">
+                        {previewLoading && <p>Comprobando tus reservas y la capacidad de las horas nuevas…</p>}
+                        {!!previewError && <p className="error" role="alert">No se pudo preparar el traslado automático. Si la publicidad tenía cantidades distintas entre horas, activa «Cambiar también las participaciones» y elige el total para cada hora. {previewError instanceof Error ? previewError.message : "Reintenta antes de guardar."}</p>}
+                        {schedulePreview && <>
+                          <p>Antes: {schedulePreview.hours_released?.length ?? 0} horas salen del horario. Ahora: {schedulePreview.hours.length} horas seleccionadas. Se liberan {schedulePreview.released_parts} partes hora y se asignan {schedulePreview.added_parts} partes hora.</p>
+                          {schedulePreview.partial_current_hour && <p>La hora actual tendrá cobertura parcial desde {limaTime(schedulePreview.effective_at)}. El tiempo anterior no se recupera.</p>}
+                          {schedulePreview.hours_released?.length > 0 && <details><summary>Ver horas y partes que se liberan</summary><ul>{schedulePreview.hours_released.map((h) => <li key={h.hour}>{hourRangeLabel(h.hour)}: {h.release_parts} partes</li>)}</ul></details>}
+                          <details><summary>Ver cobertura nueva hora por hora</summary><ul>{schedulePreview.hours.map((h) => <li key={h.hour}>{hourRangeLabel(h.hour)}: {h.desired_parts}/{h.capacity_parts} partes propias previstas</li>)}</ul></details>
+                          {schedulePreview.conflicts.length ? <div role="alert">
+                            <p>{schedulePreview.conflicts.length} horas sin capacidad suficiente. Tus reservas actuales siguen intactas.</p>
+                            <ul>{schedulePreview.conflicts.slice(0, 20).map((conflict) => <li key={conflict.hour}>
+                              {limaTime(conflict.hour)}: tuyas {conflict.owned_parts}, libres {conflict.free_parts}, total solicitado {conflict.requested_parts}.
+                            </li>)}</ul>
+                            {schedulePreview.conflicts.length > 20 && <p>Consulta el resto de horas al ajustar el horario.</p>}
+                          </div> : <p>Capacidad suficiente al momento de esta consulta.</p>}
+                        </>}
+                      </div>
+                    )}
+                  </div>
                 )}
                 <p>El contenido se eligió junto a la imagen en el paso 2.</p>
+                {sale.mode === "SHARE" && sale.id && hours.length > 0 && (
+                  <div className="notice">
+                    <p>Guardar mueve automáticamente la cantidad contratada a las horas nuevas y libera las anteriores. Si las horas tenían cantidades distintas, elige una cantidad final para todas antes de guardar.</p>
+                  </div>
+                )}
                 {sale.mode === "SHARE" && (
                   <>
-                    <h4>3. Capacidad que se reserva</h4>
+                    <h4>Participación en el reparto</h4>
                     <p>
-                      Cada lote se reserva de forma atómica. Los lotes son
-                      independientes; revisa y confirma cada uno. Máximo{" "}
+                      {sale.id ? "Al editar se aplicará el horario completo en una sola operación. Elige el total final de partes por hora." : "Cada lote se reserva de forma atómica. Los lotes son independientes; revisa y confirma cada uno."} Máximo{" "}
                       {capabilities.inventory.max_booking_days} días y{" "}
                       {capabilities.inventory.max_booking_hours} horas por lote.
                     </p>
-                    <label>
+                    {batches.length > 1 && <label>
                       Lote de horas
                       <select
                         value={Math.min(batch, Math.max(0, batches.length - 1))}
@@ -1111,9 +1088,9 @@ export function AdSaleWizard({
                           </option>
                         ))}
                       </select>
-                    </label>
-                    <label>
-                      Partes por hora
+                    </label>}
+                    {(!sale.id || adjustExisting || !hasExistingReservation) && <label>
+                      Total final de partes por hora
                       <input
                         type="number"
                         min={1}
@@ -1121,15 +1098,23 @@ export function AdSaleWizard({
                         value={parts}
                         onChange={(e) => setParts(Number(e.target.value))}
                       />
-                    </label>
-                    <label className="ad-check">
-                      <input
-                        type="checkbox"
-                        checked={exclusive}
-                        onChange={(e) => setExclusive(e.target.checked)}
-                      />
-                      Reservar todas las partes disponibles
-                    </label>
+                    </label>}
+                    {sale.id && <label className="ad-check">
+                      <input type="checkbox" checked={adjustExisting}
+                        onChange={(e) => { setAdjustExisting(e.target.checked); setExclusive(false); }} />
+                      Cambiar también las participaciones de las horas ya reservadas
+                    </label>}
+                    {sale.id && !adjustExisting && <p className="form-help">{hasExistingReservation ? "Se traslada automáticamente la cantidad que ya tenía cada hora. Si todas tenían 4/4, las nuevas tendrán 4/4. Para cantidades mixtas, elige una cantidad final visible." : "Este borrador aún no tiene reservas. Guardar horario mantiene cero partes; usa Reservar con la cantidad elegida cuando quieras contratar horas."}</p>}
+                    {inventory && parts < inventory[0].capacity_parts && (
+                      <label className="ad-check">
+                        <input
+                          type="checkbox"
+                          checked={exclusive}
+                          onChange={(e) => setExclusive(e.target.checked)}
+                        />
+                        Reservar todas las partes disponibles
+                      </label>
+                    )}
                     <p>
                       Exclusividad reserva toda la capacidad de cada hora; no
                       admite competidores ni elimina la espera por perfil.
@@ -1139,108 +1124,32 @@ export function AdSaleWizard({
                       id={sale.id}
                       parts={parts}
                       exclusive={exclusive}
+                      preserveExisting={!!sale.id && !adjustExisting && !exclusive}
                     />
+                    <AdSaleCommercialOptions sale={{...sale, allowed_hours: hours}} policy={policy} maxCap={capabilities.business_settings.package_per_profile_cap_max} disabled={busy || terminal || !!pendingKind} onChange={change} />
                     <button
                       disabled={
                         !inventory || !!schedule.error || !selectedHours.length
                       }
                       onClick={() => void perform("book")}
                     >
-                      Guardar borrador y reservar
+                      {sale.id ? "Guardar horario y reservas" : "Guardar borrador y reservar"}
                     </button>
+                    {bookingConflict && (
+                      <div className="notice" role="alert">
+                        <p>Estas horas necesitan más capacidad de la disponible. Tus reservas anteriores siguen intactas.</p>
+                        <ul>{bookingConflict.conflicts.map((conflict) => (
+                          <li key={conflict.hour}>{limaTime(conflict.hour)}: tienes {conflict.owned_parts}, hay {conflict.free_parts} libres y solicitas {conflict.requested_parts} en total.</li>
+                        ))}</ul>
+                      </div>
+                    )}
                   </>
                 )}
               </>
             )}
-            {step === 5 &&
-              (catalogOnly ? (
-                <p>
-                  La repetición del catálogo se configura en el material y no
-                  modifica la frecuencia de reproducción.
-                </p>
-              ) : (
-                <div className="ops-form">
-                  <label>
-                    Ritmo
-                    <select
-                      value={sale.pace}
-                      onChange={(e) => change({ pace: e.target.value })}
-                    >
-                      <option value="ASAP">Entregar lo antes posible</option>
-                      <option value="EVEN">
-                        Repartir hasta la fecha de finalización
-                      </option>
-                    </select>
-                    <small>
-                      Distribuir no garantiza alcanzar la meta. Al vencer, la
-                      entrega parcial no se amplía automáticamente.
-                    </small>
-                  </label>
-                  <label>
-                    Máximo por perfil
-                    <select
-                      value={
-                        sale.per_profile_cap === 0
-                          ? "none"
-                          : sale.per_profile_cap === 1
-                            ? "once"
-                            : "n"
-                      }
-                      onChange={(e) =>
-                        change({
-                          per_profile_cap:
-                            e.target.value === "none"
-                              ? 0
-                              : e.target.value === "once"
-                                ? 1
-                                : 2,
-                        })
-                      }
-                    >
-                      <option value="once">Una vez</option>
-                      <option value="n">Hasta N veces</option>
-                      <option value="none">Sin límite adicional</option>
-                    </select>
-                  </label>
-                  {sale.per_profile_cap > 1 && (
-                    <label>
-                      Veces por perfil
-                      <input
-                        type="number"
-                        min={2}
-                        max={
-                          capabilities.business_settings
-                            .package_per_profile_cap_max
-                        }
-                        value={sale.per_profile_cap}
-                        onChange={(e) =>
-                          change({ per_profile_cap: Number(e.target.value) })
-                        }
-                      />
-                    </label>
-                  )}
-                  <label>
-                    Precio acordado · S/
-                    <input
-                      type="number"
-                      min={0}
-                      step=".01"
-                      value={sale.price_minor / 100}
-                      onChange={(e) =>
-                        change({
-                          price_minor: Math.round(Number(e.target.value) * 100),
-                        })
-                      }
-                    />
-                  </label>
-                  <p>
-                    {rateSummary(sale)}. En perfiles diferentes, repetir no suma
-                    otro perfil a la meta. Siempre se respeta el intervalo
-                    mínimo.
-                  </p>
-                </div>
-              ))}
-            {step === 6 && (
+            {step === 3 && catalogOnly && <p>La repetición del catálogo se configura junto a la imagen.</p>}
+            {step === 3 && !catalogOnly && sale.mode !== "SHARE" && <AdSaleCommercialOptions sale={{...sale, allowed_hours: hours}} policy={policy} maxCap={capabilities.business_settings.package_per_profile_cap_max} disabled={busy || terminal || !!pendingKind} onChange={change} />}
+            {step === 4 && (
               <>
                 <h4>Acuerdo para revisar</h4>
                 {campaign && <CampaignPreview campaign={campaign} />}
@@ -1262,10 +1171,10 @@ export function AdSaleWizard({
                   <p>
                     Horario:{" "}
                     {hours.length
-                      ? `${hours.length} horas seleccionadas`
+                      ? `${hours.length} ${hours.length === 1 ? "hora seleccionada" : "horas seleccionadas"}`
                       : "Sin restricción adicional"}{" "}
                     · America/Lima. Espera al iniciar cada video:{" "}
-                    {policy.entry_grace_seconds / 60} minutos.{" "}
+                    {policy.entry_grace_seconds} segundos.{" "}
                     {campaign?.placements.includes("CATALOG") &&
                       "Catálogo: repetición independiente; no suma al contrato del reproductor."}
                   </p>
@@ -1275,19 +1184,23 @@ export function AdSaleWizard({
                     <p>
                       Reservas guardadas del lote seleccionado; los porcentajes
                       se calculan con la capacidad de cada hora. Para otros
-                      lotes vuelve al paso 4.
+                      lotes vuelve al paso 3.
                     </p>
                     <InventoryPreview
                       groups={groups}
                       id={sale.id}
                       parts={parts}
                       exclusive={exclusive}
+                      preserveExisting={!!sale.id && !adjustExisting && !exclusive}
                     />
                   </>
                 )}
+                {reviewLoading && <p role="status">Comprobando condiciones, política y reservas…</p>}
                 {review && (
                   <>
                     <p>Comprobación: {limaTime(review.as_of)}</p>
+                    {review.promise && <p>Regla verificada por el servidor: {review.promise.interval_seconds / 60} min de reproducción acreditada por perfil y {review.promise.entry_grace_seconds} s de espera al entrar. Versión de política: {review.promise.policy_version}. La oportunidad no garantiza una aparición a cada perfil.</p>}
+                    {!!review.risk_codes?.length && <ul aria-label="Riesgos de entrega">{review.risk_codes.map((code) => <li key={code}>{{ NARROW_WINDOW: "La franja es corta: algunos perfiles completarán su intervalo después de que termine.", NO_IMPRESSION_GUARANTEE: "La participación reparte oportunidades aptas; puede haber cero apariciones confirmadas.", UNRESERVED_VOLUME: "Esta meta depende de capacidad libre porque no tiene participaciones reservadas." }[code] ?? code}</li>)}</ul>}
                     <ul>
                       {[...review.blockers, ...review.warnings].map((text) => (
                         <li key={text}>{text}</li>
@@ -1297,22 +1210,29 @@ export function AdSaleWizard({
                 )}
                 <div className="ops-actions">
                   <button onClick={() => setStep(2)}>Corregir imagen</button>
-                  <button onClick={() => setStep(4)}>Corregir horario</button>
-                  <button onClick={() => setStep(3)}>Cambiar meta</button>
+                  <button onClick={() => setStep(3)}>Corregir horario</button>
+                  <button onClick={() => setStep(1)}>Cambiar meta</button>
                 </div>
                 <p>
                   Una aparición exige dos segundos continuos con al menos la
                   mitad visible mientras reproduce. Descargar o reservar no
                   cuenta. El importe es el acuerdo comercial.
                 </p>
+                {sale.mode === "SHARE" && <p className="notice">Cuatro empresas con una parte cada una comparten las oportunidades. Una oportunidad muestra un anuncio; cuatro oportunidades homogéneas pueden repartirse entre las cuatro empresas. La frecuencia actual es de {policy.interval_seconds / 60} min por perfil. Puede haber cero apariciones si no hay reproducción apta durante la franja.</p>}
+                {sale.mode !== "SHARE" && <p className="notice">La meta cuenta {sale.mode === "REACH" ? "perfiles distintos confirmados" : "apariciones confirmadas"} hasta el vencimiento. Si queda saldo, revisa los resultados y acuerda una reprogramación del mismo pedido. El horario y la reproducción real determinan cuándo puede aparecer.</p>}
                 <div className="ops-actions">
-                  <button onClick={() => void perform("draft")}>
+                  <button disabled={busy || materialLoading} onClick={() => void perform("draft")}>
                     Guardar borrador
                   </button>
-                  <button onClick={() => void perform("activate")}>
+                  {!catalogOnly && <button disabled={busy || materialLoading || reviewLoading} onClick={() => void perform("review")}>Preparar revisión</button>}
+                </div>
+                {!catalogOnly && !campaign?.published && <p>Preparar la revisión guarda este borrador y publica la imagen. Si la imagen se comparte con otras ventas, se pedirá confirmar su publicación.</p>}
+                {!catalogOnly && review && <label className="ad-check ad-review-acceptance"><input type="checkbox" disabled={busy || reviewLoading} checked={reviewAccepted} onChange={e => setReviewAccepted(e.target.checked)} />Revisé la frecuencia, el horario y los riesgos de entrega. {sale.mode==="SHARE" ? "Entiendo que una participación puede terminar sin apariciones." : "Entiendo que el plazo puede vencer con una meta pendiente y requerir reprogramación."}</label>}
+                <div className="ops-actions">
+                  <button disabled={busy || materialLoading || (!catalogOnly && (!reviewAccepted || !review?.can_activate || reviewLoading))} onClick={() => void perform("activate")}>
                     {catalogOnly
                       ? "Publicar material de catálogo"
-                      : "Activar publicidad"}
+                      : sale.status === "ACTIVE" ? "Guardar cambios revisados" : "Activar publicidad"}
                   </button>
                 </div>
               </>
@@ -1328,11 +1248,11 @@ export function AdSaleWizard({
                   Anterior
                 </button>
               )}
-              {step < 6 && (
+              {step < 4 && (
                 <button
                   disabled={step === 2 && materialLoading}
                   onClick={async () => {
-                    const issue = validation(step);
+                    const issue = pageIssue(step);
                     if (issue) setError(Error(issue));
                     else {
                       setError(null);
@@ -1352,11 +1272,11 @@ export function AdSaleWizard({
             </div>
           </fieldset>
         </div>
-        <aside
+        <details open={summaryOpen} onToggle={e=>setSummaryOpen(e.currentTarget.open)}
           className="ad-sale-summary"
           aria-label="Resumen de esta publicidad"
         >
-          <h3>Tu publicidad</h3>
+          <summary>Resumen de esta venta</summary>
           <p>
             <b>{sale.name || "Nombre pendiente"}</b>
             <br />
@@ -1375,10 +1295,10 @@ export function AdSaleWizard({
             <br />
             {catalogOnly
               ? "Horario guardado en el material"
-              : `${hours.length} horas seleccionadas · Perú`}
+              : scheduleCaption({ allowed_hours: hours, schedule_rule: replaceSchedule ? compiled?.schedule_rule : sale.schedule_rule })}
           </p>
           {!catalogOnly && (
-            <p>S/ {(sale.price_minor / 100).toFixed(2)} acordados</p>
+            <><p>Importe total: S/ {(sale.price_minor / 100).toFixed(2)}</p><p>{profileCapSummary(sale.mode, sale.per_profile_cap)}</p></>
           )}
           <small>
             {dirty
@@ -1387,7 +1307,7 @@ export function AdSaleWizard({
                 ? "Guardado en servidor."
                 : "Aún no guardado en servidor."}
           </small>
-        </aside>
+        </details>
       </div>
     </section>
   );
@@ -1415,11 +1335,13 @@ function InventoryPreview({
   id,
   parts,
   exclusive,
+  preserveExisting,
 }: {
   groups: Map<string, Slot[]>;
   id?: string;
   parts: number;
   exclusive: boolean;
+  preserveExisting?: boolean;
 }) {
   return (
     <div className="ops-table ad-reservation-preview">
@@ -1450,7 +1372,9 @@ function InventoryPreview({
                 <td>
                   {exclusive
                     ? "100 % exclusivo"
-                    : `${((parts / capacity) * 100).toFixed(1)} % aproximado`}
+                    : preserveExisting && owned > 0
+                    ? owned === 1 ? "Se conserva 1 parte" : `Se conservan ${owned} partes`
+                    : `${((parts / capacity) * 100).toFixed(1)} % del reparto`}
                 </td>
               </tr>
             );

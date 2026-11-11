@@ -56,6 +56,63 @@ func TestListChannelsReturnsMetadataWithoutPlaybackSource(t *testing.T) {
 	}
 }
 
+func TestAdultChannelIsNeutralUntilGrantIsValidated(t *testing.T) {
+	access := queryResolverStub{query: application.Query{AdultVisible: true}}
+	handler := NewHandler(channelUseCaseStub{channels: []domain.Channel{{ID: "adult-1", Name: "Canal privado", Adult: true, LogoURL: ptr("/assets/sexual.jpg"), ArtworkURL: ptr("/assets/sexual-art.jpg"), AgeRating: "18+"}}}, access)
+	request := httptest.NewRequest(http.MethodGet, "/v1/channels", nil)
+	request.Header.Set("X-Profile-ID", "00000000-0000-0000-0000-000000000001")
+	response := httptest.NewRecorder()
+	handler.List(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `"is_locked":true`) || !strings.Contains(body, "Contenido protegido 18+") {
+		t.Fatalf("status=%d body=%s", response.Code, body)
+	}
+	if strings.Contains(body, "sexual") || strings.Contains(body, "Canal privado") {
+		t.Fatalf("adult metadata leaked: %s", body)
+	}
+}
+
+func TestLockedAdultChannelReturnsOnlyPreblurredArtwork(t *testing.T) {
+	access := queryResolverStub{query: application.Query{AdultVisible: true}}
+	handler := NewHandler(channelUseCaseStub{channels: []domain.Channel{{
+		ID: "adult-1", Name: "Canal privado", Adult: true,
+		LogoURL: ptr("/assets/private-logo.jpg"), ArtworkURL: ptr("/assets/private-original.jpg"),
+		LockedArtworkURL: ptr("/assets/thumbnails/channels/locked/adult-1.jpg"), AgeRating: "18+",
+	}}}, access)
+	request := httptest.NewRequest(http.MethodGet, "/v1/channels", nil)
+	request.Header.Set("X-Profile-ID", "00000000-0000-0000-0000-000000000001")
+	response := httptest.NewRecorder()
+	handler.List(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "locked/adult-1.jpg") || !strings.Contains(body, `"is_locked":true`) {
+		t.Fatalf("locked response = %d %s", response.Code, body)
+	}
+	if strings.Contains(body, "private-original") || strings.Contains(body, "private-logo") || strings.Contains(body, "Canal privado") {
+		t.Fatalf("original adult metadata leaked: %s", body)
+	}
+}
+
+func TestUnlockedAdultChannelKeepsPublicArtworkSafe(t *testing.T) {
+	channel := domain.Channel{ID: "adult-1", Name: "Canal privado", Adult: true,
+		LogoURL: ptr("/assets/private-logo.jpg"), ArtworkURL: ptr("/assets/private-original.jpg"),
+		LockedArtworkURL: ptr("/assets/thumbnails/channels/locked/adult-1.jpg"), AgeRating: "18+"}
+	result := channelJSON(httptest.NewRequest(http.MethodGet, "/v1/channels", nil), channel,
+		application.Query{AdultAccess: application.AdultAccess{Allowed: true}})
+	if result["artwork_url"].(*string) == nil || result["logo_url"].(*string) != nil {
+		t.Fatalf("adult public artwork response is unsafe: %+v", result)
+	}
+	if strings.Contains(*result["artwork_url"].(*string), "private-original") {
+		t.Fatalf("adult original asset cannot render through public /assets: %+v", result)
+	}
+}
+
+type queryResolverStub struct{ query application.Query }
+
+func (stub queryResolverStub) Query(context.Context, string, string, string) (application.Query, error) {
+	return stub.query, nil
+}
+func ptr(value string) *string { return &value }
+
 type accessVerifierStub struct{ customerRef string }
 
 func (stub accessVerifierStub) Verify(string) (string, error) { return stub.customerRef, nil }

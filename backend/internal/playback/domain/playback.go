@@ -62,9 +62,10 @@ type SubtitleTrack struct {
 }
 
 type ResolvedURL struct {
-	URL       string
-	Protocol  string
-	ExpiresAt time.Time
+	PreparedKey string
+	URL         string
+	Protocol    string
+	ExpiresAt   time.Time
 }
 
 type Info struct {

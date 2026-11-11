@@ -13,9 +13,9 @@ class MockFavoritesRepository @Inject constructor(
 ) : FavoritesRepository {
     override fun observeFavoriteIds(profileId: String): Flow<Set<String>> = favoritesStore.observeFavoriteIds(profileId)
 
-    override suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean): AppResult<Unit> {
+    override suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean): AppResult<Unit> {
         return try {
-            favoritesStore.setFavorite(profileId, channelId, favorite)
+            favoritesStore.setFavorite(profileId, contentId, favorite)
             AppResult.Success(Unit)
         } catch (error: IOException) {
             AppResult.Failure(AppError.Unknown(error))

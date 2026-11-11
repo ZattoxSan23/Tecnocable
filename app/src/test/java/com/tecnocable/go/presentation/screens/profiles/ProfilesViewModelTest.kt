@@ -24,6 +24,12 @@ import org.junit.Test
 class ProfilesViewModelTest {
     @get:Rule val mainDispatcherRule = MainDispatcherRule()
 
+    @Test fun accountWithoutProfilesCanEnterTvSetupInsteadOfError() = runTest {
+        val viewModel = ProfilesViewModel(FakeAuthRepository(), FakeProfileRepository(emptyList()))
+        advanceUntilIdle()
+        assertTrue((viewModel.uiState.value as ProfilesUiState.Success).profiles.isEmpty())
+    }
+
     @Test
     fun loadsOnlyRepositoryProfilesAndMarksCurrentSelection() = runTest {
         val profiles = listOf(profile("adult", "Principal", ProfileType.ADULT), profile("kids", "Peques", ProfileType.KIDS))
@@ -53,14 +59,36 @@ class ProfilesViewModelTest {
         assertFalse(viewModel.pendingHome.value)
     }
 
+    @Test
+    fun lockedProfilePromptsForItsOwnPinBeforeEntering() = runTest {
+        val repository = FakeProfileRepository(listOf(profile("adult", "Principal", ProfileType.ADULT).copy(hasProfilePin = true)))
+        val viewModel = ProfilesViewModel(FakeAuthRepository(), repository)
+        advanceUntilIdle()
+
+        viewModel.selectProfile("adult")
+        advanceUntilIdle()
+        assertEquals("adult", (viewModel.uiState.value as ProfilesUiState.Success).pendingPinProfileId)
+        assertFalse(viewModel.pendingHome.value)
+
+        viewModel.submitProfilePin("1234")
+        advanceUntilIdle()
+        assertEquals("1234", repository.lastUnlockedPin)
+        assertTrue(viewModel.pendingHome.value)
+    }
+
     private fun profile(id: String, name: String, type: ProfileType) = Profile(id, "user", name, type, "avatar_$id")
 
     private class FakeProfileRepository(private val profiles: List<Profile>) : ProfileRepository {
         var activeProfileId = "adult"
+        var lastUnlockedPin: String? = null
         override suspend fun getProfiles() = AppResult.Success(profiles)
         override suspend fun getActiveProfile() = AppResult.Success(profiles.first { it.id == activeProfileId })
         override suspend fun setActiveProfile(profileId: String): AppResult<Unit> {
             activeProfileId = profileId
+            return AppResult.Success(Unit)
+        }
+        override suspend fun unlockProfile(profileId: String, pin: String): AppResult<Unit> {
+            lastUnlockedPin = pin
             return AppResult.Success(Unit)
         }
     }

@@ -1,0 +1,4 @@
+.tizen-preview { background: transparent; }
+.tizen-preview .avplay-surface { position: absolute; inset: 0; width: 100%; height: 100%; background: transparent; }
+.tizen-preview:not(.ready) .avplay-surface { visibility: hidden; }
+.tizen-preview.card-preview { overflow: hidden; }

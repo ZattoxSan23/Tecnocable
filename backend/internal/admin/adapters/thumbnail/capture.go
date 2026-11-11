@@ -70,6 +70,22 @@ func (c Capture) CaptureArtwork(ctx context.Context, entityType, entityID string
 	if err != nil {
 		return "", fmt.Errorf("capture thumbnail: %w: %s", err, strings.TrimSpace(string(output)))
 	}
+	if entityType == "CHANNEL" {
+		blurred, createErr := os.CreateTemp("", "tcgo-locked-*.jpg")
+		if createErr != nil {
+			return "", createErr
+		}
+		blurredPath := blurred.Name()
+		_ = blurred.Close()
+		defer os.Remove(blurredPath)
+		if output, err = exec.CommandContext(ctx, "ffmpeg", blurredArtworkArgs(path, blurredPath)...).CombinedOutput(); err != nil {
+			return "", fmt.Errorf("blur channel thumbnail: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		lockedKey := filepath.ToSlash(filepath.Join("thumbnails", "channels", "locked", entityID+".jpg"))
+		if _, err := c.client.FPutObject(ctx, c.bucket, lockedKey, blurredPath, minio.PutObjectOptions{ContentType: "image/jpeg"}); err != nil {
+			return "", fmt.Errorf("store locked thumbnail: %w", err)
+		}
+	}
 	key := filepath.ToSlash(filepath.Join("thumbnails", folder, entityID+".jpg"))
 	if err := reportProgress(report, application.ProgressUpdate{Percent: 80, Stage: application.ProcessingStageSaving}); err != nil {
 		return "", err
@@ -78,6 +94,12 @@ func (c Capture) CaptureArtwork(ctx context.Context, entityType, entityID string
 		return "", fmt.Errorf("store thumbnail: %w", err)
 	}
 	return "/assets/" + key, nil
+}
+
+func blurredArtworkArgs(sourcePath, outputPath string) []string {
+	return []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-i", sourcePath,
+		"-vf", "scale=16:9:flags=area,boxblur=luma_radius=3:luma_power=1:chroma_radius=1:chroma_power=1,scale=640:360:flags=bicubic",
+		"-frames:v", "1", "-q:v", "5", "-y", outputPath}
 }
 
 func reportProgress(report application.ProcessingProgress, update application.ProgressUpdate) error {

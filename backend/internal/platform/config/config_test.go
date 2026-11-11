@@ -19,6 +19,25 @@ func TestDemoCatalogIsDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestAdvertisingDemoRequiresNonProductionOptIn(t *testing.T) {
+	t.Setenv("APP_ENV", EnvironmentDevelopment)
+	t.Setenv("TECNOCABLE_ADVERTISING_DEMO_ENABLED", "true")
+	cfg, err := Load()
+	if err != nil || !cfg.AdvertisingDemoEnabled {
+		t.Fatalf("development demo = %t, error = %v", cfg.AdvertisingDemoEnabled, err)
+	}
+	t.Setenv("APP_ENV", EnvironmentProduction)
+	t.Setenv("CUSTOMER_PROVIDER", CustomerProviderPHP)
+	t.Setenv("PHP_CUSTOMER_BASE_URL", "https://php.tecnocable.pe")
+	t.Setenv("TOKEN_SIGNING_SECRET", "production-token-secret")
+	t.Setenv("PLAYBACK_SOURCE_ENCRYPTION_SECRET", "production-playback-secret")
+	t.Setenv("DEVICE_AUTH_ENABLED", "false")
+	cfg, err = Load()
+	if err != nil || cfg.AdvertisingDemoEnabled {
+		t.Fatalf("production demo = %t, error = %v", cfg.AdvertisingDemoEnabled, err)
+	}
+}
+
 func TestDevelopmentPlaybackSourceAlias(t *testing.T) {
 	t.Setenv("DEV_PLAYBACK_SOURCE_ALIAS", "")
 	cfg, err := Load()
@@ -108,5 +127,28 @@ func TestProductionDeviceAuthorizationRequiresHTTPSVerificationURL(t *testing.T)
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "DEVICE_AUTH_VERIFICATION_URL") {
 		t.Fatalf("Load() error = %v, want secure verification URL error", err)
+	}
+}
+
+func TestProductionRejectsDevWhatsAppRecipient(t *testing.T) {
+	t.Setenv("APP_ENV", EnvironmentProduction)
+	t.Setenv("CUSTOMER_PROVIDER", CustomerProviderPHP)
+	t.Setenv("PHP_CUSTOMER_BASE_URL", "https://php.tecnocable.pe")
+	t.Setenv("TOKEN_SIGNING_SECRET", "production-token-secret")
+	t.Setenv("PLAYBACK_SOURCE_ENCRYPTION_SECRET", "production-playback-secret")
+	t.Setenv("DEVICE_AUTH_ENABLED", "false")
+	t.Setenv("TECNOCABLE_WA_TEST_RECIPIENT", "+51900000000")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "TECNOCABLE_WA_TEST_RECIPIENT") {
+		t.Fatalf("Load() error = %v, want production recipient rejection", err)
+	}
+}
+
+func TestVODPreparationNeedsPublicDeliveryBase(t *testing.T) {
+	t.Setenv("VOD_PREPARATION_ENABLED", "true")
+	t.Setenv("VOD_PUBLIC_BASE_URL", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("VOD enabled without reachable private delivery endpoint")
 	}
 }

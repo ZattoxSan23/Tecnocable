@@ -38,7 +38,7 @@ func (repository Repository) FindAvailable(ctx context.Context, contentType doma
 			content_maturity_level(c.age_rating, c.is_adult OR category.is_adult), COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
 		FROM channels c JOIN categories category ON category.id = c.category_id
 		JOIN playback_sources s ON s.id = c.playback_source_id
-		WHERE c.id = $1 AND c.active = TRUE AND c.published = TRUE AND s.active = TRUE
+		WHERE c.id = $1 AND UPPER(BTRIM(c.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17') AND c.active = TRUE AND c.published = TRUE AND s.active = TRUE
 		  AND s.validation_status = 'VALID'
 		  AND (c.publish_from IS NULL OR c.publish_from <= now())
 		  AND (c.publish_until IS NULL OR c.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
@@ -46,7 +46,7 @@ func (repository Repository) FindAvailable(ctx context.Context, contentType doma
 		err = repository.database.QueryRow(ctx, `
 		SELECT m.id::text, m.playback_source_id::text, m.is_adult, content_maturity_level(m.age_rating, m.is_adult), COALESCE(s.video_resolution, ''), COALESCE(s.dynamic_range, '')
 		FROM movies m JOIN playback_sources s ON s.id = m.playback_source_id
-		WHERE m.id = $1 AND m.published = TRUE AND s.active = TRUE AND s.validation_status = 'VALID'
+		WHERE m.id = $1 AND UPPER(BTRIM(m.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17') AND m.published = TRUE AND s.active = TRUE AND s.validation_status = 'VALID'
 		  AND (m.publish_from IS NULL OR m.publish_from <= now())
 		  AND (m.publish_until IS NULL OR m.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
 	case domain.ContentEpisode:
@@ -55,7 +55,7 @@ func (repository Repository) FindAvailable(ctx context.Context, contentType doma
 			content_maturity_level(s.age_rating, e.is_adult OR s.is_adult), COALESCE(ps.video_resolution, ''), COALESCE(ps.dynamic_range, '')
 		FROM episodes e JOIN seasons sn ON sn.id = e.season_id JOIN series s ON s.id = sn.series_id
 		JOIN playback_sources ps ON ps.id = e.playback_source_id
-		WHERE e.id = $1 AND e.published = TRUE AND s.published = TRUE AND ps.active = TRUE AND ps.validation_status = 'VALID'
+		WHERE e.id = $1 AND UPPER(BTRIM(s.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17') AND e.published = TRUE AND s.published = TRUE AND ps.active = TRUE AND ps.validation_status = 'VALID'
 		  AND (s.publish_from IS NULL OR s.publish_from <= now())
 		  AND (s.publish_until IS NULL OR s.publish_until > now())`, contentID).Scan(&content.ID, &content.SourceID, &content.Adult, &content.MaturityLevel, &content.VideoPresentation.Resolution, &content.VideoPresentation.DynamicRange)
 	default:
@@ -123,7 +123,7 @@ func (repository Repository) GetAuthorizedMovieDuration(ctx context.Context, cus
 		FROM movies m
 		JOIN playback_sources ps ON ps.id = m.playback_source_id
 		JOIN profiles p ON p.id = $1 AND p.customer_ref = $2
-		WHERE m.id = $3 AND m.published = TRUE AND m.archived_at IS NULL
+		WHERE m.id = $3 AND UPPER(BTRIM(m.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17') AND m.published = TRUE AND m.archived_at IS NULL
 		  AND ps.active = TRUE AND ps.validation_status = 'VALID'
 		  AND (m.publish_from IS NULL OR m.publish_from <= now())
 		  AND (m.publish_until IS NULL OR m.publish_until > now())
@@ -133,6 +133,44 @@ func (repository Repository) GetAuthorizedMovieDuration(ctx context.Context, cus
 		return 0, fmt.Errorf("get authorized movie duration: %w", err)
 	}
 	return durationSec, nil
+}
+
+func (repository Repository) GetAuthorizedMovieAdult(ctx context.Context, customerRef, profileID, movieID string) (bool, error) {
+	var adult bool
+	err := repository.database.QueryRow(ctx, `
+		SELECT m.is_adult
+		FROM movies m JOIN playback_sources ps ON ps.id = m.playback_source_id
+		JOIN profiles p ON p.id = $1 AND p.customer_ref = $2
+		WHERE m.id = $3 AND m.published = TRUE AND m.archived_at IS NULL
+		  AND ps.active = TRUE AND ps.validation_status = 'VALID'
+		  AND (m.publish_from IS NULL OR m.publish_from <= now())
+		  AND (m.publish_until IS NULL OR m.publish_until > now())
+		  AND UPPER(BTRIM(m.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17')
+		  AND content_maturity_level(m.age_rating, m.is_adult) <= p.maturity_level`, profileID, customerRef, movieID).Scan(&adult)
+	if err != nil {
+		return false, fmt.Errorf("get authorized movie adult flag: %w", err)
+	}
+	return adult, nil
+}
+
+func (repository Repository) GetAuthorizedEpisodeAdult(ctx context.Context, customerRef, profileID, episodeID string) (bool, error) {
+	var adult bool
+	err := repository.database.QueryRow(ctx, `
+		SELECT (s.is_adult OR e.is_adult)
+		FROM episodes e JOIN seasons sn ON sn.id = e.season_id JOIN series s ON s.id = sn.series_id
+		JOIN playback_sources ps ON ps.id = e.playback_source_id
+		JOIN profiles p ON p.id = $1 AND p.customer_ref = $2
+		WHERE e.id = $3 AND e.published = TRUE AND e.archived_at IS NULL
+		  AND sn.archived_at IS NULL AND s.published = TRUE AND s.archived_at IS NULL
+		  AND ps.active = TRUE AND ps.validation_status = 'VALID'
+		  AND (s.publish_from IS NULL OR s.publish_from <= now())
+		  AND (s.publish_until IS NULL OR s.publish_until > now())
+		  AND UPPER(BTRIM(s.age_rating)) IN ('ATP', 'APT', 'G', 'TP', '7+', '+7', '13+', '+13', 'PG-13', '16+', '+16', '18+', '+18', 'R', 'NC-17')
+		  AND content_maturity_level(s.age_rating, s.is_adult OR e.is_adult) <= p.maturity_level`, profileID, customerRef, episodeID).Scan(&adult)
+	if err != nil {
+		return false, fmt.Errorf("get authorized episode adult flag: %w", err)
+	}
+	return adult, nil
 }
 
 func (repository Repository) UpsertProgress(ctx context.Context, progress domain.Progress) error {

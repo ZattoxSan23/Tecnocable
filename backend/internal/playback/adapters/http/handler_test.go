@@ -22,8 +22,10 @@ type playbackUseCaseStub struct {
 func (stub playbackUseCaseStub) Create(context.Context, application.CreateCommand) (domain.Info, error) {
 	return stub.info, stub.err
 }
-func (stub playbackUseCaseStub) Heartbeat(context.Context, string, string) error { return stub.err }
-func (stub playbackUseCaseStub) Release(context.Context, string, string) error   { return stub.err }
+func (stub playbackUseCaseStub) Heartbeat(context.Context, string, string, ...string) error {
+	return stub.err
+}
+func (stub playbackUseCaseStub) Release(context.Context, string, string) error { return stub.err }
 
 type capturingPlaybackUseCaseStub struct{ command application.CreateCommand }
 
@@ -31,8 +33,10 @@ func (stub *capturingPlaybackUseCaseStub) Create(_ context.Context, command appl
 	stub.command = command
 	return domain.Info{ID: "40000000-0000-0000-0000-000000000001", URL: "https://video.example/live.m3u8", Protocol: "HLS", ExpiresAt: time.Date(2026, 8, 25, 16, 0, 0, 0, time.UTC), HeartbeatInterval: 30 * time.Second}, nil
 }
-func (*capturingPlaybackUseCaseStub) Heartbeat(context.Context, string, string) error { return nil }
-func (*capturingPlaybackUseCaseStub) Release(context.Context, string, string) error   { return nil }
+func (*capturingPlaybackUseCaseStub) Heartbeat(context.Context, string, string, ...string) error {
+	return nil
+}
+func (*capturingPlaybackUseCaseStub) Release(context.Context, string, string) error { return nil }
 
 type verifierStub struct{}
 

@@ -13,10 +13,12 @@ func TestMutationSQLUsesCustomerScopedAdvisoryTransactions(t *testing.T) {
 	}
 	text := string(source)
 	for _, fragment := range []string{
-		"is_principal, maturity_level FROM profiles",
+		"is_principal, maturity_level, EXISTS(SELECT 1 FROM profile_pins",
 		"Begin(ctx)",
 		"pg_advisory_xact_lock(hashtext($1))",
 		"COUNT(*) FROM profiles WHERE customer_ref=$1",
+		"is_principal, maturity_level) VALUES ($1, $2, $3, $4, $5, $6)",
+		"count == 0",
 		"INSERT INTO profiles",
 		"WHERE id=$1 AND customer_ref=$2",
 		"parental_pins",
@@ -25,6 +27,35 @@ func TestMutationSQLUsesCustomerScopedAdvisoryTransactions(t *testing.T) {
 		if !strings.Contains(text, fragment) {
 			t.Errorf("repository missing SQL contract %q", fragment)
 		}
+	}
+}
+
+func TestProfileReadsUsePINExistenceAndDeleteRemovesOnlyOwnedHash(t *testing.T) {
+	source, err := os.ReadFile("repository.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	if strings.Count(text, "EXISTS(SELECT 1 FROM profile_pins") < 2 {
+		t.Fatal("ListOwned and GetOwned must read PIN existence")
+	}
+	if !strings.Contains(text, "DELETE FROM profile_pins WHERE profile_id=$1") {
+		t.Fatal("missing PIN deletion")
+	}
+	if !strings.Contains(text, "RETURNING id::text, customer_ref, name, profile_type, avatar_key, is_principal, maturity_level, EXISTS(SELECT 1 FROM profile_pins") {
+		t.Fatal("UpdateOwned must return current PIN indicator")
+	}
+}
+
+func TestPrincipalAdultPINWritesKeepLegacyRollbackHashWithoutCopyingSecondaries(t *testing.T) {
+	source, err := os.ReadFile("repository.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	if !strings.Contains(text, "INSERT INTO parental_pins(customer_ref,pin_hash)") ||
+		!strings.Contains(text, "WHERE p.id=$1 AND p.is_principal AND p.profile_type='ADULT'") {
+		t.Fatal("principal adult PIN writes must mirror only to the legacy principal hash")
 	}
 }
 
@@ -38,7 +69,7 @@ func TestSettingsAndTemplateSQLFailClosedAndKeepPINHashesPrivate(t *testing.T) {
 		"func (repository Repository) GetSettings",
 		"INSERT INTO parental_settings(customer_ref) VALUES ($1)",
 		"ON CONFLICT (customer_ref) DO NOTHING",
-		"EXISTS(SELECT 1 FROM parental_pins p WHERE p.customer_ref=s.customer_ref)",
+		"EXISTS(SELECT 1 FROM adult_profile_pins ap JOIN profiles p ON p.id=ap.profile_id WHERE p.customer_ref=s.customer_ref AND p.profile_type='ADULT')",
 		"func (repository Repository) UpdateSettings",
 		"UPDATE parental_settings SET adult_content_enabled=$2, lock_adult_profile=$3, updated_at=now() WHERE customer_ref=$1",
 		"func (repository Repository) ListEnabledTemplates",

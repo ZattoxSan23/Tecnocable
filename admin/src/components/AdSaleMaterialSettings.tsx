@@ -16,7 +16,7 @@ export function AdSaleMaterialSettings({ session, value, onChange, capabilities,
   const seasonID = target.type === "SEASON" ? target.id ?? "" : target.season_id ?? "";
   return <fieldset className="ad-sale-material-settings" disabled={disabled}>
     <legend>Dónde aparecerá esta publicidad</legend>
-    <p className="form-help">Elige el lugar, el contenido y cuánto tiempo se verá. Para reproducción, las fechas se eligen en el paso 4.</p>
+    <p className="form-help">Elige el lugar, el contenido y cuánto tiempo se verá. Para reproducción, las fechas se eligen en el paso 3.</p>
     <div className="ad-choice-grid">{([ ["PLAYBACK", "Mientras ven películas, series o canales"], ["CATALOG", "Mientras navegan por el catálogo"] ] as const).map(([placement, label]) => <label className={`ad-choice ${value.placements.includes(placement) ? "selected" : ""}`} key={placement}><input type="checkbox" checked={value.placements.includes(placement)} onChange={event => onChange({ ...value, placements: event.target.checked ? [...value.placements, placement] : value.placements.filter(item => item !== placement) })}/><b>{label}</b></label>)}</div>
     <label>Mostrar en<select value={target.type} onChange={event => setTarget({ type: event.target.value as MaterialTarget["type"] })}>{Object.entries(targetLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
     {target.type === "SECTION" && <label>Sección<select value={target.section ?? ""} onChange={event => setTarget({ type: "SECTION", section: event.target.value })}><option value="">Elige una sección</option>{sections.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}

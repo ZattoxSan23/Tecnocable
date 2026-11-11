@@ -12,6 +12,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RemoteMovieRepositoryTest {
+    @Test fun ordinary18RatingDoesNotBecomeExplicitAdultContent() = runTest {
+        val repository = RemoteMovieRepository(FakeTvRemote(listOf(MovieDto("rated-18", "Drama", ageRating = "+18"))))
+        val movie = (repository.getMovies("profile-1") as AppResult.Success).value.single()
+        assertEquals(false, movie.isAdult)
+    }
     @Test
     fun mapsPublishedCatalogMetadataWithoutPlaybackSource() = runTest {
         val repository = RemoteMovieRepository(

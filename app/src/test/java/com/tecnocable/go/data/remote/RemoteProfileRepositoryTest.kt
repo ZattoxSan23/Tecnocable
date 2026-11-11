@@ -9,6 +9,7 @@ import com.tecnocable.go.data.remote.tv.ParentalSettingsDto
 import com.tecnocable.go.data.remote.tv.RemoteParentalRepository
 import com.tecnocable.go.data.remote.tv.UnavailableParentalRepository
 import com.tecnocable.go.data.remote.tv.RemoteProfileRepository
+import com.tecnocable.go.data.remote.tv.ProfileUnlockDto
 import com.tecnocable.go.data.remote.tv.TvRemoteDataSource
 import com.tecnocable.go.data.remote.auth.ProfileDto
 import com.tecnocable.go.domain.model.MaturityLevel
@@ -24,7 +25,19 @@ import org.junit.Test
 import java.time.Instant
 
 class RemoteProfileRepositoryTest {
-    @Test fun selectingALockedAdultRequiresALiveInMemoryGrant() = runTest {
+    @Test fun lockedProfileRequiresIndependentEntryUnlockNotAdultGrant() = runTest {
+        val remote = SelectionRemote()
+        val sessions = SessionWithUser()
+        val grants = InMemoryParentalGrantStore()
+        val repository = RemoteProfileRepository(remote, sessions, RemoteParentalRepository(remote, grants))
+
+        assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
+        assertEquals(null, sessions.selectedProfileId)
+        assertEquals(AppResult.Success(Unit), repository.unlockProfile("adult", "1234"))
+        assertEquals(AppResult.Success(Unit), repository.setActiveProfile("adult"))
+        assertEquals("adult", sessions.selectedProfileId)
+    }
+    @Test fun adultContentGrantNeverUnlocksProfileEntry() = runTest {
         val remote = SelectionRemote()
         val sessions = SessionWithUser()
         var now = Instant.parse("2026-09-20T12:00:00Z")
@@ -34,21 +47,21 @@ class RemoteProfileRepositoryTest {
         assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
         assertEquals(null, sessions.selectedProfileId)
         grants.save(ParentalGrant("opaque-grant", now.plusSeconds(60)))
-        assertEquals(AppResult.Success(Unit), repository.setActiveProfile("adult"))
-        assertEquals("adult", sessions.selectedProfileId)
+        assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
+        assertEquals(null, sessions.selectedProfileId)
         now = now.plusSeconds(60)
         sessions.selectedProfileId = null
         assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
         assertEquals(null, sessions.selectedProfileId)
     }
 
-    @Test fun adultSelectionWithoutTheLockOrWithAdultContentDisabledNeedsNoGrant() = runTest {
+    @Test fun adultSelectionDependsOnProfilePinNotAdultContentSettings() = runTest {
         val remote = SelectionRemote()
         val sessions = SessionWithUser()
         val repository = RemoteProfileRepository(remote, sessions, RemoteParentalRepository(remote, InMemoryParentalGrantStore()))
         for (settings in listOf(ParentalSettingsDto(true, false, true), ParentalSettingsDto(true, true, false))) {
             remote.settings = settings
-            assertEquals(AppResult.Success(Unit), repository.setActiveProfile("adult"))
+            assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
         }
     }
 
@@ -59,8 +72,9 @@ class RemoteProfileRepositoryTest {
         val repository = RemoteProfileRepository(remote, sessions, RemoteParentalRepository(remote, InMemoryParentalGrantStore()))
 
         assertEquals(AppResult.Success(Unit), repository.setActiveProfile("kids"))
+        assertEquals(true, remote.managementRevoked)
         assertEquals("kids", sessions.selectedProfileId)
-        assertEquals(AppResult.Failure(AppError.NetworkUnavailable), repository.setActiveProfile("adult"))
+        assertEquals(AppResult.Failure(AppError.ParentalAuthorizationRequired), repository.setActiveProfile("adult"))
         assertEquals("kids", sessions.selectedProfileId)
     }
 
@@ -116,14 +130,17 @@ class RemoteProfileRepositoryTest {
     private class SelectionRemote : TvRemoteDataSource {
         var settings = ParentalSettingsDto(true, true, true)
         var settingsFailure: Exception? = null
+        var managementRevoked = false
+        override suspend fun revokeProfileManagement() { managementRevoked = true }
         override suspend fun profiles() = listOf(
-            ProfileDto("adult", "Adulto", "ADULT", null, false, maturityLevel = 18),
+            ProfileDto("adult", "Adulto", "ADULT", null, false, maturityLevel = 18, hasProfilePin = true),
             ProfileDto("kids", "Infantil", "KIDS", null, false, maturityLevel = 7),
         )
         override suspend fun parentalSettings(): ParentalSettingsDto {
             settingsFailure?.let { throw it }
             return settings
         }
+        override suspend fun unlockProfile(profileId: String, pin: String) = ProfileUnlockDto("entry-proof", Instant.now().plusSeconds(3600).toString())
         override suspend fun createPlayback(request: CreatePlaybackDto) = error("unused")
         override suspend fun heartbeat(playbackId: String) = Unit
         override suspend fun release(playbackId: String) = Unit

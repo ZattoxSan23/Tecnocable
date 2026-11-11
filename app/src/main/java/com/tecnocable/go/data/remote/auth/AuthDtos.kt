@@ -28,6 +28,7 @@ data class DeviceTokenRequestDto(@SerialName("device_code") val deviceCode: Stri
 data class AuthSessionDto(
     @SerialName("access_token") val accessToken: String,
     @SerialName("refresh_token") val refreshToken: String,
+    @SerialName("session_id") val sessionId: String = "",
     @SerialName("expires_in_seconds") val expiresInSeconds: Long,
     val customer: CustomerDto,
     val profiles: List<ProfileDto>,
@@ -53,9 +54,11 @@ data class ProfileDto(
     val id: String,
     val name: String,
     val type: String,
-    @SerialName("avatar_url") val avatarUrl: String?,
-    val principal: Boolean,
+    @SerialName("avatar_key") val avatarKey: String? = null,
+    val principal: Boolean = false,
     @SerialName("maturity_level") val maturityLevel: Int? = null,
+    @SerialName("has_profile_pin") val hasProfilePin: Boolean = false,
+    @SerialName("adult_pin_configured") val adultPinConfigured: Boolean = false,
 )
 
 @Serializable

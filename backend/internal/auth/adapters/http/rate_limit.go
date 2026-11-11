@@ -15,8 +15,24 @@ type AttemptLimiter interface {
 }
 
 func RateLimit(limiter AttemptLimiter, scope string, limit int, window time.Duration, next nethttp.Handler) nethttp.Handler {
+	return rateLimitWithIdentity(limiter, scope, limit, window, next, rateLimitIdentity)
+}
+
+func RateLimitProfile(limiter AttemptLimiter, scope string, limit int, window time.Duration, next nethttp.Handler) nethttp.Handler {
+	return rateLimitWithIdentity(limiter, scope, limit, window, next, func(request *nethttp.Request) string {
+		return rateLimitIdentity(request) + ":profile:" + request.PathValue("profile_id")
+	})
+}
+
+func RateLimitSelectedProfile(limiter AttemptLimiter, scope string, limit int, window time.Duration, next nethttp.Handler) nethttp.Handler {
+	return rateLimitWithIdentity(limiter, scope, limit, window, next, func(request *nethttp.Request) string {
+		return rateLimitIdentity(request) + ":profile:" + request.Header.Get("X-Profile-ID")
+	})
+}
+
+func rateLimitWithIdentity(limiter AttemptLimiter, scope string, limit int, window time.Duration, next nethttp.Handler, identityFor func(*nethttp.Request) string) nethttp.Handler {
 	return nethttp.HandlerFunc(func(response nethttp.ResponseWriter, request *nethttp.Request) {
-		identity := rateLimitIdentity(request)
+		identity := identityFor(request)
 		sum := sha256.Sum256([]byte(identity))
 		allowed, err := limiter.Allow(request.Context(), "auth-rate:"+scope+":"+hex.EncodeToString(sum[:]), limit, window)
 		if err != nil {

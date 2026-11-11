@@ -13,10 +13,12 @@ import (
 
 var (
 	ErrForbidden                = errors.New("admin permission denied")
-	ErrInvalidPlayback          = errors.New("playback source must use HTTPS HLS or MP4")
+	ErrInvalidPlayback          = errors.New("playback source must use HTTPS MP4, HLS, MKV, WebM, AVI or DASH")
 	ErrSourceNotValid           = errors.New("playback source must be VALID before publishing")
+	ErrAgeRatingUnverified      = errors.New("age rating must be reviewed before publishing")
 	ErrValidatorUnavailable     = errors.New("playback source validator is unavailable")
 	ErrThumbnailUnavailable     = errors.New("thumbnail capture is unavailable")
+	ErrMetadataUnavailable      = errors.New("metadata provider is unavailable")
 	ErrUnsupportedContentType   = errors.New("unsupported content type")
 	ErrContentInUse             = errors.New("content is still in use")
 	ErrSeriesNotPlayable        = errors.New("series requires a published episode with a valid playback source")
@@ -31,52 +33,61 @@ type Actor struct {
 }
 
 type Movie struct {
-	Adult              bool       `json:"adult"`
-	ID                 string     `json:"id"`
-	MetadataProvider   string     `json:"metadata_provider,omitempty"`
-	MetadataProviderID string     `json:"metadata_provider_id,omitempty"`
-	IMDbID             string     `json:"imdb_id"`
-	Title              string     `json:"title"`
-	OriginalTitle      string     `json:"original_title"`
-	Description        string     `json:"description"`
-	Year               int        `json:"year"`
-	RuntimeMinutes     int        `json:"runtime_minutes"`
-	AgeRating          string     `json:"age_rating"`
-	Genres             []string   `json:"genres"`
-	Cast               []string   `json:"cast"`
-	Director           string     `json:"director"`
-	PosterURL          string     `json:"poster_url"`
-	BackdropURL        string     `json:"backdrop_url"`
-	ArtworkURL         string     `json:"artwork_url"`
-	TrailerURL         string     `json:"trailer_url"`
-	IMDbRating         *float64   `json:"imdb_rating"`
-	IMDbVoteCount      *int64     `json:"imdb_vote_count"`
-	ProviderRating     *float64   `json:"provider_rating"`
-	ProviderVoteCount  *int64     `json:"provider_vote_count"`
-	IMDbLastSyncedAt   *time.Time `json:"imdb_last_synced_at"`
-	PlaybackSourceID   string     `json:"-"`
-	SourceStatus       string     `json:"source_status"`
-	Published          bool       `json:"published"`
-	Featured           bool       `json:"featured"`
-	Priority           int        `json:"priority"`
-	PublishFrom        *time.Time `json:"publish_from"`
-	PublishUntil       *time.Time `json:"publish_until"`
+	Adult               bool            `json:"adult"`
+	ID                  string          `json:"id"`
+	MetadataProvider    string          `json:"metadata_provider,omitempty"`
+	MetadataProviderID  string          `json:"metadata_provider_id,omitempty"`
+	IMDbID              string          `json:"imdb_id"`
+	Title               string          `json:"title"`
+	OriginalTitle       string          `json:"original_title"`
+	Description         string          `json:"description"`
+	Year                int             `json:"year"`
+	RuntimeMinutes      int             `json:"runtime_minutes"`
+	AgeRating           string          `json:"age_rating"`
+	AgeRatingSource     string          `json:"age_rating_source"`
+	AgeRatingCountry    string          `json:"age_rating_country,omitempty"`
+	AgeRatingVerifiedAt *time.Time      `json:"age_rating_verified_at,omitempty"`
+	RatingReview        *RatingDecision `json:"rating_review,omitempty"`
+	Genres              []string        `json:"genres"`
+	Cast                []string        `json:"cast"`
+	Director            string          `json:"director"`
+	PosterURL           string          `json:"poster_url"`
+	BackdropURL         string          `json:"backdrop_url"`
+	ArtworkURL          string          `json:"artwork_url"`
+	TrailerURL          string          `json:"trailer_url"`
+	TrailerPreviewURL   string          `json:"trailer_preview_url"`
+	IMDbRating          *float64        `json:"imdb_rating"`
+	IMDbVoteCount       *int64          `json:"imdb_vote_count"`
+	ProviderRating      *float64        `json:"provider_rating"`
+	ProviderVoteCount   *int64          `json:"provider_vote_count"`
+	IMDbLastSyncedAt    *time.Time      `json:"imdb_last_synced_at"`
+	PlaybackSourceID    string          `json:"-"`
+	SourceStatus        string          `json:"source_status"`
+	Published           bool            `json:"published"`
+	Featured            bool            `json:"featured"`
+	Priority            int             `json:"priority"`
+	PublishFrom         *time.Time      `json:"publish_from"`
+	PublishUntil        *time.Time      `json:"publish_until"`
 }
 
 type PlaybackSource struct {
-	ID       string
-	URL      string
-	Type     string
-	Enabled  bool
-	Priority int
+	Revision         int64
+	PreparationState string
+	ID               string
+	URL              string
+	Type             string
+	Enabled          bool
+	Priority         int
 }
 
 type SourceValidation struct {
-	Status      string                      `json:"status"`
-	HTTPStatus  int                         `json:"http_status,omitempty"`
-	LatencyMS   int64                       `json:"latency_ms,omitempty"`
-	Code        string                      `json:"code,omitempty"`
-	Preparation *MediaProcessingQueueResult `json:"preparation,omitempty"`
+	SourceRevision    int64                       `json:"source_revision,omitempty"`
+	PreparationStatus string                      `json:"preparation_status,omitempty"`
+	Status            string                      `json:"status"`
+	HTTPStatus        int                         `json:"http_status,omitempty"`
+	LatencyMS         int64                       `json:"latency_ms,omitempty"`
+	Code              string                      `json:"code,omitempty"`
+	Preparation       *MediaProcessingQueueResult `json:"preparation,omitempty"`
 }
 
 type SourceValidator interface {
@@ -121,27 +132,32 @@ type Channel struct {
 	ThumbnailIntervalMinutes int    `json:"thumbnail_interval_minutes"`
 }
 type Series struct {
-	Adult              bool     `json:"adult"`
-	ID                 string   `json:"id"`
-	MetadataProvider   string   `json:"metadata_provider,omitempty"`
-	MetadataProviderID string   `json:"metadata_provider_id,omitempty"`
-	IMDbID             string   `json:"imdb_id,omitempty"`
-	Title              string   `json:"title"`
-	OriginalTitle      string   `json:"original_title,omitempty"`
-	Description        string   `json:"description"`
-	Year               int      `json:"year"`
-	AgeRating          string   `json:"age_rating"`
-	Genres             []string `json:"genres"`
-	Cast               []string `json:"cast"`
-	Director           string   `json:"director,omitempty"`
-	PosterURL          string   `json:"poster_url"`
-	BackdropURL        string   `json:"backdrop_url"`
-	TrailerURL         string   `json:"trailer_url,omitempty"`
-	ProviderRating     *float64 `json:"provider_rating,omitempty"`
-	ProviderVoteCount  *int64   `json:"provider_vote_count,omitempty"`
-	Published          bool     `json:"published"`
-	Featured           bool     `json:"featured"`
-	Priority           int      `json:"priority"`
+	Adult               bool            `json:"adult"`
+	ID                  string          `json:"id"`
+	MetadataProvider    string          `json:"metadata_provider,omitempty"`
+	MetadataProviderID  string          `json:"metadata_provider_id,omitempty"`
+	IMDbID              string          `json:"imdb_id,omitempty"`
+	Title               string          `json:"title"`
+	OriginalTitle       string          `json:"original_title,omitempty"`
+	Description         string          `json:"description"`
+	Year                int             `json:"year"`
+	AgeRating           string          `json:"age_rating"`
+	AgeRatingSource     string          `json:"age_rating_source"`
+	AgeRatingCountry    string          `json:"age_rating_country,omitempty"`
+	AgeRatingVerifiedAt *time.Time      `json:"age_rating_verified_at,omitempty"`
+	RatingReview        *RatingDecision `json:"rating_review,omitempty"`
+	Genres              []string        `json:"genres"`
+	Cast                []string        `json:"cast"`
+	Director            string          `json:"director,omitempty"`
+	PosterURL           string          `json:"poster_url"`
+	BackdropURL         string          `json:"backdrop_url"`
+	TrailerURL          string          `json:"trailer_url,omitempty"`
+	TrailerPreviewURL   string          `json:"trailer_preview_url,omitempty"`
+	ProviderRating      *float64        `json:"provider_rating,omitempty"`
+	ProviderVoteCount   *int64          `json:"provider_vote_count,omitempty"`
+	Published           bool            `json:"published"`
+	Featured            bool            `json:"featured"`
+	Priority            int             `json:"priority"`
 }
 type Season struct {
 	ID       string `json:"id"`
@@ -194,44 +210,60 @@ type EpisodeDetectionEvidence struct {
 	Class           string  `json:"class"`
 }
 
+type TrailerCandidate struct {
+	Provider string `json:"provider"`
+	VideoID  string `json:"video_id"`
+	URL      string `json:"url"`
+	Name     string `json:"name"`
+	Channel  string `json:"channel,omitempty"`
+	Language string `json:"language"`
+	Official bool   `json:"official"`
+}
+
 type MetadataMovie struct {
-	Provider          string   `json:"provider"`
-	ProviderID        string   `json:"provider_id"`
-	IMDbID            string   `json:"imdb_id"`
-	Title             string   `json:"title"`
-	OriginalTitle     string   `json:"original_title"`
-	Description       string   `json:"description"`
-	Year              int      `json:"year"`
-	RuntimeMinutes    int      `json:"runtime_minutes"`
-	AgeRating         string   `json:"age_rating"`
-	Genres            []string `json:"genres"`
-	Cast              []string `json:"cast"`
-	Director          string   `json:"director"`
-	PosterURL         string   `json:"poster_url"`
-	BackdropURL       string   `json:"backdrop_url"`
-	IMDbRating        *float64 `json:"imdb_rating"`
-	IMDbVoteCount     *int64   `json:"imdb_vote_count"`
-	ProviderRating    *float64 `json:"provider_rating"`
-	ProviderVoteCount *int64   `json:"provider_vote_count"`
+	RatingWarning     string             `json:"rating_warning,omitempty"`
+	TrailerCandidates []TrailerCandidate `json:"trailer_candidates,omitempty"`
+	RatingCandidates  []RatingCandidate  `json:"rating_candidates,omitempty"`
+	Provider          string             `json:"provider"`
+	ProviderID        string             `json:"provider_id"`
+	IMDbID            string             `json:"imdb_id"`
+	Title             string             `json:"title"`
+	OriginalTitle     string             `json:"original_title"`
+	Description       string             `json:"description"`
+	Year              int                `json:"year"`
+	RuntimeMinutes    int                `json:"runtime_minutes"`
+	AgeRating         string             `json:"age_rating"`
+	Genres            []string           `json:"genres"`
+	Cast              []string           `json:"cast"`
+	Director          string             `json:"director"`
+	PosterURL         string             `json:"poster_url"`
+	BackdropURL       string             `json:"backdrop_url"`
+	IMDbRating        *float64           `json:"imdb_rating"`
+	IMDbVoteCount     *int64             `json:"imdb_vote_count"`
+	ProviderRating    *float64           `json:"provider_rating"`
+	ProviderVoteCount *int64             `json:"provider_vote_count"`
 }
 
 type MetadataSeries struct {
-	Provider          string           `json:"provider"`
-	ProviderID        string           `json:"provider_id"`
-	IMDbID            string           `json:"imdb_id,omitempty"`
-	Title             string           `json:"title"`
-	OriginalTitle     string           `json:"original_title,omitempty"`
-	Description       string           `json:"description"`
-	Year              int              `json:"year"`
-	AgeRating         string           `json:"age_rating"`
-	Genres            []string         `json:"genres"`
-	Cast              []string         `json:"cast"`
-	Director          string           `json:"director,omitempty"`
-	PosterURL         string           `json:"poster_url,omitempty"`
-	BackdropURL       string           `json:"backdrop_url,omitempty"`
-	ProviderRating    *float64         `json:"provider_rating,omitempty"`
-	ProviderVoteCount *int64           `json:"provider_vote_count,omitempty"`
-	Seasons           []MetadataSeason `json:"seasons,omitempty"`
+	RatingWarning     string             `json:"rating_warning,omitempty"`
+	TrailerCandidates []TrailerCandidate `json:"trailer_candidates,omitempty"`
+	RatingCandidates  []RatingCandidate  `json:"rating_candidates,omitempty"`
+	Provider          string             `json:"provider"`
+	ProviderID        string             `json:"provider_id"`
+	IMDbID            string             `json:"imdb_id,omitempty"`
+	Title             string             `json:"title"`
+	OriginalTitle     string             `json:"original_title,omitempty"`
+	Description       string             `json:"description"`
+	Year              int                `json:"year"`
+	AgeRating         string             `json:"age_rating"`
+	Genres            []string           `json:"genres"`
+	Cast              []string           `json:"cast"`
+	Director          string             `json:"director,omitempty"`
+	PosterURL         string             `json:"poster_url,omitempty"`
+	BackdropURL       string             `json:"backdrop_url,omitempty"`
+	ProviderRating    *float64           `json:"provider_rating,omitempty"`
+	ProviderVoteCount *int64             `json:"provider_vote_count,omitempty"`
+	Seasons           []MetadataSeason   `json:"seasons,omitempty"`
 }
 
 type MetadataSeason struct {
@@ -392,25 +424,28 @@ type AuditEntry struct {
 }
 
 type CreateMovieCommand struct {
-	Adult          bool     `json:"adult"`
-	MetadataID     string   `json:"metadata_id"`
-	Title          string   `json:"title"`
-	OriginalTitle  string   `json:"original_title"`
-	Description    string   `json:"description"`
-	Year           int      `json:"year"`
-	RuntimeMinutes int      `json:"runtime_minutes"`
-	AgeRating      string   `json:"age_rating"`
-	Genres         []string `json:"genres"`
-	Cast           []string `json:"cast"`
-	Director       string   `json:"director"`
-	PosterURL      string   `json:"poster_url"`
-	BackdropURL    string   `json:"backdrop_url"`
-	TrailerURL     string   `json:"trailer_url"`
-	PlaybackURL    string   `json:"playback_url"`
-	SourceType     string   `json:"source_type"`
-	Publish        bool     `json:"publish"`
-	Featured       bool     `json:"featured"`
-	Priority       int      `json:"priority"`
+	RatingCandidate    *RatingCandidate `json:"rating_candidate,omitempty"`
+	RatingReviewReason string           `json:"rating_review_reason,omitempty"`
+	Adult              bool             `json:"adult"`
+	MetadataID         string           `json:"metadata_id"`
+	Title              string           `json:"title"`
+	OriginalTitle      string           `json:"original_title"`
+	Description        string           `json:"description"`
+	Year               int              `json:"year"`
+	RuntimeMinutes     int              `json:"runtime_minutes"`
+	AgeRating          string           `json:"age_rating"`
+	Genres             []string         `json:"genres"`
+	Cast               []string         `json:"cast"`
+	Director           string           `json:"director"`
+	PosterURL          string           `json:"poster_url"`
+	BackdropURL        string           `json:"backdrop_url"`
+	TrailerURL         string           `json:"trailer_url"`
+	TrailerPreviewURL  string           `json:"trailer_preview_url"`
+	PlaybackURL        string           `json:"playback_url"`
+	SourceType         string           `json:"source_type"`
+	Publish            bool             `json:"publish"`
+	Featured           bool             `json:"featured"`
+	Priority           int              `json:"priority"`
 }
 type CreateCategoryCommand struct {
 	Name    string `json:"name"`
@@ -431,22 +466,26 @@ type CreateChannelCommand struct {
 	ThumbnailIntervalMinutes int    `json:"thumbnail_interval_minutes"`
 }
 type UpdateMovieCommand struct {
-	Adult          *bool     `json:"adult"`
-	Title          *string   `json:"title"`
-	Description    *string   `json:"description"`
-	Year           *int      `json:"year"`
-	RuntimeMinutes *int      `json:"runtime_minutes"`
-	AgeRating      *string   `json:"age_rating"`
-	Genres         *[]string `json:"genres"`
-	Director       *string   `json:"director"`
-	PosterURL      *string   `json:"poster_url"`
-	BackdropURL    *string   `json:"backdrop_url"`
-	TrailerURL     *string   `json:"trailer_url"`
-	PlaybackURL    *string   `json:"playback_url"`
-	SourceType     *string   `json:"source_type"`
-	Published      *bool     `json:"published"`
-	Featured       *bool     `json:"featured"`
-	Priority       *int      `json:"priority"`
+	RatingCandidate    *RatingCandidate `json:"rating_candidate,omitempty"`
+	RatingReviewReason string           `json:"rating_review_reason,omitempty"`
+	RatingDecision     *RatingDecision  `json:"-"`
+	Adult              *bool            `json:"adult"`
+	Title              *string          `json:"title"`
+	Description        *string          `json:"description"`
+	Year               *int             `json:"year"`
+	RuntimeMinutes     *int             `json:"runtime_minutes"`
+	AgeRating          *string          `json:"age_rating"`
+	Genres             *[]string        `json:"genres"`
+	Director           *string          `json:"director"`
+	PosterURL          *string          `json:"poster_url"`
+	BackdropURL        *string          `json:"backdrop_url"`
+	TrailerURL         *string          `json:"trailer_url"`
+	TrailerPreviewURL  *string          `json:"trailer_preview_url"`
+	PlaybackURL        *string          `json:"playback_url"`
+	SourceType         *string          `json:"source_type"`
+	Published          *bool            `json:"published"`
+	Featured           *bool            `json:"featured"`
+	Priority           *int             `json:"priority"`
 }
 type UpdateCategoryCommand struct {
 	Name      *string `json:"name"`
@@ -468,38 +507,45 @@ type UpdateChannelCommand struct {
 	ThumbnailIntervalMinutes *int    `json:"thumbnail_interval_minutes"`
 }
 type CreateSeriesCommand struct {
-	Adult         bool     `json:"adult"`
-	MetadataID    string   `json:"metadata_id"`
-	Title         string   `json:"title"`
-	OriginalTitle string   `json:"original_title"`
-	Description   string   `json:"description"`
-	Year          int      `json:"year"`
-	AgeRating     string   `json:"age_rating"`
-	Genres        []string `json:"genres"`
-	Cast          []string `json:"cast"`
-	Director      string   `json:"director"`
-	PosterURL     string   `json:"poster_url"`
-	BackdropURL   string   `json:"backdrop_url"`
-	TrailerURL    string   `json:"trailer_url"`
-	Publish       bool     `json:"publish"`
-	Featured      bool     `json:"featured"`
-	Priority      int      `json:"priority"`
+	RatingCandidate    *RatingCandidate `json:"rating_candidate,omitempty"`
+	RatingReviewReason string           `json:"rating_review_reason,omitempty"`
+	Adult              bool             `json:"adult"`
+	MetadataID         string           `json:"metadata_id"`
+	Title              string           `json:"title"`
+	OriginalTitle      string           `json:"original_title"`
+	Description        string           `json:"description"`
+	Year               int              `json:"year"`
+	AgeRating          string           `json:"age_rating"`
+	Genres             []string         `json:"genres"`
+	Cast               []string         `json:"cast"`
+	Director           string           `json:"director"`
+	PosterURL          string           `json:"poster_url"`
+	BackdropURL        string           `json:"backdrop_url"`
+	TrailerURL         string           `json:"trailer_url"`
+	TrailerPreviewURL  string           `json:"trailer_preview_url"`
+	Publish            bool             `json:"publish"`
+	Featured           bool             `json:"featured"`
+	Priority           int              `json:"priority"`
 }
 type UpdateSeriesCommand struct {
-	Adult       *bool     `json:"adult"`
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Published   *bool     `json:"published"`
-	Featured    *bool     `json:"featured"`
-	Priority    *int      `json:"priority"`
-	Year        *int      `json:"year"`
-	AgeRating   *string   `json:"age_rating"`
-	PosterURL   *string   `json:"poster_url"`
-	BackdropURL *string   `json:"backdrop_url"`
-	Genres      *[]string `json:"genres"`
-	Cast        *[]string `json:"cast"`
-	Director    *string   `json:"director"`
-	TrailerURL  *string   `json:"trailer_url"`
+	RatingCandidate    *RatingCandidate `json:"rating_candidate,omitempty"`
+	RatingReviewReason string           `json:"rating_review_reason,omitempty"`
+	RatingDecision     *RatingDecision  `json:"-"`
+	Adult              *bool            `json:"adult"`
+	Title              *string          `json:"title"`
+	Description        *string          `json:"description"`
+	Published          *bool            `json:"published"`
+	Featured           *bool            `json:"featured"`
+	Priority           *int             `json:"priority"`
+	Year               *int             `json:"year"`
+	AgeRating          *string          `json:"age_rating"`
+	PosterURL          *string          `json:"poster_url"`
+	BackdropURL        *string          `json:"backdrop_url"`
+	Genres             *[]string        `json:"genres"`
+	Cast               *[]string        `json:"cast"`
+	Director           *string          `json:"director"`
+	TrailerURL         *string          `json:"trailer_url"`
+	TrailerPreviewURL  *string          `json:"trailer_preview_url"`
 }
 type CreateSeasonCommand struct {
 	Number int    `json:"season_number"`
@@ -544,6 +590,7 @@ type Service struct {
 	metadata         MetadataProvider
 	policy           SourcePolicy
 	validator        SourceValidator
+	vodEnabled       bool
 	thumbnail        ThumbnailCapture
 	previewThumbnail PreviewThumbnailCapture
 }
@@ -652,6 +699,30 @@ func (service Service) ValidateSource(ctx context.Context, actor Actor, entityTy
 	if err := service.authorizeCatalogMutation(ctx, actor, entityType, entityID, false); err != nil {
 		return SourceValidation{}, err
 	}
+	if queue, ok := service.repository.(VODQueue); ok && (strings.EqualFold(entityType, "MOVIE") || strings.EqualFold(entityType, "EPISODE")) {
+		if !service.vodEnabled {
+			source, err := service.repository.GetPlaybackSource(ctx, strings.ToUpper(entityType), entityID)
+			if err != nil {
+				return SourceValidation{}, err
+			}
+			status, err := service.repository.PlaybackSourceStatus(ctx, strings.ToUpper(entityType), entityID)
+			if err != nil {
+				return SourceValidation{}, err
+			}
+			if status == "VALID" && source.PreparationState == "READY" {
+				return SourceValidation{Status: "VALID", PreparationStatus: "READY", SourceRevision: source.Revision, Code: "EXISTING_SOURCE_UNCHANGED"}, nil
+			}
+			return SourceValidation{Status: "INVALID", PreparationStatus: "FAILED", Code: "VOD_PREPARATION_DISABLED"}, nil
+		}
+		revision, err := queue.QueueVODPreparation(ctx, strings.ToUpper(entityType), entityID)
+		if err != nil {
+			return SourceValidation{}, err
+		}
+		if err := service.repository.WriteAudit(ctx, AuditEntry{AdminID: actor.ID, Action: "VOD_PREPARATION_QUEUED", EntityType: strings.ToUpper(entityType), EntityID: entityID, Metadata: map[string]any{"source_revision": revision}, RequestID: actor.RequestID}); err != nil {
+			return SourceValidation{}, err
+		}
+		return SourceValidation{Status: "PENDING", PreparationStatus: "QUEUED", SourceRevision: revision, Code: "VOD_PREPARATION_QUEUED"}, nil
+	}
 	if service.validator == nil {
 		return SourceValidation{}, ErrValidatorUnavailable
 	}
@@ -701,6 +772,18 @@ func (service Service) RetryMediaProcessing(ctx context.Context, actor Actor, en
 	if entityType != "MOVIE" && entityType != "EPISODE" {
 		return MediaProcessingQueueResult{}, ErrUnsupportedContentType
 	}
+	if queue, ok := service.repository.(VODQueue); ok && service.vodEnabled {
+		source, err := service.repository.GetPlaybackSource(ctx, entityType, entityID)
+		if err != nil {
+			return MediaProcessingQueueResult{}, err
+		}
+		if source.PreparationState != "READY" {
+			if _, err = queue.QueueVODPreparation(ctx, entityType, entityID); err != nil {
+				return MediaProcessingQueueResult{}, err
+			}
+			return MediaProcessingQueueResult{QueuedJobTypes: []string{"VOD_PREPARE"}}, nil
+		}
+	}
 	if entityType == "EPISODE" {
 		if err := service.authorizeIntroDetection(ctx, actor, entityType, entityID); err != nil {
 			return MediaProcessingQueueResult{}, err
@@ -749,6 +832,9 @@ func (service Service) queuePreparation(ctx context.Context, entityType, entityI
 }
 
 func NewService(repository Repository, metadata MetadataProvider, policies ...SourcePolicy) Service {
+	if store, ok := repository.(RatingPolicyStore); ok {
+		metadata = policyMetadataProvider{provider: metadata, store: store}
+	}
 	service := Service{repository: repository, metadata: metadata}
 	if len(policies) > 0 {
 		service.policy = policies[0]
@@ -802,7 +888,59 @@ func (service Service) UpdateMovie(ctx context.Context, actor Actor, id string, 
 	if err := service.authorizeCatalogMutation(ctx, actor, "MOVIE", id, command.Adult != nil && *command.Adult); err != nil {
 		return Movie{}, err
 	}
+	if command.TrailerURL != nil {
+		canonical, err := normalizeTrailerURL(*command.TrailerURL)
+		if err != nil {
+			return Movie{}, err
+		}
+		command.TrailerURL = &canonical
+	}
+	if command.TrailerPreviewURL != nil {
+		canonical, err := normalizeTrailerPreviewURL(*command.TrailerPreviewURL)
+		if err != nil {
+			return Movie{}, err
+		}
+		command.TrailerPreviewURL = &canonical
+	}
+	if command.RatingCandidate != nil {
+		if command.AgeRating == nil {
+			return Movie{}, ErrAgeRatingUnverified
+		}
+		movies, err := service.repository.ListMovies(ctx)
+		if err != nil {
+			return Movie{}, err
+		}
+		var metadataID string
+		for _, movie := range movies {
+			if movie.ID == id {
+				metadataID = movie.MetadataProviderID
+				break
+			}
+		}
+		if metadataID == "" {
+			return Movie{}, errors.New("rating review requires provider metadata")
+		}
+		metadata, err := service.metadata.GetMovie(ctx, metadataID)
+		if err != nil {
+			return Movie{}, err
+		}
+		decision, err := ConfirmRatingCandidate(metadata.RatingCandidates, *command.RatingCandidate, *command.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Movie{}, err
+		}
+		command.RatingDecision = &decision
+	} else if command.AgeRating != nil && validAgeRating(*command.AgeRating) {
+		decision, err := ConfirmManualRating(*command.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Movie{}, err
+		}
+		command.RatingDecision = &decision
+	}
+	service.captureManualRatingEvidence(ctx, "movie", id, command.RatingDecision)
 	if command.Published != nil && *command.Published {
+		if err := service.requireNoRatingConflict(ctx, "movie", id, command.RatingDecision); err != nil {
+			return Movie{}, err
+		}
 		status, err := service.repository.PlaybackSourceStatus(ctx, "MOVIE", id)
 		if err != nil {
 			return Movie{}, err
@@ -810,12 +948,31 @@ func (service Service) UpdateMovie(ctx context.Context, actor Actor, id string, 
 		if status != "VALID" {
 			return Movie{}, ErrSourceNotValid
 		}
+		movies, err := service.repository.ListMovies(ctx)
+		if err != nil {
+			return Movie{}, err
+		}
+		rating := ""
+		unverifiedImport := false
+		for _, movie := range movies {
+			if movie.ID == id {
+				rating = movie.AgeRating
+				unverifiedImport = movie.AgeRatingSource == "UNVERIFIED"
+				break
+			}
+		}
+		if command.AgeRating != nil {
+			rating = *command.AgeRating
+		}
+		if !validAgeRating(rating) || (unverifiedImport && command.AgeRating == nil) {
+			return Movie{}, ErrAgeRatingUnverified
+		}
 	}
 	changed, err := service.replaceSourceIfRequested(ctx, "MOVIE", id, command.PlaybackURL, command.SourceType)
 	if err != nil {
 		return Movie{}, err
 	}
-	if changed {
+	if _, safeVOD := service.repository.(VODQueue); changed && !safeVOD {
 		published := false
 		command.Published = &published
 	}
@@ -894,7 +1051,7 @@ func (service Service) UpdateChannel(ctx context.Context, actor Actor, id string
 	if err != nil {
 		return Channel{}, err
 	}
-	if changed {
+	if _, safeVOD := service.repository.(VODQueue); changed && !safeVOD {
 		published := false
 		command.Published = &published
 	}
@@ -958,14 +1115,48 @@ func (service Service) CreateMovie(ctx context.Context, actor Actor, command Cre
 		return Movie{}, err
 	}
 	movie := Movie{Title: strings.TrimSpace(command.Title)}
+	var candidates []RatingCandidate
 	if strings.TrimSpace(command.MetadataID) != "" {
 		metadata, err := service.metadata.GetMovie(ctx, command.MetadataID)
 		if err != nil {
 			return Movie{}, err
 		}
 		movie = movieFromMetadata(metadata)
+		candidates = metadata.RatingCandidates
 	}
 	applyMovieOverrides(&movie, command)
+	canonicalTrailer, err := normalizeTrailerURL(movie.TrailerURL)
+	if err != nil {
+		return Movie{}, err
+	}
+	movie.TrailerURL = canonicalTrailer
+	canonicalPreview, err := normalizeTrailerPreviewURL(movie.TrailerPreviewURL)
+	if err != nil {
+		return Movie{}, err
+	}
+	movie.TrailerPreviewURL = canonicalPreview
+	movie.AgeRating = defaultAgeRating(movie.AgeRating)
+	movie.AgeRatingSource, movie.AgeRatingCountry, movie.AgeRatingVerifiedAt = ratingProvenance(command.AgeRating, movie.MetadataProvider, movie.AgeRating, candidates)
+	if command.RatingCandidate != nil {
+		decision, err := ConfirmRatingCandidate(candidates, *command.RatingCandidate, movie.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Movie{}, err
+		}
+		decision.EvidenceFingerprint = RatingEvidenceFingerprint(candidates)
+		movie.AgeRatingSource, movie.AgeRatingCountry, movie.AgeRatingVerifiedAt, movie.RatingReview = decision.Source, decision.Country, decision.VerifiedAt, &decision
+	} else if strings.TrimSpace(command.AgeRating) != "" && validAgeRating(movie.AgeRating) {
+		decision, err := ConfirmManualRating(movie.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Movie{}, err
+		}
+		decision.EvidenceFingerprint = RatingEvidenceFingerprint(candidates)
+		movie.AgeRatingSource, movie.AgeRatingCountry, movie.AgeRatingVerifiedAt, movie.RatingReview = decision.Source, decision.Country, decision.VerifiedAt, &decision
+	} else if movie.AgeRatingSource == "TMDB_PE" || movie.AgeRatingSource == "TMDB_FOREIGN" {
+		candidate, ok := selectMappedRating(candidates)
+		if ok {
+			movie.RatingReview = &RatingDecision{EvidenceFingerprint: RatingEvidenceFingerprint(candidates), Source: movie.AgeRatingSource, Country: candidate.Country, RawRating: candidate.RawRating, System: candidate.System, MappingVersion: candidate.MappingVersion, Reference: candidate.Reference, Edition: candidate.Edition, QueriedAt: candidate.QueriedAt, VerifiedAt: movie.AgeRatingVerifiedAt}
+		}
+	}
 	if movie.Title == "" {
 		return Movie{}, errors.New("movie title is required")
 	}
@@ -1022,6 +1213,7 @@ func applyMovieOverrides(movie *Movie, command CreateMovieCommand) {
 	if value := strings.TrimSpace(command.TrailerURL); value != "" {
 		movie.TrailerURL = value
 	}
+	movie.TrailerPreviewURL = strings.TrimSpace(command.TrailerPreviewURL)
 }
 
 func (service Service) ListSeries(ctx context.Context, actor Actor) ([]Series, error) {
@@ -1034,7 +1226,18 @@ func (service Service) CreateSeries(ctx context.Context, actor Actor, command Cr
 	if err := service.authorizeCatalogMutation(ctx, actor, "SERIES", "", command.Adult); err != nil {
 		return Series{}, err
 	}
-	item := Series{Title: strings.TrimSpace(command.Title), OriginalTitle: strings.TrimSpace(command.OriginalTitle), Description: strings.TrimSpace(command.Description), Year: command.Year, AgeRating: defaultAgeRating(command.AgeRating), Genres: command.Genres, Cast: command.Cast, Director: strings.TrimSpace(command.Director), PosterURL: strings.TrimSpace(command.PosterURL), BackdropURL: strings.TrimSpace(command.BackdropURL), TrailerURL: strings.TrimSpace(command.TrailerURL), Published: false, Featured: command.Featured, Priority: command.Priority}
+	canonicalTrailer, err := normalizeTrailerURL(command.TrailerURL)
+	if err != nil {
+		return Series{}, err
+	}
+	command.TrailerURL = canonicalTrailer
+	canonicalPreview, err := normalizeTrailerPreviewURL(command.TrailerPreviewURL)
+	if err != nil {
+		return Series{}, err
+	}
+	command.TrailerPreviewURL = canonicalPreview
+	item := Series{Title: strings.TrimSpace(command.Title), OriginalTitle: strings.TrimSpace(command.OriginalTitle), Description: strings.TrimSpace(command.Description), Year: command.Year, AgeRating: defaultAgeRating(command.AgeRating), Genres: command.Genres, Cast: command.Cast, Director: strings.TrimSpace(command.Director), PosterURL: strings.TrimSpace(command.PosterURL), BackdropURL: strings.TrimSpace(command.BackdropURL), TrailerURL: strings.TrimSpace(command.TrailerURL), TrailerPreviewURL: canonicalPreview, Published: false, Featured: command.Featured, Priority: command.Priority}
+	var candidates []RatingCandidate
 	if command.MetadataID != "" {
 		provider, ok := service.metadata.(SeriesMetadataProvider)
 		if !ok {
@@ -1045,7 +1248,11 @@ func (service Service) CreateSeries(ctx context.Context, actor Actor, command Cr
 			return Series{}, err
 		}
 		item.MetadataProvider, item.MetadataProviderID, item.IMDbID = metadata.Provider, metadata.ProviderID, metadata.IMDbID
+		candidates = metadata.RatingCandidates
 		item.ProviderRating, item.ProviderVoteCount = metadata.ProviderRating, metadata.ProviderVoteCount
+		if strings.TrimSpace(command.AgeRating) == "" {
+			item.AgeRating = defaultAgeRating(metadata.AgeRating)
+		}
 		if item.Title == "" {
 			item.Title = metadata.Title
 		}
@@ -1074,11 +1281,32 @@ func (service Service) CreateSeries(ctx context.Context, actor Actor, command Cr
 			item.BackdropURL = metadata.BackdropURL
 		}
 	}
+	item.AgeRatingSource, item.AgeRatingCountry, item.AgeRatingVerifiedAt = ratingProvenance(command.AgeRating, item.MetadataProvider, item.AgeRating, candidates)
+	if command.RatingCandidate != nil {
+		decision, err := ConfirmRatingCandidate(candidates, *command.RatingCandidate, item.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Series{}, err
+		}
+		decision.EvidenceFingerprint = RatingEvidenceFingerprint(candidates)
+		item.AgeRatingSource, item.AgeRatingCountry, item.AgeRatingVerifiedAt, item.RatingReview = decision.Source, decision.Country, decision.VerifiedAt, &decision
+	} else if strings.TrimSpace(command.AgeRating) != "" && validAgeRating(item.AgeRating) {
+		decision, err := ConfirmManualRating(item.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Series{}, err
+		}
+		decision.EvidenceFingerprint = RatingEvidenceFingerprint(candidates)
+		item.AgeRatingSource, item.AgeRatingCountry, item.AgeRatingVerifiedAt, item.RatingReview = decision.Source, decision.Country, decision.VerifiedAt, &decision
+	} else if item.AgeRatingSource == "TMDB_PE" || item.AgeRatingSource == "TMDB_FOREIGN" {
+		candidate, ok := selectMappedRating(candidates)
+		if ok {
+			item.RatingReview = &RatingDecision{EvidenceFingerprint: RatingEvidenceFingerprint(candidates), Source: item.AgeRatingSource, Country: candidate.Country, RawRating: candidate.RawRating, System: candidate.System, MappingVersion: candidate.MappingVersion, Reference: candidate.Reference, Edition: candidate.Edition, QueriedAt: candidate.QueriedAt, VerifiedAt: item.AgeRatingVerifiedAt}
+		}
+	}
 	if item.Title == "" {
 		return Series{}, errors.New("series title is required")
 	}
 	item.Adult = command.Adult
-	item, err := service.repository.SaveSeries(ctx, item)
+	item, err = service.repository.SaveSeries(ctx, item)
 	if err != nil {
 		return Series{}, err
 	}
@@ -1091,13 +1319,88 @@ func (service Service) UpdateSeries(ctx context.Context, actor Actor, id string,
 	if err := service.authorizeCatalogMutation(ctx, actor, "SERIES", id, command.Adult != nil && *command.Adult); err != nil {
 		return Series{}, err
 	}
+	if command.TrailerURL != nil {
+		canonical, err := normalizeTrailerURL(*command.TrailerURL)
+		if err != nil {
+			return Series{}, err
+		}
+		command.TrailerURL = &canonical
+	}
+	if command.TrailerPreviewURL != nil {
+		canonical, err := normalizeTrailerPreviewURL(*command.TrailerPreviewURL)
+		if err != nil {
+			return Series{}, err
+		}
+		command.TrailerPreviewURL = &canonical
+	}
+	if command.RatingCandidate != nil {
+		if command.AgeRating == nil {
+			return Series{}, ErrAgeRatingUnverified
+		}
+		series, err := service.repository.ListSeries(ctx)
+		if err != nil {
+			return Series{}, err
+		}
+		var metadataID string
+		for _, item := range series {
+			if item.ID == id {
+				metadataID = item.MetadataProviderID
+				break
+			}
+		}
+		if metadataID == "" {
+			return Series{}, errors.New("rating review requires provider metadata")
+		}
+		provider, ok := service.metadata.(SeriesMetadataProvider)
+		if !ok {
+			return Series{}, errors.New("series metadata provider is unavailable")
+		}
+		metadata, err := provider.GetSeries(ctx, metadataID)
+		if err != nil {
+			return Series{}, err
+		}
+		decision, err := ConfirmRatingCandidate(metadata.RatingCandidates, *command.RatingCandidate, *command.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Series{}, err
+		}
+		command.RatingDecision = &decision
+	} else if command.AgeRating != nil && validAgeRating(*command.AgeRating) {
+		decision, err := ConfirmManualRating(*command.AgeRating, command.RatingReviewReason, actor.ID)
+		if err != nil {
+			return Series{}, err
+		}
+		command.RatingDecision = &decision
+	}
+	service.captureManualRatingEvidence(ctx, "series", id, command.RatingDecision)
 	if command.Published != nil && *command.Published {
+		if err := service.requireNoRatingConflict(ctx, "series", id, command.RatingDecision); err != nil {
+			return Series{}, err
+		}
 		playable, err := service.repository.SeriesHasPlayableEpisode(ctx, id)
 		if err != nil {
 			return Series{}, err
 		}
 		if !playable {
 			return Series{}, ErrSeriesNotPlayable
+		}
+		series, err := service.repository.ListSeries(ctx)
+		if err != nil {
+			return Series{}, err
+		}
+		rating := ""
+		unverifiedImport := false
+		for _, item := range series {
+			if item.ID == id {
+				rating = item.AgeRating
+				unverifiedImport = item.AgeRatingSource == "UNVERIFIED"
+				break
+			}
+		}
+		if command.AgeRating != nil {
+			rating = *command.AgeRating
+		}
+		if !validAgeRating(rating) || (unverifiedImport && command.AgeRating == nil) {
+			return Series{}, ErrAgeRatingUnverified
 		}
 	}
 	item, err := service.repository.UpdateSeries(ctx, id, command)
@@ -1190,7 +1493,7 @@ func (service Service) UpdateEpisode(ctx context.Context, actor Actor, id string
 	if err != nil {
 		return Episode{}, err
 	}
-	if changed {
+	if _, safeVOD := service.repository.(VODQueue); changed && !safeVOD {
 		published := false
 		command.Published = &published
 	}
@@ -1282,9 +1585,38 @@ func stringPointer(value string, enabled bool) *string {
 
 func defaultAgeRating(value string) string {
 	if strings.TrimSpace(value) == "" {
-		return "ATP"
+		return "UNRATED"
 	}
 	return strings.TrimSpace(value)
+}
+
+func ratingProvenance(entered, provider, rating string, candidates []RatingCandidate) (string, string, *time.Time) {
+	if !validAgeRating(rating) {
+		return "UNVERIFIED", "", nil
+	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(entered) != "" {
+		return "EDITORIAL", "", &now
+	}
+	if strings.EqualFold(provider, "TMDB") {
+		candidate, ok := selectMappedRating(candidates)
+		if ok && candidate.SuggestedLevel == rating {
+			if candidate.Country == "PE" {
+				return "TMDB_PE", "PE", &now
+			}
+			return "TMDB_FOREIGN", candidate.Country, &now
+		}
+	}
+	return "UNVERIFIED", "", nil
+}
+
+func validAgeRating(value string) bool {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "ATP", "APT", "TP", "7+", "+7", "13+", "+13", "16+", "+16", "18+", "+18":
+		return true
+	default:
+		return false
+	}
 }
 
 func movieFromMetadata(metadata MetadataMovie) Movie {
@@ -1301,7 +1633,7 @@ func movieFromMetadata(metadata MetadataMovie) Movie {
 
 func (service Service) validatePlayback(rawURL, sourceType string) error {
 	parsed, err := url.ParseRequestURI(rawURL)
-	if err != nil || parsed.Host == "" || (sourceType != "HLS" && sourceType != "MP4") {
+	if err != nil || parsed.Host == "" || !supportedVODInput(sourceType) {
 		return ErrInvalidPlayback
 	}
 	host := parsed.Hostname()
@@ -1318,7 +1650,7 @@ func (service Service) validatePlayback(rawURL, sourceType string) error {
 		return ErrInvalidPlayback
 	}
 	path := strings.ToLower(parsed.Path)
-	if (sourceType == "HLS" && !strings.HasSuffix(path, ".m3u8")) || (sourceType == "MP4" && !strings.HasSuffix(path, ".mp4")) {
+	if (sourceType == "HLS" && strings.HasSuffix(path, ".mp4")) || (sourceType == "MP4" && strings.HasSuffix(path, ".m3u8")) {
 		return ErrInvalidPlayback
 	}
 	return nil
@@ -1339,3 +1671,13 @@ func actionForMovie(published bool) string {
 	}
 	return "MOVIE_CREATED"
 }
+
+func supportedVODInput(kind string) bool {
+	switch kind {
+	case "MP4", "HLS", "MKV", "WEBM", "AVI", "DASH":
+		return true
+	}
+	return false
+}
+
+func (s Service) WithVODPreparation(enabled bool) Service { s.vodEnabled = enabled; return s }

@@ -1,9 +1,15 @@
+import { effectiveCommercialFields, profileCapSummary } from "./adCommercialOptions";
+
 export type Sale = {
+  schedule_allocation?: { parts: number; exclusive: boolean; preserve: boolean; auto_transfer: boolean; new_hour_parts: number };
+  review_signature?: string;
+  acknowledged_risks?: string[];
   id?: string;
   version?: number;
   expected_version?: number;
   request_id?: string;
   allowed_hours?: string[];
+  schedule_rule?: { version?: number; timezone?: string; first_date?: string; last_date?: string; days: number[]; windows: { start: number; end: number }[]; exceptions: string[] };
   campaign_id: string;
   name: string;
   advertiser: string;
@@ -21,6 +27,9 @@ export type Sale = {
   uncertain?: number;
   extra?: number;
   effective_status?: string;
+  withdrawn_at?: string;
+  delivery_terms?: { version: number; mode: string; promise: string; guaranteed_per_profile: boolean; policy_version: number; interval_seconds: number; entry_grace_seconds: number; risk_codes: string[] } | null;
+  delivery_terms_reviewed_at?: string | null;
 };
 export type Policy = {
   version: number;
@@ -30,10 +39,13 @@ export type Policy = {
   default_parts: number;
 };
 export type Capabilities = {
+  review_required?: boolean;
   timezone: string;
   report_max_days: number;
   playback: {
     min_interval_seconds: number;
+    max_interval_seconds: number;
+    interval_step_seconds: number;
     interval_options_seconds: number[];
     display_seconds: { min: number; max: number };
     entry_grace_seconds: { min: number; max: number };
@@ -123,13 +135,16 @@ export function salePayload(o: Sale): Sale {
     status: o.status,
     starts_at: o.starts_at,
     ends_at: o.ends_at,
-    pace: o.pace,
-    per_profile_cap: o.per_profile_cap,
+    ...effectiveCommercialFields(o.mode, o.pace, o.per_profile_cap),
     price_minor: o.price_minor,
     currency: o.currency,
     expected_version: o.version,
     request_id: o.request_id,
     allowed_hours: o.allowed_hours,
+    schedule_rule: o.schedule_rule,
+    review_signature: o.review_signature,
+    acknowledged_risks: o.acknowledged_risks,
+    schedule_allocation: o.schedule_allocation,
   };
 }
 export function rateSummary(o: Sale) {
@@ -235,11 +250,9 @@ export function currentValueSummary(value: unknown): string[] {
     "Importe acordado",
     (x) => `S/ ${(Number(x) / 100).toFixed(2)}`,
   );
-  add("per_profile_cap", "Máximo por perfil", (x) =>
-    Number(x) === 0 ? "Sin límite adicional" : String(x),
-  );
-  add("pace", "Ritmo", (x) =>
-    x === "EVEN" ? "Repartir hasta el final" : "Lo antes posible",
+  add("per_profile_cap", "Máximo por perfil", (x) => profileCapSummary(String(v.mode ?? ""), Number(x)));
+  if (v.mode !== "SHARE") add("pace", "Entrega de la meta", (x) =>
+    x === "EVEN" ? "Avance progresivo durante el periodo" : "Completar la meta cuanto antes",
   );
   const date = (x: unknown) =>
     new Date(String(x)).toLocaleString("es-PE", { timeZone: "America/Lima" });
@@ -258,7 +271,7 @@ export function currentValueSummary(value: unknown): string[] {
   if (Array.isArray(v.suggested_packages))
     for (const p of v.suggested_packages)
       rows.push(
-        `Paquete ${p.name}: ${modeLabel[p.mode] ?? p.mode} · meta ${p.goal} · S/ ${(p.price_minor / 100).toFixed(2)} · máximo por perfil ${p.per_profile_cap || "sin límite adicional"} · ${p.pace === "EVEN" ? "hasta el final" : "lo antes posible"}`,
+        `Paquete ${p.name}: ${modeLabel[p.mode] ?? p.mode}${p.mode === "SHARE" ? "" : ` · meta ${p.goal}`} · S/ ${(p.price_minor / 100).toFixed(2)} · ${profileCapSummary(p.mode, p.per_profile_cap)}${p.mode === "SHARE" ? "" : ` · ${p.pace === "EVEN" ? "avance progresivo durante el periodo" : "completar cuanto antes"}`}`,
       );
   return rows.length
     ? rows

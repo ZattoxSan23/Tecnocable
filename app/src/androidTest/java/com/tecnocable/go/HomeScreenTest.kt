@@ -3,6 +3,7 @@ package com.tecnocable.go
 import androidx.compose.ui.input.key.Key
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.width
@@ -88,6 +89,7 @@ class HomeScreenTest {
         val neighborLeftFocused = composeRule.onNodeWithTag("home-content-poster-1")
             .fetchSemanticsNode().boundsInRoot.left
         assertTrue(neighborLeftFocused > neighborLeftAtRest)
+        assertTrue(expanded.right <= neighborLeftFocused)
         composeRule.onNodeWithTag("home-content-poster-0")
             .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
         composeRule.onNodeWithTag("home-content-poster-1").assertIsFocused()
@@ -100,7 +102,39 @@ class HomeScreenTest {
     }
 
     @Test
-    fun centeredRailExpansionPushesItsFollowingSlot() {
+    fun focusedPortraitCardSurfaceUsesTheExpandedSlotWidth() {
+        val requester = FocusRequester()
+        val movie = Movie("surface-poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focused = remember { mutableStateOf(false) }
+            TecnocableTheme {
+                ChannelPosterCard(
+                    content = HomeContentItem.VodMovie(movie),
+                    onClick = {},
+                    onToggleFavorite = {},
+                    onFocused = { focused.value = true },
+                    focusRequester = requester,
+                    favorite = false,
+                    portrait = true,
+                    restingWidth = 120.dp,
+                    restingHeight = 180.dp,
+                    expandedWidth = 320.dp,
+                    expanded = focused.value,
+                )
+            }
+        }
+
+        composeRule.runOnIdle { requester.requestFocus() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-surface-poster").fetchSemanticsNodes().isNotEmpty()
+        }
+        val card = composeRule.onNodeWithTag("home-content-surface-poster").fetchSemanticsNode().boundsInRoot
+        val slot = composeRule.onNodeWithTag("home-preview-surface-poster").fetchSemanticsNode().boundsInRoot
+        assertEquals(slot.width, card.width, 1f)
+    }
+
+    @Test
+    fun focusedMovieExpandsImmediatelyWhileOtherCardsStayPortrait() {
         val first = FocusRequester()
         val second = FocusRequester()
         val movie = Movie("rail-poster", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
@@ -129,13 +163,112 @@ class HomeScreenTest {
 
         val neighborLeftAtRest = composeRule.onNodeWithTag("home-content-rail-poster-1")
             .fetchSemanticsNode().boundsInRoot.left
+        val resting = composeRule.onNodeWithTag("home-content-rail-poster-0")
+            .fetchSemanticsNode().boundsInRoot
+        composeRule.mainClock.autoAdvance = false
         composeRule.runOnIdle { first.requestFocus() }
+        composeRule.mainClock.advanceTimeBy(64)
+        val growing = composeRule.onNodeWithTag("home-content-rail-poster-0")
+            .fetchSemanticsNode().boundsInRoot
+        val neighborDuringExpansion = composeRule.onNodeWithTag("home-content-rail-poster-1")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("Expansion must start on focus", growing.width > resting.width)
+        assertTrue("Width must animate instead of jumping", growing.width < growing.height * 16f / 9f - 1f)
+        assertTrue(growing.right <= neighborDuringExpansion.left)
+        assertTrue(neighborDuringExpansion.width < neighborDuringExpansion.height)
+        composeRule.mainClock.autoAdvance = true
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("home-preview-rail-poster-0").fetchSemanticsNodes().isNotEmpty()
         }
         val neighborLeftFocused = composeRule.onNodeWithTag("home-content-rail-poster-1")
             .fetchSemanticsNode().boundsInRoot.left
         assertTrue(neighborLeftFocused > neighborLeftAtRest)
+        val expanded = composeRule.onNodeWithTag("home-preview-rail-poster-0")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(expanded.width > expanded.height)
+        assertTrue(expanded.right <= neighborLeftFocused)
+    }
+
+    @Test
+    fun leavingRailCollapsesPreviouslyFocusedMovie() {
+        val first = FocusRequester()
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            val requesters = remember { mutableListOf(first, FocusRequester()) }
+            TecnocableTheme {
+                Column(Modifier.width(640.dp)) {
+                    androidx.tv.material3.Button(onClick = {}, modifier = Modifier.testTag("outside-rail")) {
+                        androidx.tv.material3.Text("Inicio")
+                    }
+                    CenteredChannelRail(
+                        section = HomeContentSection("movies", "Películas", listOf(
+                            HomeContentItem.VodMovie(movie("exit-rail", "Primera")),
+                            HomeContentItem.VodMovie(movie("exit-neighbor", "Segunda")),
+                        )),
+                        focusedIndex = focusedIndex.intValue,
+                        onItemFocused = { focusedIndex.intValue = it },
+                        onPlay = {},
+                        focusRequesters = requesters,
+                    )
+                }
+            }
+        }
+
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.onNodeWithTag("home-preview-exit-rail").assertExists()
+        composeRule.onNodeWithTag("home-content-exit-rail")
+            .performKeyInput { keyDown(Key.DirectionUp); keyUp(Key.DirectionUp) }
+        composeRule.onNodeWithTag("outside-rail").assertIsFocused()
+        composeRule.onNodeWithTag("home-preview-exit-rail").assertDoesNotExist()
+        val collapsed = composeRule.onNodeWithTag("home-content-exit-rail").fetchSemanticsNode().boundsInRoot
+        assertTrue(collapsed.width < collapsed.height)
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.onNodeWithTag("home-preview-exit-rail").assertExists()
+    }
+
+    @Test
+    fun mixedSectionUsesPortraitGeometryOnlyForVodItems() {
+        val first = FocusRequester()
+        val second = FocusRequester()
+        val movie = Movie("mixed-movie", "Película", null, null, null, null, null, null, emptyList(), emptyList(), null, false)
+        composeRule.setContent {
+            val focusedIndex = remember { mutableIntStateOf(-1) }
+            TecnocableTheme {
+                Box(Modifier.width(720.dp)) {
+                    CenteredChannelRail(
+                        section = HomeContentSection(
+                            id = "featured",
+                            title = "Destacados",
+                            items = listOf(
+                                HomeContentItem.VodMovie(movie),
+                                HomeContentItem.Live(channel("mixed-live")),
+                            ),
+                        ),
+                        focusedIndex = focusedIndex.intValue,
+                        onItemFocused = { focusedIndex.intValue = it },
+                        onPlay = {},
+                        focusRequesters = mutableListOf(first, second),
+                    )
+                }
+            }
+        }
+
+        val movieAtRest = composeRule.onNodeWithTag("home-content-mixed-movie").fetchSemanticsNode().boundsInRoot
+        val channelAtRest = composeRule.onNodeWithTag("home-content-mixed-live").fetchSemanticsNode().boundsInRoot
+        assertTrue(movieAtRest.width < movieAtRest.height)
+        assertTrue(channelAtRest.width > channelAtRest.height)
+        composeRule.runOnIdle { first.requestFocus() }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("home-preview-mixed-movie").fetchSemanticsNodes().isNotEmpty()
+        }
+        val movieBounds = composeRule.onNodeWithTag("home-preview-mixed-movie").fetchSemanticsNode().boundsInRoot
+        val channelBounds = composeRule.onNodeWithTag("home-content-mixed-live").fetchSemanticsNode().boundsInRoot
+        assertTrue(movieBounds.width > movieBounds.height)
+        assertTrue(movieBounds.right <= channelBounds.left)
+        composeRule.runOnIdle { second.requestFocus() }
+        composeRule.onNodeWithTag("home-content-mixed-live").assertIsFocused()
+        composeRule.onNodeWithTag("home-preview-mixed-live").assertDoesNotExist()
+        composeRule.onNodeWithTag("home-preview-mixed-movie").assertDoesNotExist()
     }
 
     @Test
@@ -170,8 +303,12 @@ class HomeScreenTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("home-preview-last-poster-0").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("home-content-last-poster-0")
             .performKeyInput { keyDown(Key.DirectionRight); keyUp(Key.DirectionRight) }
+        composeRule.mainClock.advanceTimeBy(32)
+        composeRule.onNodeWithTag("home-preview-last-poster-1").assertExists()
+        composeRule.mainClock.autoAdvance = true
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("home-preview-last-poster-1").fetchSemanticsNodes().isNotEmpty()
         }
@@ -348,6 +485,44 @@ class HomeScreenTest {
     }
 
     @Test
+    fun topNavigationShowsChannelsAndDispatchesLiveTab() {
+        var selected: TopNavTab? = null
+        composeRule.setContent {
+            TecnocableTheme {
+                HomeScreen(catalog(), {}, {}, onTabSelected = { selected = it }, onRetry = {})
+            }
+        }
+
+        composeRule.onNodeWithText("Canales").assertIsDisplayed()
+        composeRule.onNodeWithTag("home-tab-live")
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals(TopNavTab.LIVE, selected) }
+    }
+
+    @Test
+    fun movieGenreChipRequiresConfirmAndKeepsVisibleFocus() {
+        var selected: String? = null
+        composeRule.setContent {
+            TecnocableTheme {
+                HomeScreen(
+                    uiState = catalogForTab(TopNavTab.MOVIES).copy(availableGenres = listOf("Acción")),
+                    onContentFocused = {},
+                    onPlay = {},
+                    onGenreSelected = { selected = it },
+                    onRetry = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("home-genre-accion").assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+        composeRule.runOnIdle { assertEquals(null, selected) }
+        composeRule.onNodeWithTag("home-genre-accion")
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals("Acción", selected) }
+    }
+
+    @Test
     fun selectingCatalogTabsResetsToTheMatchingHero() {
         composeRule.setContent {
             val state = remember { mutableStateOf(catalogForTab(TopNavTab.HOME)) }
@@ -393,11 +568,11 @@ class HomeScreenTest {
         }
 
         val heroHeight = composeRule.onNodeWithTag("home-hero").fetchSemanticsNode().layoutInfo.coordinates.size.height.toFloat()
-        assertEquals(640.dp.value * composeRule.density.density, heroHeight, 1f)
+        assertTrue("Hero must leave room for catalog content", heroHeight <= 360.dp.value * composeRule.density.density + 1f)
     }
 
     @Test
-    fun heroHeightKeepsItsMinimumInAShortCatalog() {
+    fun heroHeightLeavesSpaceForRailsInAShortCatalog() {
         composeRule.setContent {
             TecnocableTheme {
                 Box(Modifier.width(960.dp).requiredHeight(400.dp)) {
@@ -407,7 +582,8 @@ class HomeScreenTest {
         }
 
         val heroHeight = composeRule.onNodeWithTag("home-hero").fetchSemanticsNode().layoutInfo.coordinates.size.height.toFloat()
-        assertEquals(360.dp.value * composeRule.density.density, heroHeight, 1f)
+        assertTrue("Hero must use less than half of a short window", heroHeight < 200.dp.value * composeRule.density.density)
+        composeRule.onNodeWithTag("home-hero-play").assertIsDisplayed()
     }
 
     private fun catalog() = HomeUiState.Success(

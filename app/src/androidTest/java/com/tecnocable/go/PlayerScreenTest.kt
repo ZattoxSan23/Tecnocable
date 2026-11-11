@@ -1,7 +1,14 @@
 package com.tecnocable.go
 
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -10,6 +17,7 @@ import com.tecnocable.go.presentation.screens.player.PlayerScreen
 import com.tecnocable.go.presentation.screens.player.PlayerContent
 import com.tecnocable.go.presentation.screens.player.PlayerUiMessage
 import com.tecnocable.go.presentation.screens.player.PlayerUiState
+import com.tecnocable.go.presentation.screens.player.components.PlayerSkipMarkerButton
 import com.tecnocable.go.presentation.theme.TecnocableTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -18,6 +26,28 @@ import org.junit.Test
 class PlayerScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun skipIntroReceivesFocusAndActivatesWithOneRemoteSelect() {
+        val rootFocus = FocusRequester()
+        var clicks = 0
+        composeRule.setContent {
+            TecnocableTheme {
+                Box(Modifier.fillMaxSize().focusRequester(rootFocus).focusable()) {
+                    PlayerSkipMarkerButton(
+                        label = "Saltar intro",
+                        tag = "player-skip-intro",
+                        autoFocus = true,
+                        onFocused = {},
+                        onClick = { clicks++ },
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("player-skip-intro").assertIsFocused()
+            .performKeyInput { keyDown(Key.DirectionCenter); keyUp(Key.DirectionCenter) }
+        composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
 
     @Test
     fun authorizationLoadingIsVisible() {

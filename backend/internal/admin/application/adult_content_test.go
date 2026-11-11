@@ -24,11 +24,11 @@ func TestCreateMovieAndSeriesPersistAdultFlagWithoutReplacingAgeRating(t *testin
 	repository := &adultRepositorySpy{}
 	service := NewService(repository, metadataStub{})
 	actor := Actor{ID: "super-1", Role: domain.RoleSuperAdmin}
-	movie, err := service.CreateMovie(context.Background(), actor, CreateMovieCommand{Title: "Movie", PlaybackURL: "https://cdn.test/movie.m3u8", SourceType: "HLS", AgeRating: "+13", Adult: true})
+	movie, err := service.CreateMovie(context.Background(), actor, CreateMovieCommand{Title: "Movie", PlaybackURL: "https://cdn.test/movie.m3u8", SourceType: "HLS", AgeRating: "+13", RatingReviewReason: "Revisión editorial", Adult: true})
 	if err != nil || !movie.Adult || movie.AgeRating != "+13" || len(repository.movies) != 1 || !repository.movies[0].Adult {
 		t.Fatalf("movie=%+v err=%v", movie, err)
 	}
-	series, err := service.CreateSeries(context.Background(), actor, CreateSeriesCommand{Title: "Series", AgeRating: "+13", Adult: true})
+	series, err := service.CreateSeries(context.Background(), actor, CreateSeriesCommand{Title: "Series", AgeRating: "+13", RatingReviewReason: "Revisión editorial", Adult: true})
 	if err != nil || !series.Adult || series.AgeRating != "+13" || len(repository.series) != 1 || !repository.series[0].Adult {
 		t.Fatalf("series=%+v err=%v", series, err)
 	}

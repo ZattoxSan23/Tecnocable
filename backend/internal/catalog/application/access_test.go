@@ -28,10 +28,13 @@ type accessParental struct {
 func (p *accessParental) GetSettings(context.Context, string) (profiledomain.ParentalSettings, error) {
 	return p.settings, p.settingsErr
 }
+func (p *accessParental) AdultPINConfigured(context.Context, string, string) (bool, error) {
+	return p.settings.PINConfigured, p.settingsErr
+}
 
-func (p *accessParental) Valid(_ context.Context, customer, token string) (bool, error) {
+func (p *accessParental) ValidAdultGrant(_ context.Context, customer, profileID, token string) (bool, error) {
 	p.calls++
-	return customer == "customer-1" && token == "valid-grant", p.grantErr
+	return customer == "customer-1" && profileID == "profile" && token == "valid-grant", p.grantErr
 }
 
 func TestAdultAccessRequiresEnabledSettingAndValidGrant(t *testing.T) {

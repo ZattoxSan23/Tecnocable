@@ -1,0 +1,57 @@
+.account-screen{min-height:100vh;padding:30px 5%;background:#03070f}.account-screen>.brand{margin-bottom:28px}.account-screen h1{font-size:58px;margin:38px 0 12px}.account-screen>p{font-size:21px;color:#cbd5e1}.account-panels{display:flex;gap:28px;margin:36px 0}.account-panels section{background:#0a1320;border-radius:18px;padding:30px}.account-profile{width:280px;display:flex;flex-direction:column;align-items:center;text-align:center}.account-profile .avatar{width:130px;height:130px;font-size:62px}.account-service{flex:1;max-width:640px}.account-service dl{display:grid;grid-template-columns:210px 1fr;gap:12px 22px}.account-service dt{color:#94a3b8}.account-service dd{margin:0}.account-actions{display:flex;gap:16px}
+.account-actions{flex-wrap:wrap}.account-pin-form{display:flex;flex-direction:column;align-items:flex-start;gap:14px;margin-top:24px;max-width:420px}.account-pin-form h3{font-size:26px;margin:0 0 4px}.account-pin-form label{display:flex;flex-direction:column;gap:8px;width:100%;font-size:19px}.account-pin-form input{width:100%;min-width:0}.account-pin-form button{min-height:48px}
+
+.account-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 28px; margin: 36px 0 30px; }
+.account-overview .account-panels { min-width: 0; margin: 0; gap: 18px; }
+.account-overview .account-profile { width: 230px; flex: none; }
+.account-overview .account-service { min-width: 0; max-width: none; }
+.account-overview .account-service dl { grid-template-columns: minmax(130px, .8fr) minmax(0, 1fr); }
+.account-overview .account-parental { width: 100%; margin: 0; }
+@media (max-width: 1650px) { .account-overview { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .account-overview .account-panels { flex-direction: column; } .account-overview .account-profile { width: 100%; } }
+
+.account-parental {
+  width: min(100%, 980px);
+  margin: 24px 0 36px;
+  padding: 28px 32px;
+  border-radius: 14px;
+  background: #0a1320;
+}
+.account-parental h2 { margin: 0 0 8px; font-size: 31px; }
+.account-parental > p { margin: 0 0 18px; color: #cbd5e1; font-size: 19px; line-height: 1.45; }
+.account-parental .account-setting {
+  display: flex;
+  width: 100%;
+  min-height: 82px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 14px 0;
+  padding: 14px 20px;
+  border: 1px solid #30455b;
+  border-radius: 10px;
+  background: #101f31;
+  color: #f8fafc;
+  text-align: left;
+  transform: none;
+  box-shadow: none;
+}
+.account-setting strong, .account-setting small { display: block; }
+.account-setting strong { font-size: 22px; font-weight: 600; }
+.account-setting small { margin-top: 4px; color: #cbd5e1; font-size: 16px; }
+.account-setting-value { flex: none; min-width: 125px; color: #67e8f9; text-align: right; font-size: 19px; }
+.account-parental .account-setting:focus-visible { background: #18374a; outline: 3px solid #67e8f9; outline-offset: 3px; transform: none; box-shadow: none; }
+.account-parental button:disabled { opacity: .55; cursor: not-allowed; transform: none; box-shadow: none; }
+.account-setting-readonly { display: flex; justify-content: space-between; gap: 24px; padding: 14px 2px; border-bottom: 1px solid #30455b; font-size: 19px; }
+.account-setting-readonly strong { color: #f8fafc; font-weight: 600; }
+.account-parental .account-setting-help { margin: 12px 0 0; color: #aebed0; font-size: 16px; }
+.account-parental-pin { max-width: 440px; display: flex; flex-direction: column; gap: 14px; margin-top: 24px; }
+.account-parental-pin h3 { margin: 0; font-size: 25px; }
+.account-parental-pin label { display: flex; flex-direction: column; gap: 8px; font-size: 18px; }
+.account-parental-pin input { width: 100%; min-width: 0; }
+.account-parental-pin-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .account-parental { padding: 22px; }
+  .account-parental .account-setting { align-items: flex-start; flex-direction: column; gap: 6px; }
+  .account-setting-value { min-width: 0; text-align: left; }
+}

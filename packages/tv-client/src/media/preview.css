@@ -1,0 +1,2 @@
+.sprite-frame { position: relative; overflow: hidden; margin: 0 auto 14px; border-radius: 6px; }
+.sprite-frame img { position: absolute; max-width: none; }

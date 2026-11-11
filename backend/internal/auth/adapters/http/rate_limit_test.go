@@ -55,6 +55,25 @@ func TestRateLimitUsesCustomerIdentityForAuthenticatedRequests(t *testing.T) {
 	}
 }
 
+func TestRateLimitProfileScopesByAccountAndProfile(t *testing.T) {
+	keyFor := func(customer, profile string) string {
+		limiter := &recordingLimiter{}
+		handler := RateLimitProfile(limiter, "profile-pin", 5, time.Minute, nethttp.HandlerFunc(func(nethttp.ResponseWriter, *nethttp.Request) {}))
+		mux := nethttp.NewServeMux()
+		mux.Handle("PUT /profiles/{profile_id}/pin", handler)
+		request := httptest.NewRequest(nethttp.MethodPut, "/profiles/"+profile+"/pin", nil)
+		request = request.WithContext(context.WithValue(request.Context(), customerRefContextKey{}, customer))
+		mux.ServeHTTP(httptest.NewRecorder(), request)
+		return limiter.key
+	}
+	if keyFor("account-a", "profile-1") == keyFor("account-a", "profile-2") {
+		t.Fatal("profiles share a limiter key")
+	}
+	if keyFor("account-a", "profile-1") == keyFor("account-b", "profile-1") {
+		t.Fatal("accounts share a limiter key")
+	}
+}
+
 func TestRateLimitIgnoresXRealIPForUnauthenticatedRequests(t *testing.T) {
 	keyFor := func(realIP string) string {
 		limiter := &recordingLimiter{}

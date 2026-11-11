@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	nethttp "net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,11 +15,16 @@ import (
 	"tecnocable-go/backend/internal/admin/domain"
 	"tecnocable-go/backend/internal/platform/httpapi"
 	profiledomain "tecnocable-go/backend/internal/profile/domain"
+	"tecnocable-go/backend/internal/trailer"
 )
 
 type authUseCase interface {
-	Login(context.Context, string, string) (string, domain.Admin, error)
+	Login(context.Context, string, string) (application.AdminSession, domain.Admin, error)
+	Refresh(context.Context, string) (application.AdminSession, domain.Admin, error)
 }
+
+const adminRefreshCookie = "tcgo_admin_refresh"
+
 type contentUseCase interface {
 	ListProfileTemplates(context.Context, application.Actor) ([]application.ProfileTemplate, error)
 	CreateProfileTemplate(context.Context, application.Actor, application.CreateProfileTemplateCommand) (application.ProfileTemplate, error)
@@ -533,22 +539,12 @@ func (handler Handler) ListChannels(response nethttp.ResponseWriter, request *ne
 	writeJSON(response, nethttp.StatusOK, map[string]any{"items": items})
 }
 func (handler Handler) CreateChannel(response nethttp.ResponseWriter, request *nethttp.Request) {
-	var input struct {
-		CategoryID  string `json:"category_id"`
-		Name        string `json:"name"`
-		AgeRating   string `json:"age_rating"`
-		PlaybackURL string `json:"playback_url"`
-		Publish     bool   `json:"publish"`
-		Adult       bool   `json:"adult"`
-		Featured    bool   `json:"featured"`
-		Priority    int    `json:"priority"`
-		LogoURL     string `json:"logo_url"`
-	}
-	if decode(response, request, &input) != nil {
-		writeError(response, 400, "INVALID_REQUEST", "Datos de canal inválidos")
+	var input application.CreateChannelCommand
+	if err := decode(response, request, &input); err != nil {
+		writeRequestDecodeError(response, err, "canal")
 		return
 	}
-	item, err := handler.content.CreateChannel(request.Context(), Actor(request.Context()), application.CreateChannelCommand{CategoryID: input.CategoryID, Name: input.Name, AgeRating: input.AgeRating, PlaybackURL: input.PlaybackURL, Publish: input.Publish, Adult: input.Adult, Featured: input.Featured, Priority: input.Priority, LogoURL: input.LogoURL})
+	item, err := handler.content.CreateChannel(request.Context(), Actor(request.Context()), input)
 	if err != nil {
 		writeUseCaseError(response, err)
 		return
@@ -632,7 +628,7 @@ func (handler Handler) Login(response nethttp.ResponseWriter, request *nethttp.R
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Usuario y contraseña son requeridos")
 		return
 	}
-	token, admin, err := handler.auth.Login(request.Context(), input.Username, input.Password)
+	session, admin, err := handler.auth.Login(request.Context(), input.Username, input.Password)
 	if errors.Is(err, application.ErrInvalidAdminCredentials) {
 		writeError(response, nethttp.StatusUnauthorized, "INVALID_CREDENTIALS", "Credenciales inválidas")
 		return
@@ -641,7 +637,55 @@ func (handler Handler) Login(response nethttp.ResponseWriter, request *nethttp.R
 		writeError(response, nethttp.StatusInternalServerError, "INTERNAL_ERROR", "No pudimos iniciar sesión")
 		return
 	}
-	writeJSON(response, nethttp.StatusOK, map[string]any{"access_token": token, "admin": map[string]any{"id": admin.ID, "username": admin.Username, "role": admin.Role}})
+	setAdminRefreshCookie(response, request, session.RefreshToken, session.RefreshExpiresAt)
+	writeAdminSession(response, session.AccessToken, admin)
+}
+
+func (handler Handler) RefreshSession(response nethttp.ResponseWriter, request *nethttp.Request) {
+	cookie, err := request.Cookie(adminRefreshCookie)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		clearAdminRefreshCookie(response, request)
+		writeError(response, nethttp.StatusUnauthorized, "INVALID_ADMIN_SESSION", "Inicia sesión nuevamente")
+		return
+	}
+	session, admin, err := handler.auth.Refresh(request.Context(), cookie.Value)
+	if errors.Is(err, application.ErrInvalidAdminSession) {
+		clearAdminRefreshCookie(response, request)
+		writeError(response, nethttp.StatusUnauthorized, "INVALID_ADMIN_SESSION", "Inicia sesión nuevamente")
+		return
+	}
+	if err != nil {
+		writeError(response, nethttp.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "No se pudo renovar la sesión")
+		return
+	}
+	setAdminRefreshCookie(response, request, session.RefreshToken, session.RefreshExpiresAt)
+	writeAdminSession(response, session.AccessToken, admin)
+}
+
+func (handler Handler) Logout(response nethttp.ResponseWriter, request *nethttp.Request) {
+	clearAdminRefreshCookie(response, request)
+	response.WriteHeader(nethttp.StatusNoContent)
+}
+
+func writeAdminSession(response nethttp.ResponseWriter, accessToken string, admin domain.Admin) {
+	response.Header().Set("Cache-Control", "no-store")
+	writeJSON(response, nethttp.StatusOK, map[string]any{"access_token": accessToken, "admin": map[string]any{"id": admin.ID, "username": admin.Username, "role": admin.Role}})
+}
+
+func setAdminRefreshCookie(response nethttp.ResponseWriter, request *nethttp.Request, token string, expiresAt time.Time) {
+	nethttp.SetCookie(response, &nethttp.Cookie{
+		Name: adminRefreshCookie, Value: token, Path: "/v1/admin/auth", Expires: expiresAt,
+		HttpOnly: true, Secure: request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https"),
+		SameSite: nethttp.SameSiteStrictMode,
+	})
+}
+
+func clearAdminRefreshCookie(response nethttp.ResponseWriter, request *nethttp.Request) {
+	nethttp.SetCookie(response, &nethttp.Cookie{
+		Name: adminRefreshCookie, Path: "/v1/admin/auth", MaxAge: -1, Expires: time.Unix(1, 0),
+		HttpOnly: true, Secure: request.TLS != nil || strings.EqualFold(request.Header.Get("X-Forwarded-Proto"), "https"),
+		SameSite: nethttp.SameSiteStrictMode,
+	})
 }
 
 func (handler Handler) SearchMetadata(response nethttp.ResponseWriter, request *nethttp.Request) {
@@ -759,6 +803,34 @@ func decode(response nethttp.ResponseWriter, request *nethttp.Request, target an
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(target)
 }
+
+func writeRequestDecodeError(response nethttp.ResponseWriter, err error, resource string) {
+	var typeError *json.UnmarshalTypeError
+	if errors.As(err, &typeError) {
+		field := requestJSONFieldName(typeError.Field)
+		if field != "" {
+			writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "El campo "+field+" tiene un tipo inválido")
+			return
+		}
+	}
+	const unknownFieldPrefix = "json: unknown field "
+	if raw := strings.TrimPrefix(err.Error(), unknownFieldPrefix); raw != err.Error() {
+		if field, unquoteErr := strconv.Unquote(raw); unquoteErr == nil && field != "" {
+			writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Campo no permitido: "+field)
+			return
+		}
+	}
+	writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "El JSON del "+resource+" es inválido")
+}
+
+func requestJSONFieldName(field string) string {
+	switch field {
+	case "CategoryID":
+		return "category_id"
+	default:
+		return field
+	}
+}
 func writeUseCaseError(response nethttp.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, application.ErrForbidden):
@@ -767,10 +839,20 @@ func writeUseCaseError(response nethttp.ResponseWriter, err error) {
 		writeError(response, nethttp.StatusBadRequest, "INVALID_REQUEST", "Datos de plantilla inválidos")
 	case errors.Is(err, application.ErrProfileTemplateNotFound):
 		writeError(response, nethttp.StatusNotFound, "NOT_FOUND", "Plantilla no encontrada")
+	case errors.Is(err, trailer.ErrInvalid):
+		writeError(response, nethttp.StatusBadRequest, "INVALID_TRAILER", "Enlace de tráiler inválido")
 	case errors.Is(err, application.ErrInvalidPlayback):
 		writeError(response, nethttp.StatusBadRequest, "INVALID_PLAYBACK_SOURCE", "La fuente HLS/MP4 no está permitida en este entorno")
 	case errors.Is(err, application.ErrSourceNotValid):
 		writeError(response, nethttp.StatusConflict, "SOURCE_NOT_VALID", "Valida la fuente antes de publicar")
+	case errors.Is(err, application.ErrAgeRatingUnverified):
+		writeError(response, nethttp.StatusConflict, "AGE_RATING_UNVERIFIED", "Revisa la clasificación por edades antes de publicar")
+	case errors.Is(err, application.ErrRatingReviewRequired):
+		writeError(response, nethttp.StatusBadRequest, "RATING_REVIEW_REQUIRED", "Elige una edad válida y escribe el motivo de la revisión editorial")
+	case errors.Is(err, application.ErrRatingCandidateStale):
+		writeError(response, nethttp.StatusConflict, "RATING_CANDIDATE_STALE", "La certificación cambió o ya no coincide. Reconsulta la ficha antes de confirmar")
+	case errors.Is(err, application.ErrMetadataUnavailable):
+		writeError(response, nethttp.StatusServiceUnavailable, "METADATA_UNAVAILABLE", "No se pudo consultar la información de películas y series. Revisa la conexión del servidor e inténtalo nuevamente")
 	case errors.Is(err, application.ErrSeriesNotPlayable):
 		writeError(response, nethttp.StatusConflict, "SERIES_NOT_PLAYABLE", "Publica y valida al menos un episodio antes de publicar la serie")
 	case errors.Is(err, application.ErrInvalidThumbnailInterval):

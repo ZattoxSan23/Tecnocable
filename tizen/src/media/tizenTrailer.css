@@ -1,0 +1,3 @@
+.tizen-trailer { background: transparent; }
+.tizen-trailer .avplay-surface { position: absolute; top: 100px; left: 5%; width: 90%; height: calc(100vh - 125px); background: transparent; }
+.tizen-trailer header { position: relative; z-index: 2; }

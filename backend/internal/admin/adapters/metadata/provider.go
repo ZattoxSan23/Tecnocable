@@ -8,14 +8,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"tecnocable-go/backend/internal/admin/application"
+	"tecnocable-go/backend/internal/trailer"
 )
 
-var ErrNotConfigured = errors.New("metadata provider is not configured")
+var ErrNotConfigured = fmt.Errorf("%w: provider is not configured", application.ErrMetadataUnavailable)
 var ErrLicensedContractRequired = errors.New("IMDb provider requires its licensed API contract")
 
 type UnavailableProvider struct{}
@@ -62,10 +65,27 @@ func (provider IMDbProvider) GetMovie(ctx context.Context, id string) (applicati
 		return application.MetadataMovie{}, errors.New("invalid TMDB movie id")
 	}
 	var item tmdbMovie
-	if err := provider.get(ctx, "/movie/"+strings.TrimSpace(id), url.Values{"language": {"es-PE"}, "append_to_response": {"credits"}}, &item); err != nil {
+	var freshness responseFreshness
+	if err := provider.get(ctx, "/movie/"+strings.TrimSpace(id), url.Values{"language": {"es-PE"}, "append_to_response": {"credits,release_dates,videos"}}, &item, &freshness); err != nil {
 		return application.MetadataMovie{}, err
 	}
-	return item.metadata(), nil
+	if strconv.FormatInt(item.ID, 10) != strings.TrimSpace(id) {
+		return application.MetadataMovie{}, errors.New("metadata identity mismatch")
+	}
+	metadata := item.metadata()
+	metadata.TrailerCandidates = trailerCandidates(item.Videos.Results)
+	for _, country := range item.ReleaseDates.Results {
+		for _, date := range country.Dates {
+			if strings.TrimSpace(date.Certification) == "" {
+				continue
+			}
+			metadata.RatingCandidates = append(metadata.RatingCandidates, application.MapRatingCandidate(application.RatingCandidate{Provider: "TMDB", Country: country.Country, System: ratingSystem(country.Country, "movie"), RawRating: date.Certification, MediaType: "movie", Reference: "https://www.themoviedb.org/movie/" + strings.TrimSpace(id) + "/releases", Edition: date.ReleaseDate}))
+		}
+	}
+	stampCandidates(metadata.RatingCandidates, freshness)
+	sortRatingCandidates(metadata.RatingCandidates)
+	metadata.AgeRating = application.ResolveRatingCandidates(metadata.RatingCandidates)
+	return metadata, nil
 }
 
 func (provider IMDbProvider) SearchSeries(ctx context.Context, query string) ([]application.MetadataSeries, error) {
@@ -93,15 +113,71 @@ func (provider IMDbProvider) GetSeries(ctx context.Context, id string) (applicat
 		return application.MetadataSeries{}, errors.New("invalid TMDB series id")
 	}
 	var item tmdbSeries
-	if err := provider.get(ctx, "/tv/"+strings.TrimSpace(id), url.Values{"language": {"es-PE"}, "append_to_response": {"credits"}}, &item); err != nil {
+	var freshness responseFreshness
+	if err := provider.get(ctx, "/tv/"+strings.TrimSpace(id), url.Values{"language": {"es-PE"}, "append_to_response": {"credits,content_ratings,videos,external_ids"}}, &item, &freshness); err != nil {
 		return application.MetadataSeries{}, err
 	}
+	if strconv.FormatInt(item.ID, 10) != strings.TrimSpace(id) {
+		return application.MetadataSeries{}, errors.New("metadata identity mismatch")
+	}
 	detail := item.metadata()
+	detail.TrailerCandidates = trailerCandidates(item.Videos.Results)
+	for _, country := range item.ContentRatings.Results {
+		if strings.TrimSpace(country.Rating) == "" {
+			continue
+		}
+		detail.RatingCandidates = append(detail.RatingCandidates, application.MapRatingCandidate(application.RatingCandidate{Provider: "TMDB", Country: country.Country, System: ratingSystem(country.Country, "series"), RawRating: country.Rating, MediaType: "series", Reference: "https://www.themoviedb.org/tv/" + strings.TrimSpace(id) + "/content-ratings"}))
+	}
+	stampCandidates(detail.RatingCandidates, freshness)
+	sortRatingCandidates(detail.RatingCandidates)
+	detail.AgeRating = application.ResolveRatingCandidates(detail.RatingCandidates)
 	detail.Seasons = provider.seriesSeasons(ctx, strings.TrimSpace(id), item.Seasons)
 	return detail, nil
 }
 
+type tmdbVideo struct {
+	Site        string `json:"site"`
+	Type        string `json:"type"`
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Language    string `json:"iso_639_1"`
+	Country     string `json:"iso_3166_1"`
+	Official    bool   `json:"official"`
+	PublishedAt string `json:"published_at"`
+}
+
+func trailerCandidates(videos []tmdbVideo) []application.TrailerCandidate {
+	result := make([]application.TrailerCandidate, 0, len(videos))
+	for _, video := range videos {
+		if video.Site != "YouTube" || video.Type != "Trailer" {
+			continue
+		}
+		parsed, err := trailer.Parse("https://www.youtube.com/watch?v=" + video.Key)
+		if err != nil {
+			continue
+		}
+		result = append(result, application.TrailerCandidate{Provider: "TMDB", VideoID: parsed.VideoID, URL: parsed.URL, Name: video.Name, Language: video.Language, Official: video.Official})
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		score := func(v application.TrailerCandidate) int {
+			n := 0
+			if v.Official {
+				n += 2
+			}
+			if v.Language == "es" {
+				n++
+			}
+			return n
+		}
+		return score(result[i]) > score(result[j])
+	})
+	return result
+}
+
 type tmdbMovie struct {
+	Videos struct {
+		Results []tmdbVideo `json:"results"`
+	} `json:"videos"`
 	ID            int64   `json:"id"`
 	IMDbID        string  `json:"imdb_id"`
 	Title         string  `json:"title"`
@@ -116,6 +192,15 @@ type tmdbMovie struct {
 	Genres        []struct {
 		Name string `json:"name"`
 	} `json:"genres"`
+	ReleaseDates struct {
+		Results []struct {
+			Country string `json:"iso_3166_1"`
+			Dates   []struct {
+				Certification string `json:"certification"`
+				ReleaseDate   string `json:"release_date"`
+			} `json:"release_dates"`
+		} `json:"results"`
+	} `json:"release_dates"`
 	Credits struct {
 		Cast []struct {
 			Name string `json:"name"`
@@ -128,6 +213,12 @@ type tmdbMovie struct {
 }
 
 type tmdbSeries struct {
+	ExternalIDs struct {
+		IMDbID string `json:"imdb_id"`
+	} `json:"external_ids"`
+	Videos struct {
+		Results []tmdbVideo `json:"results"`
+	} `json:"videos"`
 	ID           int64   `json:"id"`
 	Name         string  `json:"name"`
 	OriginalName string  `json:"original_name"`
@@ -140,6 +231,12 @@ type tmdbSeries struct {
 	Genres       []struct {
 		Name string `json:"name"`
 	} `json:"genres"`
+	ContentRatings struct {
+		Results []struct {
+			Country string `json:"iso_3166_1"`
+			Rating  string `json:"rating"`
+		} `json:"results"`
+	} `json:"content_ratings"`
 	CreatedBy []struct {
 		Name string `json:"name"`
 	} `json:"created_by"`
@@ -195,7 +292,7 @@ func (item tmdbSeries) metadata() application.MetadataSeries {
 		value, count := item.VoteAverage, item.VoteCount
 		rating, votes = &value, &count
 	}
-	return application.MetadataSeries{Provider: "TMDB", ProviderID: strconv.FormatInt(item.ID, 10), Title: item.Name, OriginalTitle: item.OriginalName, Description: item.Overview, Year: year, AgeRating: "ATP", Genres: genres, Cast: cast, Director: director, PosterURL: tmdbImage("w500", item.PosterPath), BackdropURL: tmdbImage("w1280", item.BackdropPath), ProviderRating: rating, ProviderVoteCount: votes}
+	return application.MetadataSeries{Provider: "TMDB", ProviderID: strconv.FormatInt(item.ID, 10), IMDbID: item.ExternalIDs.IMDbID, Title: item.Name, OriginalTitle: item.OriginalName, Description: item.Overview, Year: year, AgeRating: "UNRATED", Genres: genres, Cast: cast, Director: director, PosterURL: tmdbImage("w500", item.PosterPath), BackdropURL: tmdbImage("w1280", item.BackdropPath), ProviderRating: rating, ProviderVoteCount: votes}
 }
 
 func (item tmdbMovie) metadata() application.MetadataMovie {
@@ -227,7 +324,85 @@ func (item tmdbMovie) metadata() application.MetadataMovie {
 		value, count := item.VoteAverage, item.VoteCount
 		rating, votes = &value, &count
 	}
-	return application.MetadataMovie{Provider: "TMDB", ProviderID: strconv.FormatInt(item.ID, 10), IMDbID: item.IMDbID, Title: item.Title, OriginalTitle: item.OriginalTitle, Description: item.Overview, Year: year, RuntimeMinutes: item.Runtime, AgeRating: "ATP", Genres: genres, Cast: cast, Director: director, PosterURL: tmdbImage("w500", item.PosterPath), BackdropURL: tmdbImage("w1280", item.BackdropPath), ProviderRating: rating, ProviderVoteCount: votes}
+	return application.MetadataMovie{Provider: "TMDB", ProviderID: strconv.FormatInt(item.ID, 10), IMDbID: item.IMDbID, Title: item.Title, OriginalTitle: item.OriginalTitle, Description: item.Overview, Year: year, RuntimeMinutes: item.Runtime, AgeRating: "UNRATED", Genres: genres, Cast: cast, Director: director, PosterURL: tmdbImage("w500", item.PosterPath), BackdropURL: tmdbImage("w1280", item.BackdropPath), ProviderRating: rating, ProviderVoteCount: votes}
+}
+
+// TC_RATING_COUNTRY_ORDER changes display priority only. It never changes the
+// automatic PE-only decision or certifies a foreign rating.
+func sortRatingCandidates(candidates []application.RatingCandidate) {
+	order := strings.Split(os.Getenv("TC_RATING_COUNTRY_ORDER"), ",")
+	if len(order) == 1 && strings.TrimSpace(order[0]) == "" {
+		order = []string{"PE", "MX", "AR", "ES", "US", "GB"}
+	}
+	priority := func(country string) int {
+		for i, value := range order {
+			if strings.EqualFold(strings.TrimSpace(value), country) {
+				return i
+			}
+		}
+		return len(order)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return priority(candidates[i].Country) < priority(candidates[j].Country) })
+}
+
+func ratingSystem(_ string, media string) string {
+	if media == "series" {
+		return "TMDB_CONTENT_RATINGS"
+	}
+	return "TMDB_RELEASE_DATES"
+}
+
+func normalizePeruAgeRating(value string) (string, int) {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "ATP", "APT", "TP":
+		return "ATP", 0
+	case "7+", "+7":
+		return "7+", 7
+	case "13+", "+13":
+		return "13+", 13
+	case "16+", "+16":
+		return "16+", 16
+	case "18+", "+18":
+		return "18+", 18
+	default:
+		return "UNRATED", -1
+	}
+}
+
+func peruMovieAgeRating(results []struct {
+	Country string `json:"iso_3166_1"`
+	Dates   []struct {
+		Certification string `json:"certification"`
+	} `json:"release_dates"`
+}) string {
+	selected, level := "UNRATED", -1
+	for _, country := range results {
+		if country.Country != "PE" {
+			continue
+		}
+		for _, date := range country.Dates {
+			if rating, current := normalizePeruAgeRating(date.Certification); current > level {
+				selected, level = rating, current
+			}
+		}
+	}
+	return selected
+}
+
+func peruSeriesAgeRating(results []struct {
+	Country string `json:"iso_3166_1"`
+	Rating  string `json:"rating"`
+}) string {
+	selected, level := "UNRATED", -1
+	for _, country := range results {
+		if country.Country != "PE" {
+			continue
+		}
+		if rating, current := normalizePeruAgeRating(country.Rating); current > level {
+			selected, level = rating, current
+		}
+	}
+	return selected
 }
 
 func (provider IMDbProvider) seriesSeasons(ctx context.Context, id string, catalog []tmdbSeasonRef) []application.MetadataSeason {
@@ -272,7 +447,7 @@ func (provider IMDbProvider) configured() bool {
 	return strings.TrimSpace(provider.Endpoint) != "" && (strings.TrimSpace(provider.ReadAccessToken) != "" || strings.TrimSpace(provider.APIKey) != "")
 }
 
-func (provider IMDbProvider) get(ctx context.Context, path string, values url.Values, target any) error {
+func (provider IMDbProvider) get(ctx context.Context, path string, values url.Values, target any, freshness ...*responseFreshness) error {
 	endpoint := strings.TrimRight(provider.Endpoint, "/") + path
 	if provider.APIKey != "" && provider.ReadAccessToken == "" {
 		values.Set("api_key", provider.APIKey)
@@ -290,12 +465,13 @@ func (provider IMDbProvider) get(ctx context.Context, path string, values url.Va
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("metadata provider unavailable: %w", err)
+		return safeProviderError(err)
 	}
 	defer response.Body.Close()
+	setFreshness(response, freshness)
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("metadata provider status %d", response.StatusCode)
+		return fmt.Errorf("%w: provider status %d", application.ErrMetadataUnavailable, response.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(target); err != nil {
 		return fmt.Errorf("invalid metadata response: %w", err)

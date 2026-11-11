@@ -14,6 +14,8 @@ data class Series(
     val featured: Boolean = false,
     val firstEpisodeId: String? = null,
     val trailerUrl: String? = null,
+    val trailerPreviewUrl: String? = null,
+    val trailer: Trailer? = null,
     val advisories: List<ContentAdvisory> = emptyList(),
     val videoPresentation: VideoPresentation? = null,
 ) {

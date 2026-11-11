@@ -1,0 +1,5 @@
+.trailer-screen { position: fixed; inset: 0; background: #03070f; padding: 32px 5%; }
+.trailer-screen header { display: flex; align-items: center; gap: 24px; }
+.trailer-screen h1 { font-size: 28px; }
+.trailer-screen video, .trailer-screen iframe { display: block; width: 100%; height: calc(100vh - 125px); border: 0; object-fit: contain; }
+.trailer-screen [role="alert"] { position: absolute; left: 5%; bottom: 12%; background: #5c111c; padding: 14px 20px; }

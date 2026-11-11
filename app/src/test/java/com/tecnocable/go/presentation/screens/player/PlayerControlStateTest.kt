@@ -1,6 +1,7 @@
 package com.tecnocable.go.presentation.screens.player
 
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import com.tecnocable.go.domain.model.VideoPresentation
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
@@ -8,6 +9,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerControlStateTest {
+    @Test fun reversingHeldSeekRestoresPrecision() {
+        var state = beginScrubbing(100_000L, 3_600_000L, true, 10_000L)
+        for (now in 250L..3_250L step 250L) state = state.moveForInput(1, now)
+        assertEquals(state.targetMs - 10_000L, state.moveForInput(-1, 3_300L).targetMs)
+    }
+
+    @Test fun mediaPlayPauseWorksWithVisibleControls() {
+        assertEquals(PlayerKeyDecision.TogglePlay,
+            reducePlayerKey(PlayerInteractionState(controlsVisible = true), Key.MediaPlayPause, true, false))
+    }
+	@Test fun focusedIntroOwnsRemoteConfirmationBeforeThePlaybackRoot() {
+		assertTrue(shouldPassConfirmationToMarker(true, Key.DirectionCenter))
+		assertTrue(shouldPassConfirmationToMarker(true, Key.Enter))
+		assertFalse(shouldPassConfirmationToMarker(false, Key.DirectionCenter))
+		assertFalse(shouldPassConfirmationToMarker(true, Key.DirectionRight))
+	}
+
 	@Test fun openingSettingsKeepsControlsVisibleAndRemembersTheRequestedSection() {
 		val settings = PlayerInteractionState(controlsVisible = true)
 			.openSettings(PlayerOptionsSection.SPEED)
@@ -40,10 +58,19 @@ class PlayerControlStateTest {
 		assertEquals(PlayerKeyDecision.PassThrough, reducePlayerKey(visible, Key.DirectionDown, true, false))
 	}
 
+	@Test fun visibleChromeNavigationRenewsAutoHideOnlyOnKeyDown() {
+		val visible = PlayerInteractionState(controlsVisible = true)
+		assertTrue(shouldResetChromeAutoHide(visible, Key.DirectionRight, KeyEventType.KeyDown))
+		assertTrue(shouldResetChromeAutoHide(visible, Key.DirectionCenter, KeyEventType.KeyDown))
+		assertFalse(shouldResetChromeAutoHide(visible, Key.DirectionRight, KeyEventType.KeyUp))
+		assertFalse(shouldResetChromeAutoHide(PlayerInteractionState(), Key.DirectionRight, KeyEventType.KeyDown))
+	}
+
 	@Test fun scrubbingConsumesVerticalKeysAndNeverNavigatesControls() {
 		val scrubbing = PlayerInteractionState(PlayerInteractionMode.SCRUBBING, controlsVisible = true)
 
 		assertEquals(PlayerKeyDecision.Consumed, reducePlayerKey(scrubbing, Key.DirectionUp, true, false))
+		assertEquals(PlayerKeyDecision.HideControls, reducePlayerKey(scrubbing, Key.DirectionDown, true, false))
 		assertEquals(PlayerKeyDecision.MoveScrub(10_000L), reducePlayerKey(scrubbing, Key.DirectionRight, true, false))
 		assertEquals(PlayerKeyDecision.CommitScrub, reducePlayerKey(scrubbing, Key.DirectionCenter, true, false))
 		assertEquals(PlayerKeyDecision.CancelScrub, reducePlayerKey(scrubbing, Key.Escape, true, false))
@@ -68,14 +95,21 @@ class PlayerControlStateTest {
 		)
 	}
 
-	@Test fun backOpensExitDetailsOnlyAfterControlsAreHidden() {
+	@Test fun backExitsVodAfterControlsAreHidden() {
 		assertEquals(
 			PlayerKeyDecision.HideControls,
 			reducePlayerKey(PlayerInteractionState(controlsVisible = true), Key.Back, true, false),
 		)
 		assertEquals(
-			PlayerKeyDecision.OpenExitDetails,
+			PlayerKeyDecision.Exit,
 			reducePlayerKey(PlayerInteractionState(controlsVisible = false), Key.Back, true, false),
+		)
+	}
+
+	@Test fun backFromExplicitExitDetailsReturnsToPlayback() {
+		assertEquals(
+			PlayerKeyDecision.ReturnToPlayback,
+			reducePlayerKey(PlayerInteractionState(PlayerInteractionMode.EXIT_DETAILS), Key.Back, true, false),
 		)
 	}
 

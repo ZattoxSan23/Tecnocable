@@ -21,6 +21,8 @@ sealed interface ProfilesUiState {
         val profiles: List<Profile>,
         val selectedProfileId: String,
         val selectingProfileId: String? = null,
+        val pendingPinProfileId: String? = null,
+        val pinError: String? = null,
     ) : ProfilesUiState
     data object Error : ProfilesUiState
 }
@@ -44,6 +46,39 @@ class ProfilesViewModel @Inject constructor(
     fun selectProfile(profileId: String) {
         val state = _uiState.value as? ProfilesUiState.Success ?: return
         if (selectionJob?.isActive == true || state.profiles.none { it.id == profileId }) return
+        if (state.profiles.first { it.id == profileId }.hasProfilePin) {
+            _uiState.value = state.copy(pendingPinProfileId = profileId, pinError = null)
+            return
+        }
+        activateProfile(profileId)
+    }
+
+    fun submitProfilePin(pin: String) {
+        val state = _uiState.value as? ProfilesUiState.Success ?: return
+        val profileId = state.pendingPinProfileId ?: return
+        if (selectionJob?.isActive == true) return
+        if (pin.length != 4 || !pin.all(Char::isDigit)) {
+            _uiState.value = state.copy(pinError = "Ingresa cuatro dígitos")
+            return
+        }
+        selectionJob = viewModelScope.launch {
+            when (profileRepository.unlockProfile(profileId, pin)) {
+                is AppResult.Success -> {
+                    _uiState.value = state.copy(pendingPinProfileId = null, pinError = null)
+                    activateProfile(profileId)
+                }
+                is AppResult.Failure -> _uiState.value = state.copy(pinError = "PIN incorrecto o acceso no disponible")
+            }
+        }
+    }
+
+    fun cancelProfilePin() {
+        val state = _uiState.value as? ProfilesUiState.Success ?: return
+        _uiState.value = state.copy(pendingPinProfileId = null, pinError = null)
+    }
+
+    private fun activateProfile(profileId: String) {
+        val state = _uiState.value as? ProfilesUiState.Success ?: return
         _uiState.value = state.copy(selectingProfileId = profileId)
         selectionJob = viewModelScope.launch {
             when (profileRepository.setActiveProfile(profileId)) {
@@ -69,7 +104,6 @@ class ProfilesViewModel @Inject constructor(
                 ?: return@launch publishError()
             val profiles = (profileRepository.getProfiles() as? AppResult.Success)?.value
                 ?: return@launch publishError()
-            if (profiles.isEmpty()) return@launch publishError()
             _uiState.value = ProfilesUiState.Success(
                 accountName = session.user.displayName,
                 profiles = profiles,

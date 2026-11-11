@@ -1,5 +1,9 @@
 package com.tecnocable.go.presentation.screens.account
 
+import androidx.compose.foundation.layout.FlowRow
+
+import com.tecnocable.go.presentation.theme.LocalClientLayout
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -39,6 +44,7 @@ import com.tecnocable.go.R
 import com.tecnocable.go.domain.model.ProfileType
 import com.tecnocable.go.presentation.screens.profiles.ProfileAvatar
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
+import com.tecnocable.go.presentation.theme.TecnocableColors
 import com.tecnocable.go.presentation.theme.TvDimensions
 
 @Composable
@@ -75,7 +81,7 @@ fun AccountScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = TecnocableSpacing.xxl, vertical = TecnocableSpacing.xl),
+            .padding(horizontal = LocalClientLayout.current.horizontalPadding, vertical = LocalClientLayout.current.verticalPadding),
     ) {
         Text(
             text = stringResource(R.string.home_wordmark),
@@ -102,33 +108,50 @@ private fun AccountContent(
     val logoutRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { profilesRequester.requestFocus() }
     Column(
-        modifier = Modifier.fillMaxSize().padding(top = TecnocableSpacing.lg).verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize()
+            .padding(top = if (LocalClientLayout.current.short) 40.dp else 56.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
     ) {
         Text(stringResource(R.string.account_title), color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.displayLarge)
-        Row(
+        Text("Consulta tu servicio y administra quién puede usarlo.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.xl),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalClientLayout.current.sectionSpacing),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+            maxItemsInEachRow = if (LocalClientLayout.current.compact) 1 else 2,
         ) {
             Column(
                 modifier = Modifier
-                    .width((LocalConfiguration.current.screenWidthDp * .28f).dp.coerceIn(180.dp, TvDimensions.accountProfileWidth))
+                    .width(if (LocalClientLayout.current.compact) LocalClientLayout.current.width - 32.dp else 240.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(TecnocableSpacing.md),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
             ) {
-                ProfileAvatar(state.profile, Modifier.height(TvDimensions.accountAvatarSize).fillMaxWidth())
+                ProfileAvatar(state.profile, Modifier.size(TvDimensions.accountAvatarSize))
                 Text(state.profile.name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    if (state.profile.type == ProfileType.KIDS) stringResource(R.string.profiles_kids) else stringResource(R.string.profiles_adult),
+                    stringResource(when (state.profile.type) {
+                        ProfileType.ADULT -> R.string.profiles_adult
+                        ProfileType.TEEN -> R.string.profiles_teen
+                        ProfileType.KIDS -> R.string.profiles_kids
+                    }),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md)) {
+            Column(
+                modifier = Modifier.weight(1f)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(TecnocableSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
+            ) {
+                Text("Tu servicio", color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge)
                 AccountFact(stringResource(R.string.account_holder), state.accountName)
                 AccountFact(stringResource(R.string.account_plan), state.planName)
                 AccountFact(stringResource(R.string.account_streams), stringResource(R.string.account_streams_value, state.maxConcurrentStreams))
@@ -136,37 +159,27 @@ private fun AccountContent(
                 AccountFact(stringResource(R.string.account_parental), stringResource(R.string.account_parental_value))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.md)) {
+        Text("Perfiles y seguridad", color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.titleLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 onClick = onOpenProfiles,
-                modifier = Modifier
-                    .focusRequester(profilesRequester)
-                    .focusProperties { right = managementRequester }
-                    .testTag("account-change-profile"),
+                modifier = Modifier.focusRequester(profilesRequester).testTag("account-change-profile"),
             ) {
                 Text(stringResource(R.string.account_change_profile), style = MaterialTheme.typography.labelLarge)
             }
             Button(
                 onClick = onOpenProfileManagement,
-                modifier = Modifier
-                    .focusRequester(managementRequester)
-                    .focusProperties {
-                        left = profilesRequester
-                        right = logoutRequester
-                    }
-                    .testTag("account-manage-profiles"),
+                modifier = Modifier.focusRequester(managementRequester).testTag("account-manage-profiles"),
             ) {
                 Text(stringResource(R.string.account_manage_profiles), style = MaterialTheme.typography.labelLarge)
             }
             Button(
                 onClick = onLogout,
-                modifier = Modifier
-                    .focusRequester(logoutRequester)
-                    .focusProperties { left = managementRequester }
-                    .testTag("account-logout"),
+                modifier = Modifier.focusRequester(logoutRequester).testTag("account-logout"),
                 colors = ButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     focusedContainerColor = MaterialTheme.colorScheme.error,
                     focusedContentColor = MaterialTheme.colorScheme.onError,
                 ),
@@ -182,11 +195,11 @@ private fun AccountContent(
 
 @Composable
 private fun AccountFact(label: String, value: String, emphasized: Boolean = false) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         Text(
             value,
-            color = if (emphasized) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = if (emphasized) TecnocableColors.Success else MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyLarge,
         )
     }

@@ -16,6 +16,8 @@ data class Movie(
     val rating: Double? = null,
     val featured: Boolean = false,
     val trailerUrl: String? = null,
+    val trailerPreviewUrl: String? = null,
+    val trailer: Trailer? = null,
     val advisories: List<ContentAdvisory> = emptyList(),
     val videoPresentation: VideoPresentation? = null,
 ) {

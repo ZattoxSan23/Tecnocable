@@ -29,13 +29,13 @@ class RemotePlaybackRepository @Inject constructor(
             CreatePlaybackDto(
                 profileId = profileId,
                 content = reference,
-                parentalGrant = parental.currentGrantTokenForPlayback(),
+                parentalGrant = parental.currentGrantTokenForPlayback(profileId),
             ),
         )
         PlaybackInfo(
             playbackUrl = result.url,
             expiresAt = runCatching { Instant.parse(result.expiresAt) }.getOrNull(),
-            streamType = when (result.protocol) { "HLS" -> StreamType.HLS; "MP4" -> StreamType.PROGRESSIVE; else -> StreamType.UNKNOWN },
+            streamType = when (result.protocol) { "HLS" -> StreamType.HLS; "MP4" -> StreamType.PROGRESSIVE; "DASH" -> StreamType.DASH; else -> StreamType.UNKNOWN },
             playbackId = result.playbackId,
             heartbeatIntervalSeconds = result.heartbeatIntervalSeconds,
             previewManifestUrl = result.previewThumbnails?.vttUrl,
@@ -62,7 +62,11 @@ class RemotePlaybackRepository @Inject constructor(
     )
 
     override suspend fun heartbeat(playbackId: String): AppResult<Unit> = apiResult { remote.heartbeat(playbackId) }
-    override suspend fun release(playbackId: String): AppResult<Unit> = apiResult { remote.release(playbackId) }
+    override suspend fun release(playbackId: String): AppResult<Unit> = apiResult {
+        try { remote.release(playbackId) } catch (error: RemoteApiException) {
+            if (error.statusCode != 404) throw error
+        }
+    }
 
     private suspend fun <T> apiResult(block: suspend () -> T): AppResult<T> = try {
         AppResult.Success(block())
@@ -72,6 +76,8 @@ class RemotePlaybackRepository @Inject constructor(
         AppResult.Failure(when (error.errorCode) {
             "CONCURRENT_STREAM_LIMIT" -> AppError.ConcurrentStreamLimit
             "PARENTAL_AUTHORIZATION_REQUIRED" -> AppError.ParentalAuthorizationRequired
+            "PROFILE_UNLOCK_REQUIRED" -> AppError.ProfileUnlockRequired
+            "PLAYBACK_NOT_FOUND" -> AppError.PlaybackNotFound
             "PARENTAL_SETUP_REQUIRED" -> AppError.ParentalSetupRequired
             "CONTENT_UNAVAILABLE", "CONTENT_NOT_FOUND" -> AppError.ContentUnavailable
             "UNAUTHORIZED" -> AppError.Unauthorized

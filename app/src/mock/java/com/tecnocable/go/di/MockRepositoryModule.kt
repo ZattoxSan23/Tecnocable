@@ -16,6 +16,7 @@ import com.tecnocable.go.data.mock.MockChannelRepository
 import com.tecnocable.go.data.mock.MockFavoritesRepository
 import com.tecnocable.go.data.mock.MockParentalRepository
 import com.tecnocable.go.data.mock.MockPlaybackRepository
+import com.tecnocable.go.data.mock.MockPlaybackSignalsRepository
 import com.tecnocable.go.data.mock.MockProfileManagementRepository
 import com.tecnocable.go.data.mock.MockProfileRepository
 import com.tecnocable.go.data.mock.MockTopMoviesRepository
@@ -24,6 +25,7 @@ import com.tecnocable.go.domain.repository.ChannelRepository
 import com.tecnocable.go.domain.repository.FavoritesRepository
 import com.tecnocable.go.domain.repository.ParentalRepository
 import com.tecnocable.go.domain.repository.PlaybackRepository
+import com.tecnocable.go.domain.repository.PlaybackSignalsRepository
 import com.tecnocable.go.domain.repository.ProfileRepository
 import com.tecnocable.go.domain.repository.ProfileManagementRepository
 import com.tecnocable.go.domain.repository.TopMoviesRepository
@@ -70,6 +72,8 @@ abstract class MockRepositoryModule {
     @Singleton
     abstract fun bindPlaybackRepository(repository: MockPlaybackRepository): PlaybackRepository
 
+    @Binds @Singleton abstract fun bindPlaybackSignals(repository: MockPlaybackSignalsRepository): PlaybackSignalsRepository
+
     @Binds
     @Singleton
     abstract fun bindFavoritesRepository(repository: MockFavoritesRepository): FavoritesRepository
@@ -79,6 +83,7 @@ abstract class MockRepositoryModule {
     abstract fun bindParentalRepository(repository: MockParentalRepository): ParentalRepository
 
     companion object {
+        @Provides @Singleton fun trailerTelemetry(): com.tecnocable.go.domain.repository.TrailerTelemetry = com.tecnocable.go.domain.repository.TrailerTelemetry { _, _ -> }
         @Provides
         @Singleton
         fun provideDataStore(@ApplicationContext context: Context): DataStore<Preferences> =

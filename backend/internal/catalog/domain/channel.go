@@ -13,6 +13,7 @@ type Channel struct {
 	Category   Category
 	LogoURL    *string
 	ArtworkURL *string
+	LockedArtworkURL *string
 	AgeRating  string
 	Adult      bool
 	Featured   bool

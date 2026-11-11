@@ -1,0 +1,31 @@
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour/0s
+    zz_plan_window_audit_test.go:58: prior=0min resume=19:40 first_due=20:40:00 sold_hour_ad=false
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour/20m0s
+    zz_plan_window_audit_test.go:58: prior=20min resume=19:40 first_due=20:20:00 sold_hour_ad=false
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour/40m0s
+    zz_plan_window_audit_test.go:58: prior=40min resume=19:40 first_due=20:00:00 sold_hour_ad=false
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour/50m0s
+    zz_plan_window_audit_test.go:58: prior=50min resume=19:40 first_due=19:50:00 sold_hour_ad=true
+=== RUN   TestPlanAuditLateViewerAgainstOneSoldHour/1h0m0s
+    zz_plan_window_audit_test.go:58: prior=60min resume=19:40 first_due=19:42:00 sold_hour_ad=true
+--- PASS: TestPlanAuditLateViewerAgainstOneSoldHour (0.57s)
+    --- PASS: TestPlanAuditLateViewerAgainstOneSoldHour/0s (0.13s)
+    --- PASS: TestPlanAuditLateViewerAgainstOneSoldHour/20m0s (0.11s)
+    --- PASS: TestPlanAuditLateViewerAgainstOneSoldHour/40m0s (0.11s)
+    --- PASS: TestPlanAuditLateViewerAgainstOneSoldHour/50m0s (0.11s)
+    --- PASS: TestPlanAuditLateViewerAgainstOneSoldHour/1h0m0s (0.11s)
+=== RUN   TestPlanAuditFourSellersAcrossFortyEligibleProfiles
+    zz_plan_window_audit_test.go:87: 40 homogeneous eligible opportunities -> buyers A/B/C/D = 10/10/10/10; this measures assignments, not visible confirmations
+--- PASS: TestPlanAuditFourSellersAcrossFortyEligibleProfiles (0.19s)
+=== RUN   TestPlanAuditTargetMismatchLeavesReservedShareUnused
+    zz_plan_window_audit_test.go:102: 40 opportunities with A targeting another movie -> A=0 B=10 C=10 D=10 empty=10
+--- PASS: TestPlanAuditTargetMismatchLeavesReservedShareUnused (0.19s)
+=== RUN   TestPlanAuditOneViewerDoesNotSeeAllFourSellers
+    zz_plan_window_audit_test.go:118: one eligible viewer sees one buyer; next buyer must wait another playback interval, not a four-ad block
+--- PASS: TestPlanAuditOneViewerDoesNotSeeAllFourSellers (0.13s)
+=== RUN   TestPlanAuditReadyLabelCanDisagreeWithHourCutoff
+    zz_plan_window_audit_test.go:132: 19:59:45 with a 10s banner: selected, authorization rejected, diagnostics incorrectly still says READY
+--- PASS: TestPlanAuditReadyLabelCanDisagreeWithHourCutoff (0.11s)
+PASS
+ok  	tecnocable-go/backend/internal/advertising/delivery	1.186s

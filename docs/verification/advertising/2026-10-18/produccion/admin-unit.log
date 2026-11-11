@@ -1,0 +1,49 @@
+
+> tecnocable-go-admin@0.1.0 test
+> vitest run src
+
+
+ RUN  v3.2.7 /home/zattoxsan/Documentos/Tecnocable/admin
+
+ ✓ src/main.test.tsx (49 tests) 29ms
+ ✓ src/components/AdBannerCropEditor.test.tsx (7 tests) 5ms
+ ✓ src/bannerCrop.test.ts (15 tests) 17ms
+ ✓ src/adSaleWindow.test.ts (2 tests) 36ms
+ ✓ src/analytics.test.ts (11 tests) 38ms
+ ✓ src/adSimulation.test.ts (3 tests) 28ms
+ ✓ src/adCommercialOptions.test.ts (5 tests) 40ms
+ ✓ src/commercial.test.ts (6 tests) 41ms
+ ✓ src/adSaleSummary.test.ts (13 tests) 52ms
+ ✓ src/components/RatingReview.test.tsx (4 tests) 21ms
+ ✓ src/advertising.test.ts (32 tests) 50ms
+ ✓ src/components/AdSaleCommercialOptions.test.tsx (3 tests) 32ms
+ ✓ src/components/AudienceNavigationTable.test.tsx (3 tests) 47ms
+ ✓ src/components/AdImageGallery.test.tsx (1 test) 71ms
+ ✓ src/adDraftState.test.tsx (8 tests) 134ms
+ ✓ src/search.test.ts (6 tests) 25ms
+ ✓ src/adScheduleChange.test.ts (3 tests) 7ms
+ ✓ src/feedback/ActionFeedback.test.ts (5 tests) 18ms
+ ✓ src/components/AdMaterialLibrary.test.tsx (2 tests) 14ms
+ ✓ src/vodSource.test.ts (16 tests) 11ms
+ ✓ src/components/RatingReviewBatch.test.tsx (3 tests) 17ms
+ ✓ src/adPolicyInput.test.ts (2 tests) 5ms
+ ✓ src/contentOrder.test.ts (3 tests) 19ms
+ ✓ src/adSaleDates.test.ts (7 tests) 8ms
+ ✓ src/operationsApi.test.ts (7 tests) 37ms
+ ✓ src/bannerGif.test.ts (3 tests) 10ms
+ ✓ src/audienceData.test.ts (6 tests) 8ms
+ ✓ src/components/RatingPolicyEditor.test.tsx (1 test) 27ms
+ ✓ src/components/markerTimeline.test.ts (9 tests) 27ms
+ ✓ src/adImageGallery.test.ts (2 tests) 11ms
+ ✓ src/components/TrailerEditor.test.ts (3 tests) 18ms
+ ✓ src/components/sourceVideoURL.test.ts (1 test) 3ms
+ ✓ src/adQuota.test.ts (2 tests) 8ms
+ ✓ src/components/AdSettings.test.ts (1 test) 4ms
+ ✓ src/adActionHelp.test.ts (3 tests) 5ms
+ ✓ src/components/ContentPicker.test.tsx (4 tests) 7ms
+
+ Test Files  36 passed (36)
+      Tests  251 passed (251)
+   Start at  12:14:51
+   Duration  1.56s (transform 1.80s, setup 0ms, collect 5.04s, tests 933ms, environment 14ms, prepare 4.76s)
+

@@ -1,13 +1,14 @@
 package com.tecnocable.go.presentation.theme
 
+
 import androidx.compose.ui.graphics.Color
 import androidx.tv.material3.darkColorScheme
 
 object TecnocableColors {
-    val StreamingBlack = Color(0xFF03070F)
-    val StreamingSurface = Color(0xFF0A1320)
-    val StreamingRaised = Color(0xFF10243B)
-    val Night950 = Color(0xFF03070F)
+    val StreamingBlack = TvDesignTokens.Background
+    val StreamingSurface = TvDesignTokens.Surface
+    val StreamingRaised = TvDesignTokens.Raised
+    val Night950 = TvDesignTokens.Background
     val Night900 = Color(0xFF06101C)
     val Night800 = Color(0xFF0A1B2E)
     val Night700 = Color(0xFF0E2D45)
@@ -21,13 +22,13 @@ object TecnocableColors {
     val Blue500 = Color(0xFF0369A1)
     val Blue400 = Color(0xFF0EA5E9)
 
-    val Cyan500 = Color(0xFF06B6D4)
+    val Cyan500 = TvDesignTokens.Primary
     val Cyan400 = Color(0xFF22D3EE)
-    val Cyan300 = Color(0xFF67E8F9)
+    val Cyan300 = TvDesignTokens.Focus
     val Cyan200 = Color(0xFFA5F3FC)
 
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFFCBD5E1)
+    val TextPrimary = TvDesignTokens.Text
+    val TextSecondary = TvDesignTokens.SecondaryText
     val TextMuted = Color(0xFF94A3B8)
     val TextDisabled = Color(0xFF64748B)
 
@@ -51,10 +52,10 @@ val TecnocableColorScheme = darkColorScheme(
     onTertiary = TecnocableColors.Night950,
     background = TecnocableColors.Night950,
     onBackground = TecnocableColors.TextPrimary,
-    surface = TecnocableColors.Night900,
+    surface = TecnocableColors.StreamingSurface,
     onSurface = TecnocableColors.TextPrimary,
-    surfaceVariant = TecnocableColors.Night800,
+    surfaceVariant = TecnocableColors.StreamingRaised,
     onSurfaceVariant = TecnocableColors.TextSecondary,
     error = TecnocableColors.Error,
-    onError = TecnocableColors.TextPrimary,
+    onError = TecnocableColors.Night950,
 )

@@ -1,0 +1,8 @@
+=== RUN   TestExtendQuotaPreservesConfirmedHistoryAndProfileRules
+=== RUN   TestExtendQuotaPreservesConfirmedHistoryAndProfileRules/IMPRESSIONS
+=== RUN   TestExtendQuotaPreservesConfirmedHistoryAndProfileRules/REACH
+--- PASS: TestExtendQuotaPreservesConfirmedHistoryAndProfileRules (0.36s)
+    --- PASS: TestExtendQuotaPreservesConfirmedHistoryAndProfileRules/IMPRESSIONS (0.18s)
+    --- PASS: TestExtendQuotaPreservesConfirmedHistoryAndProfileRules/REACH (0.17s)
+PASS
+ok  	tecnocable-go/backend/internal/advertising/delivery	1.371s

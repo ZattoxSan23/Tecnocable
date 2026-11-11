@@ -20,18 +20,56 @@ class AndroidKeystoreTokenStore @Inject constructor(
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
     override suspend fun save(accessToken: String, refreshToken: String) {
-        preferences.edit()
+        save(accessToken, refreshToken, null)
+    }
+
+    override suspend fun save(accessToken: String, refreshToken: String, sessionId: String?) {
+        val editor = preferences.edit()
             .putString(ACCESS_TOKEN, encrypt(accessToken))
             .putString(REFRESH_TOKEN, encrypt(refreshToken))
-            .apply()
+        if (sessionId.isNullOrBlank()) editor.remove(SESSION_ID)
+        else editor.putString(SESSION_ID, encrypt(sessionId))
+        editor.apply()
     }
 
     override suspend fun accessToken(): String? = decryptStored(ACCESS_TOKEN)
 
     override suspend fun refreshToken(): String? = decryptStored(REFRESH_TOKEN)
 
+    override fun sessionId(): String? = decryptStored(SESSION_ID)
+
+    fun saveProfileUnlock(profileId: String, sessionId: String, token: String) {
+        if (profileId.isBlank() || sessionId.isBlank() || token.isBlank()) return
+        preferences.edit().putString(profileUnlockKey(profileId), encrypt("$sessionId\n$token")).apply()
+    }
+
+    fun profileUnlock(profileId: String, sessionId: String): String? {
+        if (profileId.isBlank() || sessionId.isBlank()) return null
+        val encoded = preferences.getString(profileUnlockKey(profileId), null) ?: return null
+        val (storedSessionId, token) = runCatching { decrypt(encoded).split('\n', limit = 2) }
+            .getOrNull()?.takeIf { it.size == 2 } ?: run {
+                preferences.edit().remove(profileUnlockKey(profileId)).apply()
+                return null
+            }
+        return token.takeIf { storedSessionId == sessionId && token.isNotBlank() }
+    }
+
+    fun clearProfileUnlock(profileId: String) {
+        preferences.edit().remove(profileUnlockKey(profileId)).apply()
+    }
+
+    fun hasProfileUnlock(): Boolean = preferences.all.keys.any { it.startsWith(PROFILE_UNLOCK_PREFIX) }
+
+    fun clearProfileUnlocks() {
+        val editor = preferences.edit()
+        preferences.all.keys.filter { it.startsWith(PROFILE_UNLOCK_PREFIX) }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
     override suspend fun clear() {
-        preferences.edit().remove(ACCESS_TOKEN).remove(REFRESH_TOKEN).apply()
+        val editor = preferences.edit().remove(ACCESS_TOKEN).remove(REFRESH_TOKEN).remove(SESSION_ID)
+        preferences.all.keys.filter { it.startsWith(PROFILE_UNLOCK_PREFIX) }.forEach { editor.remove(it) }
+        editor.apply()
     }
 
     private fun decryptStored(key: String): String? {
@@ -76,10 +114,15 @@ class AndroidKeystoreTokenStore @Inject constructor(
         return generator.generateKey()
     }
 
+    private fun profileUnlockKey(profileId: String): String =
+        PROFILE_UNLOCK_PREFIX + Base64.encodeToString(profileId.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
     private companion object {
         const val PREFERENCES_NAME = "tecnocable_secure_tokens"
         const val ACCESS_TOKEN = "access_token"
         const val REFRESH_TOKEN = "refresh_token"
+        const val SESSION_ID = "session_id"
+        const val PROFILE_UNLOCK_PREFIX = "profile_unlock_"
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "tecnocable_go_auth_tokens_v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

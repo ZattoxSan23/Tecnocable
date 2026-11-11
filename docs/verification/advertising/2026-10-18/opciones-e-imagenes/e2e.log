@@ -1,0 +1,405 @@
+
+> tecnocable-go-admin@0.1.0 test:e2e
+> node e2e/run.mjs
+
+time="2026-10-18T11:12:33-05:00" level=warning msg="Docker Compose requires buildx plugin to be installed"
+ Image tcgo-ads-e2e-admin Building 
+ Image tcgo-ads-e2e-api Building 
+ Image tcgo-ads-e2e-api Building 
+ Image tcgo-ads-e2e-admin Building 
+Sending build context to Docker daemon  424.6kB
+Step 1/18 : FROM golang:1.27-alpine AS build
+Sending build context to Docker daemon  524.4kB ---> 4c9fe60190a2
+Step 2/18 : WORKDIR /src
+ ---> Using cache
+ ---> 0f9f2e729c19
+Step 3/18 : COPY go.mod go.sum ./
+Sending build context to Docker daemon  2.107MB ---> Using cache
+ ---> 523f17984cda
+Step 4/18 : RUN go mod download
+ ---> Using cache
+ ---> d377cc2007fc
+Step 5/18 : COPY . .
+Sending build context to Docker daemon  3.684MBSending build context to Docker daemon  4.743MBSending build context to Docker daemon  6.316MBSending build context to Docker daemon  7.365MBSending build context to Docker daemon  8.414MBSending build context to Docker daemon  9.987MBSending build context to Docker daemon  11.04MBSending build context to Docker daemon  14.73MBSending build context to Docker daemon  17.35MBSending build context to Docker daemon  18.93MBSending build context to Docker daemon  19.85MB
+Step 1/11 : FROM node:22-alpine AS build
+ ---> c610fcdfb1d5
+Step 2/11 : WORKDIR /app
+ ---> Using cache
+ ---> cb69956163b1
+Step 3/11 : COPY admin/package.json admin/package-lock.json ./
+ ---> Using cache
+ ---> 14a190ebdefc
+Step 4/11 : RUN npm ci --no-audit --no-fund
+ ---> Using cache
+ ---> 176ab6d4dba3
+Step 5/11 : COPY admin/ .
+ ---> ecd4c5ddbbe3
+Step 6/11 : RUN npm run build
+ ---> Running in fc0d77ab2aab
+
+> tecnocable-go-admin@0.1.0 build
+> tsc -b && vite build
+
+ ---> 549944d1dc3c
+Step 6/18 : RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tecnocable-go-api ./cmd/api
+ ---> Running in 37b8e17fbe5b
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 84 modules transformed.
+rendering chunks...
+computing gzip size...
+[91m
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+[0mdist/index.html                     0.38 kB │ gzip:   0.27 kB
+dist/assets/index-By8uMgcw.css     54.89 kB │ gzip:  11.56 kB
+dist/assets/index-g5spuJ93.js   1,121.68 kB │ gzip: 342.76 kB
+✓ built in 3.50s
+[91mnpm notice
+npm notice New major version of npm available! 10.9.8 -> 12.2.0
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.0
+npm notice To update run: npm install -g npm@12.2.0
+npm notice
+[0m ---> Removed intermediate container fc0d77ab2aab
+ ---> 9e8bc77c3312
+Step 7/11 : FROM nginx:1.28.0-alpine3.21
+ ---> 30f1c0d78e0a
+Step 8/11 : COPY --from=build /app/dist /usr/share/nginx/html
+ ---> 5d1b0106c187
+Step 9/11 : COPY admin/public/tecnocable-logo.png /usr/share/nginx/html/tecnocable-logo.png
+ ---> 8b4c93e914a7
+Step 10/11 : COPY admin/nginx.conf /etc/nginx/conf.d/default.conf
+ ---> e31122dd0672
+Step 11/11 : LABEL com.docker.compose.image.builder=classic
+ ---> Running in d558b59280e6
+ ---> Removed intermediate container d558b59280e6
+ ---> f66e1533637c
+Successfully built f66e1533637c
+Successfully tagged tcgo-ads-e2e-admin:latest
+ Image tcgo-ads-e2e-admin Built 
+ Image tcgo-ads-e2e-admin Built 
+ ---> Removed intermediate container 37b8e17fbe5b
+ ---> 847ddae8dc4b
+Step 7/18 : RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/tecnocable-go-media-analyzer ./cmd/media-analyzer
+ ---> Running in 46ef194301bf
+ ---> Removed intermediate container 46ef194301bf
+ ---> 7f42f64fbcbb
+Step 8/18 : FROM alpine:3.23
+ ---> fd791d74b689
+Step 9/18 : RUN addgroup -S tecnocable && adduser -S tecnocable -G tecnocable
+ ---> Using cache
+ ---> 4883b700e945
+Step 10/18 : RUN apk add --no-cache ffmpeg chromaprint tzdata
+ ---> Using cache
+ ---> 69352d7cacff
+Step 11/18 : WORKDIR /app
+ ---> Using cache
+ ---> 2db0369c0d08
+Step 12/18 : COPY --from=build /out/tecnocable-go-api /usr/local/bin/tecnocable-go-api
+ ---> 8c1ce2dbcfcf
+Step 13/18 : COPY --from=build /out/tecnocable-go-media-analyzer /usr/local/bin/tecnocable-go-media-analyzer
+ ---> 3a4dc5af9e01
+Step 14/18 : COPY migrations ./migrations
+ ---> 7223268e46df
+Step 15/18 : USER tecnocable
+ ---> Running in 93f13743ccdb
+ ---> Removed intermediate container 93f13743ccdb
+ ---> 562ca2d3a43f
+Step 16/18 : EXPOSE 8080
+ ---> Running in 78c883a40161
+ ---> Removed intermediate container 78c883a40161
+ ---> 1f4599ebddcd
+Step 17/18 : ENTRYPOINT ["/usr/local/bin/tecnocable-go-api"]
+ ---> Running in d5443b04c565
+ ---> Removed intermediate container d5443b04c565
+ ---> b67da5a66cb8
+Step 18/18 : LABEL com.docker.compose.image.builder=classic
+ ---> Running in 90ee8f14cfdb
+ ---> Removed intermediate container 90ee8f14cfdb
+ ---> f6e13eb1ea50
+Successfully built f6e13eb1ea50
+Successfully tagged tcgo-ads-e2e-api:latest
+ Image tcgo-ads-e2e-api Built 
+ Image tcgo-ads-e2e-api Built 
+ Network tcgo-ads-e2e_default Creating 
+ Network tcgo-ads-e2e_default Creating 
+ Network tcgo-ads-e2e_default Created 
+ Network tcgo-ads-e2e_default Created 
+ Container tcgo-ads-e2e-admin-1 Creating 
+ Container tcgo-ads-e2e-redis-1 Creating 
+ Container tcgo-ads-e2e-postgres-1 Creating 
+ Container tcgo-ads-e2e-minio-1 Creating 
+ Container tcgo-ads-e2e-minio-1 Created 
+ Container tcgo-ads-e2e-minio-init-1 Creating 
+ Container tcgo-ads-e2e-admin-1 Created 
+ Container tcgo-ads-e2e-redis-1 Created 
+ Container tcgo-ads-e2e-postgres-1 Created 
+ Container tcgo-ads-e2e-minio-init-1 Created 
+ Container tcgo-ads-e2e-api-1 Creating 
+ Container tcgo-ads-e2e-api-1 Created 
+ Container tcgo-ads-e2e-nginx-1 Creating 
+ Container tcgo-ads-e2e-nginx-1 Created 
+ Container tcgo-ads-e2e-minio-1 Starting 
+ Container tcgo-ads-e2e-redis-1 Starting 
+ Container tcgo-ads-e2e-postgres-1 Starting 
+ Container tcgo-ads-e2e-admin-1 Starting 
+ Container tcgo-ads-e2e-postgres-1 Started 
+ Container tcgo-ads-e2e-redis-1 Started 
+ Container tcgo-ads-e2e-minio-1 Started 
+ Container tcgo-ads-e2e-minio-1 Waiting 
+ Container tcgo-ads-e2e-admin-1 Started 
+ Container tcgo-ads-e2e-minio-1 Healthy 
+ Container tcgo-ads-e2e-minio-init-1 Starting 
+ Container tcgo-ads-e2e-minio-init-1 Started 
+ Container tcgo-ads-e2e-redis-1 Waiting 
+ Container tcgo-ads-e2e-minio-init-1 Waiting 
+ Container tcgo-ads-e2e-postgres-1 Waiting 
+ Container tcgo-ads-e2e-redis-1 Healthy 
+ Container tcgo-ads-e2e-postgres-1 Healthy 
+ Container tcgo-ads-e2e-minio-init-1 Exited 
+ Container tcgo-ads-e2e-api-1 Starting 
+ Container tcgo-ads-e2e-api-1 Started 
+ Container tcgo-ads-e2e-nginx-1 Starting 
+ Container tcgo-ads-e2e-nginx-1 Started 
+TAP version 13
+# Subtest: biblioteca muestra un archivo una vez y reutilizarlo no sube otra imagen
+ok 1 - biblioteca muestra un archivo una vez y reutilizarlo no sube otra imagen
+  ---
+  duration_ms: 1142.021328
+  type: 'test'
+  ...
+# Subtest: participaciones guarda precio total y repetición antes de reservar
+ok 2 - participaciones guarda precio total y repetición antes de reservar
+  ---
+  duration_ms: 2104.658749
+  type: 'test'
+  ...
+# Subtest: cambiar modalidad muestra solo ritmo o repetición que realmente aplica
+ok 3 - cambiar modalidad muestra solo ritmo o repetición que realmente aplica
+  ---
+  duration_ms: 939.203271
+  type: 'test'
+  ...
+# Subtest: una fecha y una franja generan las horas exactas sin pedir la hora dos veces
+ok 4 - una fecha y una franja generan las horas exactas sin pedir la hora dos veces
+  ---
+  duration_ms: 1708.96521
+  type: 'test'
+  ...
+# Subtest: capacidades incompletas explican el problema y permiten consultar ventas
+ok 5 - capacidades incompletas explican el problema y permiten consultar ventas
+  ---
+  duration_ms: 594.872182
+  type: 'test'
+  ...
+# Subtest: una revisión de política anterior se rechaza y la revisión nueva permite activar
+ok 6 - una revisión de política anterior se rechaza y la revisión nueva permite activar
+  ---
+  duration_ms: 662.321285
+  type: 'test'
+  ...
+# Subtest: guardar plantillas conserva un intervalo pendiente
+ok 7 - guardar plantillas conserva un intervalo pendiente
+  ---
+  duration_ms: 1005.546799
+  type: 'test'
+  ...
+# Subtest: La franja vendida y el consumo previo se simulan sin crear entregas
+ok 8 - La franja vendida y el consumo previo se simulan sin crear entregas
+  ---
+  duration_ms: 700.018033
+  type: 'test'
+  ...
+# Subtest: Publicidad: navegador y contratos contra servicios aislados
+    # Subtest: reglas mínimas, cambios simultáneos y rechazo sin permiso
+    ok 1 - reglas mínimas, cambios simultáneos y rechazo sin permiso
+      ---
+      duration_ms: 152.127283
+      type: 'test'
+      ...
+    # Subtest: reservas reintentadas, cuatro empresas y exclusividad
+    ok 2 - reservas reintentadas, cuatro empresas y exclusividad
+      ---
+      duration_ms: 157.582429
+      type: 'test'
+      ...
+    # Subtest: calendario usa la versión publicada y devuelve las horas en conflicto
+    ok 3 - calendario usa la versión publicada y devuelve las horas en conflicto
+      ---
+      duration_ms: 45.485555
+      type: 'test'
+      ...
+    # Subtest: apariciones y perfiles: 59:59 no entrega, una hora permite y la meta cierra una vez
+    ok 4 - apariciones y perfiles: 59:59 no entrega, una hora permite y la meta cierra una vez
+      ---
+      duration_ms: 4650.21908
+      type: 'test'
+      ...
+    # Subtest: resultados agrupan perfiles repetidos entre horas y ventas de una empresa
+    ok 5 - resultados agrupan perfiles repetidos entre horas y ventas de una empresa
+      ---
+      duration_ms: 381.118795
+      type: 'test'
+      ...
+    1..5
+ok 9 - Publicidad: navegador y contratos contra servicios aislados
+  ---
+  duration_ms: 5910.969776
+  type: 'test'
+  ...
+# Subtest: editar y eliminar una imagen sin ventas desde el asistente
+ok 10 - editar y eliminar una imagen sin ventas desde el asistente
+  ---
+  duration_ms: 1112.706484
+  type: 'test'
+  ...
+# Subtest: una venta vinculada protege la imagen frente a eliminación definitiva
+ok 11 - una venta vinculada protege la imagen frente a eliminación definitiva
+  ---
+  duration_ms: 541.844266
+  type: 'test'
+  ...
+# Subtest: GIF conserva movimiento, MIME y confirmación visible desde la web
+ok 12 - GIF conserva movimiento, MIME y confirmación visible desde la web
+  ---
+  duration_ms: 1201.865
+  type: 'test'
+  ...
+# Subtest: subir imagen no pide ubicación, destino ni calendario
+ok 13 - subir imagen no pide ubicación, destino ni calendario
+  ---
+  duration_ms: 552.622365
+  type: 'test'
+  ...
+# Subtest: el asistente configura ubicación y destino sin alterar una imagen ya publicada
+ok 14 - el asistente configura ubicación y destino sin alterar una imagen ya publicada
+  ---
+  duration_ms: 897.925409
+  type: 'test'
+  ...
+# Subtest: Operador: crea y retoma publicidad desde la web
+    # Subtest: pasos comprensibles, navegación conserva el borrador y meta explícita
+    ok 1 - pasos comprensibles, navegación conserva el borrador y meta explícita
+      ---
+      duration_ms: 1059.598916
+      type: 'test'
+      ...
+    # Subtest: doble clic y respuesta perdida conservan una sola venta
+    ok 2 - doble clic y respuesta perdida conservan una sola venta
+      ---
+      duration_ms: 312.092914
+      type: 'test'
+      ...
+    # Subtest: la búsqueda encuentra el borrador y permite retomarlo después de recargar
+    ok 3 - la búsqueda encuentra el borrador y permite retomarlo después de recargar
+      ---
+      duration_ms: 572.348394
+      type: 'test'
+      ...
+    # Subtest: una venta guardada sin entregas cambia modalidad y fechas desde el asistente
+    ok 4 - una venta guardada sin entregas cambia modalidad y fechas desde el asistente
+      ---
+      duration_ms: 456.29222
+      type: 'test'
+      ...
+    # Subtest: la revisión final activa la venta guardada
+    ok 5 - la revisión final activa la venta guardada
+      ---
+      duration_ms: 603.653332
+      type: 'test'
+      ...
+    # Subtest: exclusividad de cuatro y seis partes se reserva y revisa antes de activar
+    ok 6 - exclusividad de cuatro y seis partes se reserva y revisa antes de activar
+      ---
+      duration_ms: 1310.09055
+      type: 'test'
+      ...
+    # Subtest: rechazo definitivo de reserva pendiente permite corregir horario y volver a reservar
+    ok 7 - rechazo definitivo de reserva pendiente permite corregir horario y volver a reservar
+      ---
+      duration_ms: 1387.711491
+      type: 'test'
+      ...
+    # Subtest: una reserva pendiente del calendario se recupera al volver a la sección
+    ok 8 - una reserva pendiente del calendario se recupera al volver a la sección
+      ---
+      duration_ms: 1150.269917
+      type: 'test'
+      ...
+    # Subtest: resultados y CSV comparten el corte; un fallo de red conserva la última respuesta
+    ok 9 - resultados y CSV comparten el corte; un fallo de red conserva la última respuesta
+      ---
+      duration_ms: 762.513635
+      type: 'test'
+      ...
+    # Subtest: pantalla estrecha, ampliación y teclado mantienen controles utilizables
+    ok 10 - pantalla estrecha, ampliación y teclado mantienen controles utilizables
+      ---
+      duration_ms: 198.565903
+      type: 'test'
+      ...
+    # Subtest: simulación sin efectos reales y resolución explícita de cambios simultáneos
+    ok 11 - simulación sin efectos reales y resolución explícita de cambios simultáneos
+      ---
+      duration_ms: 599.96758
+      type: 'test'
+      ...
+    # Subtest: una sesión vencida durante creación explica el acceso y permite retomar el borrador
+    ok 12 - una sesión vencida durante creación explica el acceso y permite retomar el borrador
+      ---
+      duration_ms: 1059.499995
+      type: 'test'
+      ...
+    # Subtest: una venta con reservas ofrece iniciar otra sin alterar el contrato original
+    ok 13 - una venta con reservas ofrece iniciar otra sin alterar el contrato original
+      ---
+      duration_ms: 541.471633
+      type: 'test'
+      ...
+    1..13
+ok 15 - Operador: crea y retoma publicidad desde la web
+  ---
+  duration_ms: 10590.599681
+  type: 'test'
+  ...
+1..15
+# tests 33
+# suites 0
+# pass 33
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 30293.632281
+ Container tcgo-ads-e2e-nginx-1 Stopping 
+ Container tcgo-ads-e2e-nginx-1 Stopped 
+ Container tcgo-ads-e2e-nginx-1 Removing 
+ Container tcgo-ads-e2e-nginx-1 Removed 
+ Container tcgo-ads-e2e-api-1 Stopping 
+ Container tcgo-ads-e2e-admin-1 Stopping 
+ Container tcgo-ads-e2e-api-1 Stopped 
+ Container tcgo-ads-e2e-api-1 Removing 
+ Container tcgo-ads-e2e-admin-1 Stopped 
+ Container tcgo-ads-e2e-admin-1 Removing 
+ Container tcgo-ads-e2e-api-1 Removed 
+ Container tcgo-ads-e2e-minio-init-1 Stopping 
+ Container tcgo-ads-e2e-redis-1 Stopping 
+ Container tcgo-ads-e2e-postgres-1 Stopping 
+ Container tcgo-ads-e2e-minio-init-1 Stopped 
+ Container tcgo-ads-e2e-minio-init-1 Removing 
+ Container tcgo-ads-e2e-admin-1 Removed 
+ Container tcgo-ads-e2e-postgres-1 Stopped 
+ Container tcgo-ads-e2e-postgres-1 Removing 
+ Container tcgo-ads-e2e-redis-1 Stopped 
+ Container tcgo-ads-e2e-redis-1 Removing 
+ Container tcgo-ads-e2e-minio-init-1 Removed 
+ Container tcgo-ads-e2e-minio-1 Stopping 
+ Container tcgo-ads-e2e-postgres-1 Removed 
+ Container tcgo-ads-e2e-redis-1 Removed 
+ Container tcgo-ads-e2e-minio-1 Stopped 
+ Container tcgo-ads-e2e-minio-1 Removing 
+ Container tcgo-ads-e2e-minio-1 Removed 
+ Network tcgo-ads-e2e_default Removing 
+ Network tcgo-ads-e2e_default Removed 

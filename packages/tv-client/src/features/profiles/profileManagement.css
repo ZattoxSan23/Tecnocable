@@ -1,0 +1,66 @@
+.management-screen{min-height:100vh;padding:30px 5%;background:#03070f;color:#f8fafc}
+.management-screen>.brand{margin-bottom:24px}
+.management-screen h1{font-size:48px;line-height:1.1;margin:24px 0 16px}
+.management-screen h2{font-size:26px;margin:0 0 16px}
+.management-screen button:active{transform:scale(.97)}
+.management-auth{display:flex;flex-direction:column}
+.management-auth-card{align-self:center;margin:auto 0;width:min(620px,100%);padding:32px;background:#0a1320;border:1px solid #10243b;border-radius:18px}
+.management-auth-card h1{font-size:34px;margin:0 0 12px}
+.management-auth-card>p,.management-subtitle{color:#cbd5e1;font-size:20px;line-height:1.45;margin:0 0 24px}
+.management-form{display:flex;flex-direction:column;align-items:flex-start;gap:20px;width:min(100%,1080px)}
+.management-form label{display:flex;flex-direction:column;gap:8px;width:min(100%,620px);font-size:20px;font-weight:600}
+.management-form input,.management-form select{width:100%;min-width:0;min-height:64px;color:#f8fafc;background:#10243b;border:1px solid #31516b;border-radius:8px;padding:14px 16px;font:inherit;font-weight:400}
+.management-form input:focus-visible,.management-form select:focus-visible{outline:3px solid #67e8f9;outline-offset:2px}
+.management-form input::placeholder{color:#94a3b8}
+.management-form .error{margin:0}
+.management-content{max-width:1080px;margin:0 auto}
+.management-profiles{display:flex;gap:16px;overflow-x:auto;padding:8px 5px 24px;margin:8px 0 16px;scrollbar-color:#31516b transparent}
+.management-profile{flex:none;display:flex;flex-direction:column;align-items:center;gap:12px;width:208px;height:248px;padding:16px;background:#10243b;color:#f8fafc;border:3px solid transparent;border-radius:16px;transition:none}
+.management-profile:hover,.management-profile:focus-visible{background:#0a1320;border-color:#67e8f9;transform:none;outline:none;box-shadow:0 0 20px #06b6d45c}
+.management-profile .avatar{width:136px;height:136px;font-size:58px}
+.management-profile strong{font-size:22px;max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.management-profile small{font-size:17px;font-weight:400;color:#cbd5e1}
+.management-profile:focus-visible small{color:#67e8f9}
+.management-actions,.management-choices{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.management-actions button{min-height:56px}
+.management-editor .management-form{gap:22px}
+.management-label{display:block;margin-bottom:10px;color:#cbd5e1;font-size:19px;font-weight:600}
+.management-choices button{min-height:52px;background:#10243b;color:#f8fafc;border:1px solid #31516b}
+.management-choices button.selected{background:#165390;border-color:#67e8f9}
+.management-choices button:focus-visible{background:#06b6d4;color:#03070f}
+.management-security{margin-top:38px;padding-top:24px;border-top:1px solid #31516b}
+.management-adult-pin-form{margin-top:22px}
+.management-adult-pin-form label{max-width:420px}
+.management-notice{color:#67e8f9;font-size:20px}
+.management-pin-screen{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:calc(100vh - 120px);text-align:center}
+.management-pin-screen h1{font-size:42px}
+.management-pin-screen p[aria-label]{font-size:34px;letter-spacing:.25em;color:#67e8f9}
+.management-keypad{display:grid;grid-template-columns:repeat(3,92px);gap:12px;margin:16px 0 24px}
+.management-keypad button{min-height:60px;padding:8px}
+@media(max-height:760px){.management-auth-card{margin:32px auto}.management-pin-screen{min-height:auto}}
+@media(min-width:1600px){
+  .management-screen{padding:45px 5%}
+  .management-screen>.brand{font-size:27px}
+  .management-screen h1{font-size:70px}
+  .management-auth-card{width:min(930px,100%);padding:48px;border-radius:24px}
+  .management-auth-card h1{font-size:48px;margin-bottom:18px}
+  .management-auth-card>p,.management-subtitle{font-size:27px;margin-bottom:30px}
+  .management-auth-card .management-form{gap:25px}
+  .management-form{width:100%;max-width:none}
+  .management-form label{width:100%;max-width:none;font-size:24px}
+  .management-adult-pin-form label{max-width:630px}
+  .management-form input,.management-form select{min-height:82px;font-size:24px}
+  .management-content{max-width:1620px}
+  .management-profile{width:312px;height:372px;padding:24px;gap:18px}
+  .management-profile .avatar{width:204px;height:204px;font-size:87px}
+  .management-profile strong{font-size:30px}
+  .management-profile small{font-size:24px}
+  .management-actions button,.management-choices button{min-height:70px;font-size:24px}
+  .management-choices{gap:18px}
+  .management-label{font-size:24px}
+  .management-security h2{font-size:34px}
+  .management-pin-screen h1{font-size:60px}
+  .management-pin-screen p[aria-label]{font-size:48px}
+  .management-keypad{grid-template-columns:repeat(3,138px);gap:18px}
+  .management-keypad button{min-height:84px;font-size:30px}
+}

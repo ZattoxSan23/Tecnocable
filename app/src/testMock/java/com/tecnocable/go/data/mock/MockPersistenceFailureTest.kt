@@ -75,6 +75,6 @@ class MockPersistenceFailureTest {
     ) : FavoritesStore {
         override fun observeFavoriteIds(profileId: String): Flow<Set<String>> = emptyFlow()
 
-        override suspend fun setFavorite(profileId: String, channelId: String, favorite: Boolean) = throw error
+        override suspend fun setFavorite(profileId: String, contentId: String, favorite: Boolean) = throw error
     }
 }

@@ -54,7 +54,9 @@ func (broker *EventBroker) ServeHTTP(response nethttp.ResponseWriter, request *n
 	response.Header().Set("X-Accel-Buffering", "no")
 	updates, unsubscribe := broker.subscribe()
 	defer unsubscribe()
-	_, _ = fmt.Fprint(response, "retry: 3000\n\n")
+	// A reconnect always re-reads the authorized catalog, covering Pub/Sub
+	// notifications missed while this client or an API replica was offline.
+	_, _ = fmt.Fprint(response, "retry: 3000\n\nevent: catalog\ndata: refresh\n\n")
 	flusher.Flush()
 
 	heartbeat := time.NewTicker(20 * time.Second)

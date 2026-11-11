@@ -21,3 +21,14 @@ func TestListReturnsProfileMetadata(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestAdultPINIndicatorIsOnlyReturnedForAdults(t *testing.T) {
+	adult := profileResponse(authdomain.Profile{Type: authdomain.ProfileAdult, AdultPINConfigured: true})
+	if adult["adult_pin_configured"] != true {
+		t.Fatalf("adult indicator = %v", adult)
+	}
+	child := profileResponse(authdomain.Profile{Type: authdomain.ProfileKids})
+	if _, exists := child["adult_pin_configured"]; exists {
+		t.Fatalf("child exposed adult indicator: %v", child)
+	}
+}

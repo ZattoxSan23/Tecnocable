@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.util.Log
 import android.view.WindowManager
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -82,33 +83,37 @@ import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.border
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.tecnocable.go.BuildConfig
+import com.tecnocable.go.presentation.advertising.AuthorizedPlaybackAd
+import com.tecnocable.go.presentation.advertising.PlaybackDeliveryViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.compose.PlayerSurface
+import com.tecnocable.go.presentation.screens.player.components.AspectRatioPlayerSurface
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.tecnocable.go.R
 import com.tecnocable.go.domain.model.PlaybackInfo
-import com.tecnocable.go.domain.model.StreamType
 import com.tecnocable.go.presentation.screens.player.components.PlayerControlsOverlay
 import com.tecnocable.go.presentation.screens.player.components.PlayerExitDetails
 import com.tecnocable.go.presentation.screens.player.components.PlayerMetadataOverlay
 import com.tecnocable.go.presentation.screens.player.components.PlayerOptionsSheet
+import com.tecnocable.go.presentation.screens.player.components.PlayerSkipMarkerButton
 import com.tecnocable.go.presentation.screens.player.components.NextEpisodeCard
 import com.tecnocable.go.presentation.screens.player.components.ScrubbingPreview
 import com.tecnocable.go.presentation.screens.player.components.cueForPosition
 import com.tecnocable.go.presentation.theme.TecnocableColors
+import kotlinx.coroutines.delay
 import com.tecnocable.go.presentation.theme.TecnocableSpacing
 import java.time.Duration
 import java.time.Instant
@@ -125,6 +130,7 @@ fun PlayerRoute(
     onPlayNextEpisode: (String) -> Unit = {},
     onOpenSeries: (String) -> Unit = {},
     onOpenProfileManagement: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -137,6 +143,7 @@ fun PlayerRoute(
         onPlayNextEpisode = onPlayNextEpisode,
         onOpenSeries = onOpenSeries,
         onOpenProfileManagement = onOpenProfileManagement,
+        onOpenLogin = onOpenLogin,
         onBack = onBack,
         viewModel = viewModel,
     )
@@ -148,10 +155,11 @@ fun PlayerScreen(
     onRetry: () -> Unit,
     onSubmitParentalPin: (String) -> Unit = {},
     onHeartbeat: () -> Unit = {},
-    onReleasePlayback: () -> Unit = {},
+    onReleasePlayback: (String?) -> Unit = {},
     onPlayNextEpisode: (String) -> Unit = {},
     onOpenSeries: (String) -> Unit = {},
     onOpenProfileManagement: () -> Unit = {},
+    onOpenLogin: () -> Unit = {},
     onBack: () -> Unit = {},
     viewModel: PlayerViewModel? = null,
 ) {
@@ -170,7 +178,9 @@ fun PlayerScreen(
         )
         is PlayerUiState.ParentalUnlock -> ParentalUnlockScreen(uiState, onSubmitParentalPin)
         is PlayerUiState.ParentalSetup -> ParentalSetupScreen(uiState, onOpenProfileManagement, onRetry)
-        is PlayerUiState.Denied -> PlayerFailure(messageText(uiState.message), onRetry)
+        is PlayerUiState.Denied -> if (uiState.message == PlayerUiMessage.SessionExpired) {
+            PlayerFailure(messageText(uiState.message), onOpenLogin, R.string.player_sign_in, "player-sign-in")
+        } else PlayerFailure(messageText(uiState.message), onRetry)
         is PlayerUiState.Error -> PlayerFailure(messageText(uiState.message), onRetry)
     }
 }
@@ -265,7 +275,7 @@ private fun ParentalUnlockScreen(
         ) {
             AgeRatingBadge(state.content.ageRating)
             Text(
-                text = stringResource(R.string.parental_title),
+                text = if (state.profileEntry) "Desbloquea tu perfil para continuar" else stringResource(R.string.parental_title),
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.displayLarge,
             )
@@ -275,7 +285,7 @@ private fun ParentalUnlockScreen(
                 style = MaterialTheme.typography.titleLarge,
             )
             Text(
-                text = stringResource(R.string.parental_supporting),
+                text = if (state.profileEntry) "Ingresa el PIN de entrada de este perfil. Tu tiempo de reproducción acumulado se conserva." else stringResource(R.string.parental_supporting),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -285,7 +295,7 @@ private fun ParentalUnlockScreen(
             verticalArrangement = Arrangement.spacedBy(TecnocableSpacing.md),
         ) {
             Text(
-                text = stringResource(R.string.parental_pin_label),
+                text = if (state.profileEntry) "PIN del perfil" else stringResource(R.string.parental_pin_label),
                 color = MaterialTheme.colorScheme.onBackground,
                 style = MaterialTheme.typography.labelLarge,
             )
@@ -303,7 +313,7 @@ private fun ParentalUnlockScreen(
                         MaterialTheme.shapes.small,
                     )
                     .padding(horizontal = TecnocableSpacing.sm)
-                    .semantics { contentDescription = "PIN parental" }
+                    .semantics { contentDescription = if (state.profileEntry) "PIN del perfil" else "PIN parental" }
                     .testTag("parental-pin"),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
@@ -373,12 +383,26 @@ private fun AgeRatingBadge(ageRating: String?) {
     }
 }
 
-private enum class MediaPlaybackState {
+internal enum class MediaPlaybackState {
     Preparing,
     Buffering,
+    Paused,
     Playing,
+    Ended,
     PlaybackError,
 }
+
+internal fun mediaPlaybackState(state: Int, isPlaying: Boolean, previous: MediaPlaybackState): MediaPlaybackState = when (state) {
+    Player.STATE_BUFFERING -> MediaPlaybackState.Buffering
+    Player.STATE_READY -> if (isPlaying) MediaPlaybackState.Playing else MediaPlaybackState.Paused
+    Player.STATE_ENDED -> MediaPlaybackState.Ended
+    else -> previous
+}
+
+internal fun shouldRestartAfterEnd(state: Int): Boolean = state == Player.STATE_ENDED
+
+internal fun playerFailureDiagnostic(errorCode: Int, isLive: Boolean, attempt: Int): String =
+    "playback_error code=$errorCode live=$isLive attempt=$attempt"
 
 @Composable
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -387,31 +411,41 @@ private fun PlayerReady(
     playbackInfo: PlaybackInfo,
     onRetry: () -> Unit,
     onHeartbeat: () -> Unit,
-    onReleasePlayback: () -> Unit,
+    onReleasePlayback: (String?) -> Unit,
     onPlayNextEpisode: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     onBack: () -> Unit,
     viewModel: PlayerViewModel,
 ) {
+	val playbackDelivery: PlaybackDeliveryViewModel = hiltViewModel()
+	val offer by playbackDelivery.offer.collectAsStateWithLifecycle()
+	val authorizedId by playbackDelivery.authorizedId.collectAsStateWithLifecycle()
+	val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(playbackInfo.playbackId) {
+        playbackInfo.playbackId?.let(playbackDelivery::open)
+        onDispose { playbackDelivery.close() }
+    }
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var player by remember(playbackInfo.playbackUrl) { mutableStateOf<ExoPlayer?>(null) }
-    var playbackState by remember(playbackInfo.playbackUrl) { mutableStateOf(MediaPlaybackState.Preparing) }
-    var bufferingMessageVisible by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
-    var showSkipIntro by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
-    var showSkipCredits by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
-    var showNextEpisode by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
-    var nextEpisodeCanceled by remember(playbackInfo.playbackUrl) { mutableStateOf(false) }
-	var markerPositionChange by remember(playbackInfo.playbackUrl) { mutableIntStateOf(0) }
-    var interactionState by remember(playbackInfo.playbackUrl) { mutableStateOf(PlayerInteractionState()) }
-    var controlsInteractionKey by remember(playbackInfo.playbackUrl) { mutableLongStateOf(0L) }
-    var scrubState by remember(playbackInfo.playbackUrl) { mutableStateOf<PlayerScrubState?>(null) }
-    var recoveryAttempts by remember(playbackInfo.playbackUrl) { mutableIntStateOf(0) }
-    var metadataOverlayState by remember(playbackInfo.playbackUrl) {
+    val sessionKey = playerSessionKey(content.id, playbackInfo)
+    var player by remember(sessionKey) { mutableStateOf<ExoPlayer?>(null) }
+    var playbackState by remember(sessionKey) { mutableStateOf(MediaPlaybackState.Preparing) }
+    var bufferingMessageVisible by remember(sessionKey) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember(sessionKey) { mutableStateOf(false) }
+    var showSkipIntro by remember(sessionKey) { mutableStateOf(false) }
+    var showSkipCredits by remember(sessionKey) { mutableStateOf(false) }
+    var markerFocused by remember(sessionKey) { mutableStateOf(false) }
+    var showNextEpisode by remember(sessionKey) { mutableStateOf(false) }
+    var nextEpisodeCanceled by remember(sessionKey) { mutableStateOf(false) }
+	var markerPositionChange by remember(sessionKey) { mutableIntStateOf(0) }
+    var interactionState by remember(sessionKey) { mutableStateOf(PlayerInteractionState()) }
+    var controlsInteractionKey by remember(sessionKey) { mutableLongStateOf(0L) }
+    var scrubState by remember(sessionKey) { mutableStateOf<PlayerScrubState?>(null) }
+    var recoveryAttempts by remember(sessionKey) { mutableIntStateOf(0) }
+    var metadataOverlayState by remember(sessionKey) {
         mutableStateOf(PlayerMetadataOverlayState.onPlaybackStarted())
     }
     val exitDetails by viewModel.exitDetails.collectAsStateWithLifecycle()
-    val screenFocus = remember(playbackInfo.playbackUrl) { FocusRequester() }
+    val screenFocus = remember(sessionKey) { FocusRequester() }
     val nextEpisodeRef = rememberUpdatedState(content.nextEpisode)
     val nextCanceledRef = rememberUpdatedState(nextEpisodeCanceled)
     val playNextRef = rememberUpdatedState(onPlayNextEpisode)
@@ -419,6 +453,22 @@ private fun PlayerReady(
         scrubState?.takeIf { it.resumeAfterCommit }?.let { player?.play() }
         scrubState = null
         interactionState = PlayerInteractionState(controlsVisible = true)
+    }
+    fun startScrubbing(deltaMs: Long) {
+        val activePlayer = player ?: return
+        val duration = activePlayer.duration.takeUnless { it == C.TIME_UNSET } ?: 0L
+        if (content.isLive || !activePlayer.isCurrentMediaItemSeekable || duration <= 0L) return
+        scrubState = beginScrubbing(
+            currentPositionMs = activePlayer.currentPosition,
+            durationMs = duration,
+            wasPlaying = activePlayer.isPlaying,
+            deltaMs = deltaMs,
+            startedAtMs = SystemClock.elapsedRealtime(),
+        )
+        activePlayer.pause()
+        metadataOverlayState = metadataOverlayState.afterTimeout()
+        interactionState = PlayerInteractionState(PlayerInteractionMode.SCRUBBING, controlsVisible = true)
+        controlsInteractionKey++
         runCatching { screenFocus.requestFocus() }
     }
     BackHandler {
@@ -431,43 +481,65 @@ private fun PlayerReady(
             }
             PlayerInteractionMode.PLAYBACK -> if (interactionState.controlsVisible) {
                 interactionState = PlayerInteractionState()
-            } else if (!content.chromeCapabilities().showExitDetails) {
-                viewModel.onExit(onBack)
             } else {
                 player?.pause()
-                viewModel.onPlaybackPaused()
-                viewModel.loadExitDetails()
-                interactionState = PlayerInteractionState(PlayerInteractionMode.EXIT_DETAILS)
+                viewModel.onExit(onBack)
             }
-            PlayerInteractionMode.EXIT_DETAILS -> viewModel.onExit(onBack)
+            PlayerInteractionMode.EXIT_DETAILS -> {
+                player?.play()
+                viewModel.clearExitDetails()
+                interactionState = PlayerInteractionState(controlsVisible = true)
+                runCatching { screenFocus.requestFocus() }
+            }
         }
     }
 
-    DisposableEffect(lifecycleOwner, playbackInfo.playbackUrl) {
+    DisposableEffect(lifecycleOwner, sessionKey) {
+        var initialResumePending = !content.isLive && playbackInfo.initialPositionMs > 0L
+        fun applyInitialResume() {
+            if (!initialResumePending) return
+            val activePlayer = player ?: return
+            val actualDurationMs = activePlayer.duration
+            if (actualDurationMs == C.TIME_UNSET || actualDurationMs <= 0L) return
+            initialResumePending = false
+            val safePositionMs = safeInitialResumePositionMs(playbackInfo.initialPositionMs, actualDurationMs)
+            if (safePositionMs > 0L) activePlayer.seekTo(safePositionMs)
+        }
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                applyInitialResume()
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
+                playbackDelivery.sample(player?.isPlaying == true, state == Player.STATE_BUFFERING,
+                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                if (state == Player.STATE_READY) applyInitialResume()
                 if (state == Player.STATE_ENDED) {
+                    playbackDelivery.stopped()
                     viewModel.onPlaybackCompleted()
                     val next = nextEpisodeRef.value
                     if (next != null && !nextCanceledRef.value) {
                         viewModel.onExit { playNextRef.value(next.id) }
                     }
                 }
-                playbackState = when (state) {
-                    Player.STATE_BUFFERING -> MediaPlaybackState.Buffering
-                    Player.STATE_READY -> if (player?.isPlaying == true) {
-                        MediaPlaybackState.Playing
-                    } else {
-                        MediaPlaybackState.Preparing
-                    }
-                    else -> playbackState
+                playbackState = mediaPlaybackState(state, player?.isPlaying == true, playbackState)
+                if (state == Player.STATE_ENDED) {
+                    interactionState = PlayerInteractionState(controlsVisible = true)
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playbackDelivery.sample(isPlaying, player?.playbackState == Player.STATE_BUFFERING,
+                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
                 if (isPlaying) {
                     playbackState = MediaPlaybackState.Playing
                     recoveryAttempts = 0
+                } else {
+                    playbackState = mediaPlaybackState(player?.playbackState ?: Player.STATE_IDLE, false, playbackState)
                 }
             }
 
@@ -480,6 +552,9 @@ private fun PlayerReady(
 			}
 
             override fun onPlayerError(error: PlaybackException) {
+                if (BuildConfig.DEBUG) {
+                    Log.w("TcGoPlayer", playerFailureDiagnostic(error.errorCode, content.isLive, recoveryAttempts))
+                }
                 val activePlayer = player
                 when (playerRecoveryAction(error.errorCode, content.isLive, recoveryAttempts)) {
                     PlayerRecoveryAction.REJOIN_LIVE_EDGE -> if (activePlayer != null) {
@@ -514,13 +589,14 @@ private fun PlayerReady(
                 onRetry()
                 return
             }
+            hasRenderedFirstFrame = false
             playbackState = MediaPlaybackState.Preparing
             player = TvPlayerConfig.createPlayer(
                 context = context.applicationContext,
                 streamType = playbackInfo.streamType,
             ).also { newPlayer ->
                 newPlayer.addListener(listener)
-				newPlayer.setMediaItem(playbackInfo.toMediaItem(), playbackInfo.initialPositionMs.coerceAtLeast(0L))
+				newPlayer.setMediaItem(playbackInfo.toMediaItem())
                 newPlayer.prepare()
                 newPlayer.playWhenReady = true
             }
@@ -531,8 +607,10 @@ private fun PlayerReady(
             when (event) {
                 Lifecycle.Event.ON_START -> if (leaseReleased) onRetry() else createPlayer()
                 Lifecycle.Event.ON_STOP -> {
+                    playbackDelivery.sample(false, false, false)
+                    playbackDelivery.finishCurrent()
                     releasePlayer()
-                    onReleasePlayback()
+                    onReleasePlayback(playbackInfo.playbackId)
                     leaseReleased = true
                 }
                 else -> Unit
@@ -544,21 +622,21 @@ private fun PlayerReady(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             releasePlayer()
-            onReleasePlayback()
+            onReleasePlayback(playbackInfo.playbackId)
         }
     }
 
     ProtectPlaybackWindow(active = player != null)
-    LaunchedEffect(playbackInfo.playbackUrl) { screenFocus.requestFocus() }
+    LaunchedEffect(sessionKey) { screenFocus.requestFocus() }
     LaunchedEffect(metadataOverlayState.generation) {
         delay(4_000)
         metadataOverlayState = metadataOverlayState.afterTimeout()
     }
-    LaunchedEffect(playbackState) {
+    LaunchedEffect(playbackState, hasRenderedFirstFrame) {
         bufferingMessageVisible = false
-        if (playbackState == MediaPlaybackState.Buffering) {
+        if (playbackState == MediaPlaybackState.Buffering && hasRenderedFirstFrame) {
             delay(700)
-            if (playbackState == MediaPlaybackState.Buffering && shouldShowBufferingMessage(700L)) {
+            if (playbackState == MediaPlaybackState.Buffering && hasRenderedFirstFrame && shouldShowBufferingMessage(700L)) {
                 bufferingMessageVisible = true
             }
         }
@@ -568,17 +646,6 @@ private fun PlayerReady(
         while (true) {
             delay(interval * 1_000L)
             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) onHeartbeat()
-        }
-    }
-    LaunchedEffect(scrubState?.targetMs) {
-        val pending = scrubState ?: return@LaunchedEffect
-        delay(2_000)
-        if (scrubState == pending) {
-            player?.seekTo(pending.targetMs)
-            if (pending.resumeAfterCommit) player?.play()
-            scrubState = null
-            interactionState = PlayerInteractionState(controlsVisible = true)
-            runCatching { screenFocus.requestFocus() }
         }
     }
     LaunchedEffect(player, content.introStartSeconds, content.introEndSeconds, content.creditsStartSeconds, content.nextEpisode?.id, nextEpisodeCanceled, markerPositionChange) {
@@ -609,6 +676,14 @@ private fun PlayerReady(
             delay(delayMillis)
         }
     }
+    val markerActionAvailable = interactionState.mode == PlayerInteractionMode.PLAYBACK &&
+        !interactionState.controlsVisible && scrubState == null
+    LaunchedEffect(markerActionAvailable, showSkipIntro, showSkipCredits, showNextEpisode) {
+        if (!markerActionAvailable || (!showSkipIntro && (!showSkipCredits || showNextEpisode))) {
+            if (markerFocused && markerActionAvailable) runCatching { screenFocus.requestFocus() }
+            markerFocused = false
+        }
+    }
     // Progress tracking for resume functionality
     LaunchedEffect(player) {
         val activePlayer = player ?: return@LaunchedEffect
@@ -618,10 +693,11 @@ private fun PlayerReady(
             val durationMs = activePlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
 			if (durationMs > 0) durationReported = true
 			viewModel.onPlaybackTick(positionMs, durationMs, activePlayer.isPlaying)
-            if (activePlayer.playbackState == Player.STATE_ENDED) {
-                viewModel.onPlaybackCompleted()
-                break
-            }
+            playbackDelivery.sample(
+                isPlaying = activePlayer.isPlaying,
+                isBuffering = activePlayer.playbackState == Player.STATE_BUFFERING,
+                isForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            )
             delay(1000)
         }
     }
@@ -642,16 +718,24 @@ private fun PlayerReady(
                 if (event.key.isPlayerBackKey()) return@onPreviewKeyEvent false
                 if (interactionState.mode == PlayerInteractionMode.EXIT_DETAILS) return@onPreviewKeyEvent false
                 if (interactionState.mode == PlayerInteractionMode.SETTINGS) return@onPreviewKeyEvent false
+                if (shouldPassConfirmationToMarker(markerFocused, event.key)) return@onPreviewKeyEvent false
                 if (interactionState.mode == PlayerInteractionMode.PLAYBACK &&
                     interactionState.controlsVisible &&
                     event.key.isPlayerChromeNavigationKey()
-                ) return@onPreviewKeyEvent false
+                ) {
+                    if (shouldResetChromeAutoHide(interactionState, event.key, event.type)) controlsInteractionKey++
+                    return@onPreviewKeyEvent false
+                }
                 val activePlayer = player
-                val rootOwnsHorizontal = interactionState.mode == PlayerInteractionMode.SCRUBBING ||
+                val rootOwnsHorizontal = event.key == Key.MediaRewind || event.key == Key.MediaFastForward ||
+                    interactionState.mode == PlayerInteractionMode.SCRUBBING ||
                     (interactionState.mode == PlayerInteractionMode.PLAYBACK && !interactionState.controlsVisible)
                 val horizontalKey = event.key == Key.DirectionLeft || event.key == Key.DirectionRight ||
                     event.key == Key.MediaRewind || event.key == Key.MediaFastForward
-                if (horizontalKey && rootOwnsHorizontal) {
+                val scrubKey = interactionState.mode == PlayerInteractionMode.SCRUBBING &&
+                    (horizontalKey || event.key == Key.DirectionUp || event.key == Key.DirectionDown ||
+                        event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
+                if (scrubKey || horizontalKey && rootOwnsHorizontal) {
                     if (event.type == KeyEventType.KeyUp) return@onPreviewKeyEvent true
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
                 } else if (event.type != KeyEventType.KeyUp) {
@@ -665,20 +749,7 @@ private fun PlayerReady(
                     isLive = content.isLive,
                 )) {
                     is PlayerKeyDecision.BeginScrub -> {
-                        val duration = activePlayer?.duration?.takeUnless { it == C.TIME_UNSET } ?: 0L
-                        if (duration <= 0L || activePlayer == null) return@onPreviewKeyEvent true
-                        scrubState = beginScrubbing(
-                            currentPositionMs = activePlayer.currentPosition,
-                            durationMs = duration,
-                            wasPlaying = activePlayer.isPlaying,
-                            deltaMs = decision.deltaMs,
-                            startedAtMs = SystemClock.elapsedRealtime(),
-                        )
-                        activePlayer.pause()
-                        metadataOverlayState = metadataOverlayState.afterTimeout()
-                        interactionState = PlayerInteractionState(PlayerInteractionMode.SCRUBBING, controlsVisible = true)
-                        controlsInteractionKey++
-                        runCatching { screenFocus.requestFocus() }
+                        startScrubbing(decision.deltaMs)
                         true
                     }
                     is PlayerKeyDecision.MoveScrub -> {
@@ -696,7 +767,6 @@ private fun PlayerReady(
                         if (pending.resumeAfterCommit) activePlayer?.play()
                         scrubState = null
                         interactionState = PlayerInteractionState(controlsVisible = true)
-                        runCatching { screenFocus.requestFocus() }
                         true
                     }
                     PlayerKeyDecision.CancelScrub -> {
@@ -716,6 +786,8 @@ private fun PlayerReady(
                         true
                     }
                     PlayerKeyDecision.HideControls -> {
+                        scrubState?.takeIf { it.resumeAfterCommit }?.let { activePlayer?.play() }
+                        scrubState = null
                         interactionState = PlayerInteractionState()
                         runCatching { screenFocus.requestFocus() }
                         true
@@ -739,13 +811,17 @@ private fun PlayerReady(
                             if (it.isPlaying) {
                                 it.pause()
                                 viewModel.onPlaybackPaused()
-                            } else it.play()
+                            } else {
+                                if (shouldRestartAfterEnd(it.playbackState)) it.seekTo(0L)
+                                it.play()
+                            }
                         }
                         interactionState = interactionState.copy(controlsVisible = true)
                         controlsInteractionKey++
                         true
                     }
                     PlayerKeyDecision.Exit -> {
+                        activePlayer?.pause()
                         viewModel.onExit(onBack)
                         true
                     }
@@ -772,7 +848,7 @@ private fun PlayerReady(
                 model = if (localDrawableId != 0) localDrawableId else artworkUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                contentScale = playerStartupArtworkScale(),
                 placeholder = ColorPainter(MaterialTheme.colorScheme.background),
                 error = ColorPainter(MaterialTheme.colorScheme.background),
                 fallback = ColorPainter(MaterialTheme.colorScheme.background),
@@ -780,7 +856,7 @@ private fun PlayerReady(
         }
 
         player?.let { activePlayer ->
-            PlayerSurface(
+            AspectRatioPlayerSurface(
                 player = activePlayer,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -803,7 +879,8 @@ private fun PlayerReady(
                     if (interactionState.controlsVisible) {
                         interactionState = PlayerInteractionState()
                     } else {
-                        onBack()
+                        activePlayer.pause()
+                        viewModel.onExit(onBack)
                     }
                 },
                 onOpenSpeed = {
@@ -831,7 +908,23 @@ private fun PlayerReady(
                     }
                 },
                 scrubPositionMs = scrubState?.targetMs,
+                onScrubRequested = ::startScrubbing,
             )
+			AuthorizedPlaybackAd(
+				offer = offer,
+                authorizedId = authorizedId,
+				eligible = shouldShowPlaybackBanner(
+					isPlaying = playbackState == MediaPlaybackState.Playing && activePlayer.isPlaying,
+					controlsVisible = interactionState.controlsVisible,
+					scrubbing = scrubState != null,
+					settingsOrDetails = interactionState.mode != PlayerInteractionMode.PLAYBACK,
+					episodeOverlay = showNextEpisode || showSkipIntro || showSkipCredits,
+				) && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                onImageReady = playbackDelivery::imageReady,
+                onImageError = playbackDelivery::finish,
+                onVisibleTick = playbackDelivery::visible,
+				modifier = Modifier.align(Alignment.BottomCenter),
+			)
             if (interactionState.mode == PlayerInteractionMode.SETTINGS) {
                 PlayerOptionsSheet(
                     player = activePlayer,
@@ -873,31 +966,44 @@ private fun PlayerReady(
 
         when (playbackState) {
             MediaPlaybackState.Preparing -> PlayerLoading(stringResource(R.string.player_buffering), transparentBackground = true)
-            MediaPlaybackState.Buffering -> PlayerLoading(
-                message = if (bufferingMessageVisible) stringResource(R.string.player_buffering) else null,
-                transparentBackground = true,
-            )
+            MediaPlaybackState.Buffering -> if (!hasRenderedFirstFrame) {
+                PlayerLoading(stringResource(R.string.player_buffering), transparentBackground = true)
+            } else if (bufferingMessageVisible) {
+                PlayerRebufferIndicator(Modifier.align(Alignment.TopEnd).padding(TecnocableSpacing.xl))
+            }
             MediaPlaybackState.PlaybackError -> PlayerFailure(
                 message = stringResource(R.string.player_playback_failed),
                 onRetry = onRetry,
                 transparentBackground = true,
             )
-			MediaPlaybackState.Playing -> Unit
+			MediaPlaybackState.Paused, MediaPlaybackState.Playing -> if (!hasRenderedFirstFrame) {
+                PlayerLoading(stringResource(R.string.player_buffering), transparentBackground = true)
+            }
+            MediaPlaybackState.Ended -> Unit
         }
-        if (showSkipIntro) {
-            Button(
+        if (showSkipIntro && markerActionAvailable) {
+            PlayerSkipMarkerButton(
+                label = stringResource(R.string.player_skip_intro),
+                tag = "player-skip-intro",
+                autoFocus = true,
+                onFocused = { markerFocused = it },
                 onClick = { player?.seekTo(content.introEndSeconds * 1_000L) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(TecnocableSpacing.xl).testTag("player-skip-intro"),
-            ) { Text(stringResource(R.string.player_skip_intro)) }
+                modifier = Modifier.align(Alignment.BottomEnd).padding(TecnocableSpacing.xl),
+            )
         }
-        if (showSkipCredits && !showNextEpisode) {
-            Button(
+        if (showSkipCredits && !showNextEpisode && markerActionAvailable) {
+            PlayerSkipMarkerButton(
+                label = stringResource(R.string.player_skip_credits),
+                tag = "player-skip-credits",
+                autoFocus = true,
+                onFocused = { markerFocused = it },
                 onClick = { player?.duration?.takeIf { it > 0 }?.let { player?.seekTo(it) } },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(TecnocableSpacing.xl).testTag("player-skip-credits"),
-            ) { Text(stringResource(R.string.player_skip_credits)) }
+                modifier = Modifier.align(Alignment.BottomEnd).padding(TecnocableSpacing.xl),
+            )
         }
         content.nextEpisode?.takeIf {
-            canShowNextEpisodeCard(content.chromeCapabilities(), requested = showNextEpisode)
+            interactionState.mode == PlayerInteractionMode.PLAYBACK &&
+                canShowNextEpisodeCard(content.chromeCapabilities(), requested = showNextEpisode)
         }?.let { next ->
             NextEpisodeCard(
                 nextEpisode = next,
@@ -1129,6 +1235,32 @@ private fun ContentLogoSmall(content: PlayerContent) {
     }
 }
 
+internal fun playerStartupArtworkScale(): ContentScale = ContentScale.Fit
+
+internal fun safeInitialResumePositionMs(requestedMs: Long, actualDurationMs: Long): Long {
+    if (requestedMs <= 0L || actualDurationMs <= 0L) return 0L
+    val endGuardMs = minOf(15_000L, actualDurationMs / 10L)
+    return requestedMs.takeIf { it < actualDurationMs - endGuardMs } ?: 0L
+}
+
+internal data class PlayerSessionKey(
+    val contentId: String,
+    val playbackId: String?,
+    val playbackUrl: String,
+    val expiresAt: Instant?,
+    val initialPositionMs: Long,
+    val subtitleTracks: List<com.tecnocable.go.domain.model.SubtitleTrack>,
+)
+
+internal fun playerSessionKey(contentId: String, info: PlaybackInfo) = PlayerSessionKey(
+    contentId = contentId,
+    playbackId = info.playbackId,
+    playbackUrl = info.playbackUrl,
+    expiresAt = info.expiresAt,
+    initialPositionMs = info.initialPositionMs,
+    subtitleTracks = info.subtitleTracks,
+)
+
 @Composable
 private fun PlayerLoading(message: String?, transparentBackground: Boolean = false) {
     val rotation by rememberInfiniteTransition(label = "player_loading_spinner").animateFloat(
@@ -1177,9 +1309,43 @@ private fun PlayerLoading(message: String?, transparentBackground: Boolean = fal
 }
 
 @Composable
+private fun PlayerRebufferIndicator(modifier: Modifier = Modifier) {
+    val message = stringResource(R.string.player_seek_buffering)
+    val indicatorColor = MaterialTheme.colorScheme.primary
+    val rotation by rememberInfiniteTransition(label = "player_seek_spinner").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 1_000, easing = LinearEasing)),
+        label = "player_seek_rotation",
+    )
+    Row(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f), MaterialTheme.shapes.medium)
+            .padding(horizontal = TecnocableSpacing.md, vertical = TecnocableSpacing.sm)
+            .semantics { stateDescription = message },
+        horizontalArrangement = Arrangement.spacedBy(TecnocableSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(20.dp).graphicsLayer { rotationZ = rotation }) {
+            drawArc(
+                color = indicatorColor,
+                startAngle = -90f,
+                sweepAngle = 250f,
+                useCenter = false,
+                size = Size(size.width, size.height),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+        }
+        Text(message, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
 private fun PlayerFailure(
     message: String,
     onRetry: () -> Unit,
+    actionLabel: Int = R.string.player_retry,
+    actionTag: String = "player-retry",
     transparentBackground: Boolean = false,
 ) {
     val retryFocus = remember { FocusRequester() }
@@ -1205,9 +1371,9 @@ private fun PlayerFailure(
         Spacer(Modifier.height(TecnocableSpacing.md))
         Button(
             onClick = onRetry,
-            modifier = Modifier.focusRequester(retryFocus).testTag("player-retry"),
+            modifier = Modifier.focusRequester(retryFocus).testTag(actionTag),
         ) {
-            Text(stringResource(R.string.player_retry))
+            Text(stringResource(actionLabel))
         }
     }
 }
@@ -1216,6 +1382,7 @@ private fun PlayerFailure(
 private fun messageText(message: PlayerUiMessage): String = stringResource(
     when (message) {
         PlayerUiMessage.ConcurrentStreamLimit -> R.string.player_concurrent_stream_limit
+        PlayerUiMessage.SessionExpired -> R.string.player_session_expired
         PlayerUiMessage.ServiceUnauthorized -> R.string.player_service_unauthorized
         PlayerUiMessage.ParentalAuthorizationRequired -> R.string.player_parental_authorization
         PlayerUiMessage.ContentUnavailable -> R.string.player_content_unavailable
@@ -1232,7 +1399,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 internal fun PlaybackInfo.toMediaItem(): MediaItem = MediaItem.Builder()
     .setUri(playbackUrl)
     .apply {
-        if (streamType == StreamType.HLS) setMimeType(MimeTypes.APPLICATION_M3U8)
+        playbackMimeType(streamType)?.let { setMimeType(it) }
         if (subtitleTracks.isNotEmpty()) {
             setSubtitleConfigurations(
                 subtitleTracks.map { track ->
