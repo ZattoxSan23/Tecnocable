@@ -1,0 +1,35 @@
+ENTREGA PARA FRANK - TECNOCABLE GO
+29 de noviembre de 2026
+
+1. WEB LEGAL
+Publicar juntos los archivos de la carpeta web/ en una ruta HTTPS pública:
+index.html, privacidad.html, styles.css y assets/logo.png.
+index.html contiene los términos; privacidad.html contiene la política de privacidad.
+No es necesario publicar código Node, archivos .env ni este ZIP.
+Comprobar desde un teléfono fuera de la red local que ambas páginas abran sin login y con certificado válido.
+Enviar las dos URL públicas definitivas para usarlas en las fichas de las tiendas.
+
+2. FORMULARIO DE BAJA
+La web legal incluida NO contiene el formulario de baja. Frank lo implementa en su propio servidor PHP.
+El formulario debe exigir sesión autenticada, protección CSRF, comprobación de que el servicio pertenece al usuario y confirmación visible.
+La contraseña del cliente no se envía a la API GO ni se pide de nuevo en este flujo.
+Después de esas verificaciones, PHP llama de servidor a servidor a:
+POST http://192.168.6.39:8088/v1/integrations/php/go-account-deactivations
+Esta URL es solo para la red interna aislada; si el tráfico sale de esa red, usar HTTPS o un túnel cifrado.
+El archivo docs/05-entrega-frank-eliminacion.docx documenta campos, firma HMAC, respuestas y pruebas.
+PHP_SYNC_SECRET debe configurarse solo en PHP por un canal privado; NO está incluido aquí.
+
+3. SIGNIFICADO DE LA RESPUESTA
+204: cuenta GO desactivada (también si ya estaba desactivada).
+202: cuenta GO desactivada y solicitud de supresión de datos registrada.
+La API no borra automáticamente los datos personales ni los contratos comerciales.
+Nunca comunicar al cliente que sus datos ya fueron eliminados por recibir 202.
+
+4. ANTES DE ACTIVARLO PARA CLIENTES
+Probar la conectividad a /health/ready desde PHP (esperado: 200).
+Probar con una cuenta de prueba y confirmar que ya no puede iniciar sesión en GO.
+Probar que otro servicio del mismo cliente y sus contratos no se modifican.
+Revisar docs/06-politica-privacidad-frank.docx antes de publicar.
+
+El backend de baja y los ajustes de seguridad del 28 de noviembre están desplegados
+en staging desde el 29 de noviembre. No se modificó producción.

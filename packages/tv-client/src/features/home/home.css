@@ -1,0 +1,6 @@
+.home-rails .catalog{padding-block:20px}.home-rails .rail{flex-wrap:nowrap;overflow-x:auto;overflow-y:visible;padding:14px 8px 22px;scrollbar-color:#24506a transparent}.home-rails .poster-card{flex:none}.home-rails .poster-card{position:relative}
+.home-rails .top-ten-rail .rail{gap:10px;padding:10px 10px 0;overflow-y:hidden}
+.home-rails .top-ten-item{position:relative;flex:none;width:205px;height:283px}
+.home-rails .top-ten-number{position:absolute;left:-5px;bottom:0;color:#cbd5e180;font-family:Arial,Helvetica,sans-serif;font-size:160px;font-weight:900;line-height:1;letter-spacing:-.08em;user-select:none;pointer-events:none}
+.home-rails .top-ten-rail .top-ten-card{position:absolute;top:0;right:0;width:160px;height:240px;min-height:0;padding:0;gap:0;overflow:hidden;border-radius:6px;background:#0a1320}
+.home-rails .top-ten-card img,.home-rails .top-ten-card .poster-placeholder{display:block;width:100%;height:100%;object-fit:cover}

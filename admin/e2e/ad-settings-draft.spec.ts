@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { browser } from './browser.mjs';
+import { origin, login, request } from './fixtures.mjs';
+import { writeFile } from 'node:fs/promises';
+
+test('guardar plantillas conserva un intervalo pendiente', { timeout: 60000 }, async t => {
+  const page = await browser();
+  t.after(() => page.close());
+  const session = await login();
+  const initial=await request('/v1/admin/ads/delivery-policy',{token:session.token});
+  t.after(async()=>{const current=await request('/v1/admin/ads/delivery-policy',{token:session.token});await request('/v1/admin/ads/delivery-policy',{token:session.token,method:'PUT',body:{...initial,expected_version:current.version}});});
+  await page.send('Page.navigate', { url: origin + '/admin/' });
+  await page.until('document.readyState === "complete"');
+  await page.evaluate(`localStorage.setItem('tcgo-admin', ${JSON.stringify(JSON.stringify(session))})`);
+  await page.send('Page.reload');
+  await page.click('Anuncios');
+  await page.click('Configuración');
+  const interval = `(() => {const label=[...document.querySelectorAll('label')].find(x=>x.textContent.includes('Tiempo de reproducción entre oportunidades')&&x.getClientRects().length);return label?.querySelector('input')?.value})()`;
+  await page.fill('Tiempo de reproducción entre oportunidades', 120);
+  await page.click('Guardar reglas');
+  await page.until(`document.body.innerText.includes('Configuración guardada')`);
+  await page.fill('Tiempo de reproducción entre oportunidades', 180);
+  assert.equal(await page.evaluate(interval), '180');
+  await page.click('Guardar plantillas');
+  await page.until(`document.body.innerText.includes('Configuración guardada')`);
+  assert.equal(await page.evaluate(interval), '180');
+  await page.fill('Tiempo de reproducción entre oportunidades',30);
+  await page.click('Guardar reglas');
+  await page.until(`fetch('/v1/admin/ads/delivery-policy',{headers:{Authorization:'Bearer '+JSON.parse(localStorage.getItem('tcgo-admin')).token}}).then(r=>r.json()).then(p=>p.interval_seconds===1800)`);
+  await page.fill('Unidad del intervalo','hours');
+  assert.equal(await page.evaluate(interval),'0.5','Cambiar a horas conserva 30 minutos');
+  const capture=await page.send('Page.captureScreenshot',{format:'png'});
+  await writeFile('/tmp/tcgo-ads-frequency.png',Buffer.from(capture.data,'base64'));
+  assert.deepEqual(page.exceptions, []);
+});

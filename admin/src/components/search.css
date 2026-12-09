@@ -1,0 +1,10 @@
+.catalog-search{margin:18px 0;padding:16px;border:1px solid var(--border,#29405b);border-radius:10px;background:var(--surface,#102039)}
+.catalog-search-fields{display:flex;flex-wrap:wrap;gap:12px;align-items:end}.catalog-search-fields label{display:flex;flex:1 1 170px;flex-direction:column;gap:6px}.catalog-search-fields label:first-child{flex:3 1 260px}.catalog-search-fields input,.catalog-search-fields select{width:100%;min-height:42px}
+.catalog-search-navigation{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}.catalog-search-navigation span{margin-right:auto;font-size:.9rem;color:var(--muted,#a8b9ce)}
+.content-picker{position:relative;min-width:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}.content-picker-label{width:100%;font-size:.9rem}.content-picker-trigger{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left}.content-picker-results{width:100%;padding:12px;border:1px solid var(--border,#29405b);border-radius:8px;background:var(--surface,#102039)}.content-picker-results label{display:flex;flex-direction:column;gap:6px}.content-picker-results input{width:100%}.content-picker-results ul{list-style:none;padding:0;max-height:320px;overflow:auto}.content-picker-results li button{width:100%;text-align:left;margin:3px 0;white-space:normal}.content-picker-results small{display:block;opacity:.75}.content-picker button:focus-visible,.catalog-search button:focus-visible{outline:2px solid var(--accent,#5aa9ff);outline-offset:3px}.global-content-search{max-width:650px;margin:0 0 20px}
+
+.catalog-search button,.content-picker button{border:1px solid #31566a;border-radius:8px;padding:10px 14px;min-height:42px;background:#142b39;color:#e9f3f8;font-weight:650;cursor:pointer}
+.catalog-search button:hover:not(:disabled),.content-picker button:hover:not(:disabled){background:#1c3949;border-color:var(--accent)}
+.catalog-search button:disabled,.content-picker button:disabled{opacity:.5;cursor:default}
+
+.ad-page .page-intro{flex-wrap:wrap}.ad-page .page-intro>div:first-child{flex:1 1 280px}.ad-page .page-intro .actions{flex:0 1 auto;flex-wrap:wrap;max-width:100%}

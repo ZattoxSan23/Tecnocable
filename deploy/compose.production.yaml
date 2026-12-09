@@ -1,0 +1,57 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+
+  migrate:
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-tecnocable}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-tecnocable_go}?sslmode=disable
+
+  minio:
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
+
+  minio-init:
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
+
+  api:
+    # The API is reached through Nginx. A fixed host port would prevent
+    # docker compose --scale api=2 from starting a second replica.
+    ports: !override []
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-tecnocable}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-tecnocable_go}?sslmode=disable
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY is required}
+      CUSTOMER_PROVIDER: synced
+      PHP_SYNC_SECRET: ${PHP_SYNC_SECRET:?PHP_SYNC_SECRET is required}
+      TOKEN_SIGNING_SECRET: ${TOKEN_SIGNING_SECRET:?TOKEN_SIGNING_SECRET is required}
+      PLAYBACK_SOURCE_ENCRYPTION_SECRET: ${PLAYBACK_SOURCE_ENCRYPTION_SECRET:?PLAYBACK_SOURCE_ENCRYPTION_SECRET is required}
+      SEED_DEMO_CATALOG: "false"
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:?ADMIN_BOOTSTRAP_USERNAME is required}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:?ADMIN_BOOTSTRAP_PASSWORD is required}
+      ALLOW_PRIVATE_PLAYBACK_SOURCES: "false"
+      DEVICE_AUTH_ENABLED: ${DEVICE_AUTH_ENABLED:-true}
+      DEVICE_AUTH_VERIFICATION_URL: ${DEVICE_AUTH_VERIFICATION_URL:?Set the public HTTPS activation URL}
+      DEVICE_AUTH_TTL: ${DEVICE_AUTH_TTL:-10m}
+      DEVICE_AUTH_POLL_INTERVAL: ${DEVICE_AUTH_POLL_INTERVAL:-3s}
+      # Disabled until the provider template, PIN length and rotated credentials are confirmed.
+      TC_WHATSAPP_ENABLED: ${TC_WHATSAPP_ENABLED:-false}
+      TC_API_BASE: ${TC_API_BASE:-}
+      TC_API_TOKEN: ${TC_API_TOKEN:-}
+      TC_API_SECRET: ${TC_API_SECRET:-}
+      TC_API_SIGN_HOSTS: ${TC_API_SIGN_HOSTS:-}
+
+  nginx:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    environment:
+      TECNOCABLE_GO_HOST: ${TECNOCABLE_GO_HOST:?TECNOCABLE_GO_HOST is required}
+    volumes: !override
+      - ./nginx/nginx-global.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/nginx.production.conf:/etc/nginx/templates/default.conf.template:ro
+      - ./tls:/etc/nginx/tls:ro

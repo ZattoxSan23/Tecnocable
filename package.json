@@ -1,0 +1,9 @@
+{
+  "name": "tecnocable-go-tv",
+  "private": true,
+  "workspaces": ["packages/tv-client", "webos", "tizen"],
+  "scripts": {
+    "test:tv": "npm run test --workspace=@tecnocable/tv-client && npm run test --workspace=tecnocable-go-tizen",
+    "build:tv": "npm run build --workspace=tecnocable-go-webos && npm run build --workspace=tecnocable-go-tizen"
+  }
+}

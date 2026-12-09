@@ -1,0 +1,13 @@
+.git
+.agents
+.codex
+.tools
+webos/.simulator
+webos/artifacts
+tizen/artifacts
+docs/verification
+**/node_modules
+**/dist
+**/.gradle
+**/.kotlin
+**/build

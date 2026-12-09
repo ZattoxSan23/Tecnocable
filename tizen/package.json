@@ -1,0 +1,34 @@
+{
+  "name": "tecnocable-go-tizen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.json && vite build && node scripts/configure-access-list.mjs production && node scripts/check-bundle.mjs",
+    "build:lan": "tsc -p tsconfig.json && vite build --mode lan && node scripts/configure-access-list.mjs lan && node scripts/check-bundle.mjs",
+    "package:tizen": "npm run build && node scripts/package.mjs",
+    "package:tizen:lan": "npm run build:lan && node scripts/package.mjs",
+    "install:tizen": "node scripts/install.mjs"
+  },
+  "dependencies": {
+    "@tecnocable/tv-client": "0.1.0",
+    "@vitejs/plugin-react": "^5.0.2",
+    "hls.js": "^1.7.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.2"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.15.3",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "jsdom": "^30.1.2",
+    "vitest": "^3.2.4"
+  }
+}

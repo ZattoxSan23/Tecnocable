@@ -1,0 +1,75 @@
+/* Chromium 76 on Tizen 6 predates :focus-visible and flex gap. */
+button:focus, [data-tv-focus]:focus, input:focus, select:focus {
+  outline: 3px solid var(--tv-focus);
+  outline-offset: 3px;
+}
+.management-profile:focus { background: #0a1320; border-color: var(--tv-focus); transform: none; box-shadow: 0 0 20px #06b6d45c; }
+.no-flex-gap .login-device > * + *, .no-flex-gap .login-account > * + * { margin-top: 18px; }
+.no-flex-gap .login-account > * + * { margin-top: 28px; }
+.no-flex-gap .login-account form > * + * { margin-top: 18px; }
+.no-flex-gap .login-account label > * + *, .no-flex-gap .management-form label > * + * { margin-top: 8px; }
+.no-flex-gap .management-form > * + * { margin-top: 20px; }
+.no-flex-gap .management-profile > * + * { margin-top: 12px; }
+.no-flex-gap .management-profiles > * + * { margin-left: 16px; }
+.no-flex-gap .management-actions > * + *, .no-flex-gap .management-choices > * + * { margin-left: 12px; }
+.no-flex-gap .profile-grid > * + * { margin-left: 30px; }
+.no-flex-gap .topbar > * + * { margin-left: 40px; }
+.no-flex-gap .topbar nav > * + * { margin-left: 6px; }
+.no-flex-gap .home-rails .rail > * + * { margin-left: 24px; }
+.no-flex-gap .skeleton-rail > * + * { margin-left: 24px; }
+.no-flex-gap .home-rails .top-ten-rail .rail > * + * { margin-left: 10px; }
+.no-flex-gap .player-transport > * + *, .no-flex-gap .player-secondary-actions > * + * { margin-left: var(--tv-spacing-md); }
+.no-css-min .login-layout { width: 100%; max-width: 1320px; }
+.no-css-min .management-auth-card { width: 100%; max-width: 620px; }
+.no-css-min .management-form { width: 100%; max-width: 1080px; }
+.no-css-min .management-form label { width: 100%; max-width: 620px; }
+
+/* Pointer feedback belongs to Samsung; remote focus keeps its existing treatment. */
+@media (prefers-reduced-motion: no-preference) {
+  button:not(:disabled) {
+    transition: transform .18s cubic-bezier(.23, 1, .32, 1), background-color .18s, box-shadow .18s;
+  }
+  button:not(:disabled):hover:not(:focus):not(.poster-card):not(.profile-card):not(.management-profile) {
+    transform: translateY(-2px);
+  }
+  button:not(:disabled):active:not(:focus) { transform: scale(.97); }
+
+  .topbar nav button:hover:not(:focus),
+  .topbar .search-action:hover:not(:focus),
+  .topbar .profile-pill:hover:not(:focus) {
+    background: #10243b;
+    color: #f8fafc;
+    outline: 0;
+    box-shadow: 0 8px 20px #0008;
+  }
+
+  .home-rails .poster-card:hover:not(:focus) {
+    z-index: 2;
+    transform: translateY(-5px) scale(1.02);
+    background: #10243b;
+    outline: 2px solid #67e8f9;
+    outline-offset: 2px;
+    box-shadow: 0 16px 32px #000b;
+  }
+  .home-rails .poster-card.vod-card:hover:not(:focus) {
+    transform: translateY(-5px);
+  }
+  .home-rails .poster-card img,
+  .search-result img,
+  .episode img { transition: transform .24s cubic-bezier(.23, 1, .32, 1), opacity .12s ease-out; }
+  .home-rails .poster-card:hover:not(:focus) img,
+  .search-result:hover:not(:focus) img,
+  .episode:hover:not(:focus) img { transform: scale(1.045); }
+
+  .profile-card .avatar,
+  .management-profile .avatar { transition: transform .22s cubic-bezier(.23, 1, .32, 1); }
+  .profile-card:hover:not(:focus),
+  .management-profile:hover:not(:focus),
+  .search-result:hover:not(:focus),
+  .episode:hover:not(:focus) {
+    transform: translateY(-4px);
+    box-shadow: 0 14px 28px #0009;
+  }
+  .profile-card:hover:not(:focus) .avatar,
+  .management-profile:hover:not(:focus) .avatar { transform: scale(1.045); }
+}

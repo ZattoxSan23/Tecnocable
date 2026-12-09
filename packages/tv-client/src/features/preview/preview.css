@@ -1,0 +1,20 @@
+.hero-preview, .hero-preview::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hero-preview video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+}
+
+.hero-preview video.ready { opacity: 1; }
+.hero-preview::after { content: ''; background: linear-gradient(90deg, #03070ff0 20%, #03070f40 75%); }
+.card-preview { position: absolute; inset: 0; pointer-events: none; }
+.card-preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.card-preview video.ready { opacity: 1; }

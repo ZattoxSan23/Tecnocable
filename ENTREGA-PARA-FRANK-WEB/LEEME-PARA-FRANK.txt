@@ -1,0 +1,19 @@
+﻿ENTREGA WEB LEGAL TECNOCABLE GO PARA FRANK
+
+Carpeta programada para copiar a una ruta pública HTTPS:
+- index.html: Términos y Condiciones.
+- privacidad.html: Política de Privacidad.
+- styles.css y assets/logo.png: diseño e imagen.
+Copiar los cuatro elementos juntos; conservar las rutas relativas. servidor-local.cjs es solo para vista previa local, no hace falta publicarlo.
+
+Datos empresariales confirmados por el titular: Agustina Servicios Generales S.A.C. (TecnoCable), RUC 20481280410, Av. Gonzales Cáceda 751, Chepén, La Libertad, Perú. Contacto: contacto@tecnocable.com.pe y 044 643106.
+Fuentes públicas complementarias:
+https://tecnocable.com.pe/wp-content/uploads/2025/03/Contrato-internet-fijo-Post-pago.pdf
+https://tecnocable.com.pe/contacto/
+
+Para las fichas de Samsung, LG y Google Play, Frank debe usar las URL HTTPS públicas definitivas de estas páginas. Comprobar que carguen sin iniciar sesión, con certificado válido, desde fuera de la LAN. El formulario de baja de cuenta es un desarrollo separado a cargo de Frank y debe conectarse a la API de GO. Hasta entonces las páginas muestran el correo de contacto como canal de solicitud; un correo no desactiva la cuenta de forma automática.
+
+VISTA LOCAL EN WINDOWS (PowerShell):
+cd "C:\Users\Santos Leonidas\Downloads\Tecnocable-main\Tecnocable-main\ENTREGA-PARA-FRANK-WEB"
+node -e "eval(require('fs').readFileSync('servidor-local.cjs','utf8'))"
+Abrir http://127.0.0.1:8765/ . Ctrl+C detiene el servidor.

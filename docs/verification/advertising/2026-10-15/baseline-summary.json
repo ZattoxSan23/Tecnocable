@@ -1,0 +1,50 @@
+{
+  "test_nodes": {
+    "run": 169,
+    "output": 342,
+    "pass": 167,
+    "skip": 2
+  },
+  "packages": [
+    {
+      "package": "tecnocable-go/backend/internal/advertising/application",
+      "action": "pass",
+      "elapsed": 0.002
+    },
+    {
+      "package": "tecnocable-go/backend/internal/advertising/adapters/postgres",
+      "action": "pass",
+      "elapsed": 0.057
+    },
+    {
+      "package": "tecnocable-go/backend/internal/advertising/adapters/http",
+      "action": "pass",
+      "elapsed": 0.245
+    },
+    {
+      "package": "tecnocable-go/backend/internal/advertising/domain",
+      "action": "pass",
+      "elapsed": 0.002
+    },
+    {
+      "package": "tecnocable-go/backend/internal/audience",
+      "action": "pass",
+      "elapsed": 0.002
+    },
+    {
+      "package": "tecnocable-go/backend/internal/audience/http",
+      "action": "pass",
+      "elapsed": 0.096
+    },
+    {
+      "package": "tecnocable-go/backend/internal/audience/postgres",
+      "action": "pass",
+      "elapsed": 0.576
+    },
+    {
+      "package": "tecnocable-go/backend/internal/advertising/delivery",
+      "action": "pass",
+      "elapsed": 18.403
+    }
+  ]
+}

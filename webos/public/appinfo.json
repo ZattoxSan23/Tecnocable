@@ -1,0 +1,13 @@
+{
+  "id": "com.tecnocable.go.webos",
+  "version": "0.1.0",
+  "vendor": "Tecnocable",
+  "type": "web",
+  "main": "index.html",
+  "title": "Tecnocable GO",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "requiredACG": [],
+  "iconColor": "#03070F",
+  "disableBackHistoryAPI": true
+}

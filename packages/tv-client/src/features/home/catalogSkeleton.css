@@ -1,0 +1,6 @@
+.catalog-skeleton { display: block; padding-bottom: 36px; background: var(--tv-background, #03070f); }
+.skeleton-hero { display: block; height: 470px; background: linear-gradient(100deg, var(--tv-surface, #0a1320), var(--tv-raised, #10243b)); }
+.skeleton-heading { display: block; width: 240px; height: 30px; margin: 28px 5% 20px; border-radius: 6px; background: var(--tv-raised, #10243b); }
+.skeleton-rail { display: flex; gap: 24px; margin: 0 5%; overflow: hidden; }
+.skeleton-card { flex: none; width: 167px; height: 250px; border-radius: 8px; background: var(--tv-surface, #0a1320); }
+@media (max-width: 1350px) { .skeleton-hero { height: 390px; } }
